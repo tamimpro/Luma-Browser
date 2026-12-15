@@ -1,0 +1,110 @@
+package com.example.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE url = :url LIMIT 1")
+    suspend fun findByUrl(url: String): BookmarkEntity?
+
+    @Query("SELECT * FROM bookmarks WHERE title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%' ORDER BY createdAt DESC LIMIT 6")
+    suspend fun search(query: String): List<BookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(bookmark: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM bookmarks WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("DELETE FROM bookmarks")
+    suspend fun clearAll()
+}
+
+@Dao
+interface HistoryDao {
+    @Query("SELECT * FROM history ORDER BY visitedAt DESC LIMIT 300")
+    fun observeAll(): Flow<List<HistoryEntity>>
+
+    @Query("SELECT * FROM history WHERE title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%' ORDER BY visitedAt DESC LIMIT 8")
+    suspend fun search(query: String): List<HistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: HistoryEntity): Long
+
+    @Query("DELETE FROM history WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<DownloadEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(download: DownloadEntity): Long
+
+    @Query("UPDATE downloads SET bytesDownloaded = :bytes, totalBytes = :total, status = :status, localUri = :localUri WHERE id = :id")
+    suspend fun updateProgress(id: Long, bytes: Long, total: Long, status: String, localUri: String)
+
+    @Query("DELETE FROM downloads WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM downloads")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ShortcutDao {
+    @Query("SELECT * FROM shortcuts ORDER BY sortOrder ASC, id ASC")
+    fun observeAll(): Flow<List<ShortcutEntity>>
+
+    @Query("SELECT COUNT(*) FROM shortcuts")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(shortcuts: List<ShortcutEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(shortcut: ShortcutEntity): Long
+
+    @Update
+    suspend fun update(shortcut: ShortcutEntity)
+
+    @Query("DELETE FROM shortcuts WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface TabSessionDao {
+    @Query("SELECT * FROM tab_groups ORDER BY createdAt ASC")
+    suspend fun getAllGroups(): List<TabGroupEntity>
+
+    @Query("SELECT * FROM saved_tabs ORDER BY sortOrder ASC")
+    suspend fun getAllTabs(): List<SavedTabEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGroups(groups: List<TabGroupEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTabs(tabs: List<SavedTabEntity>)
+
+    @Query("DELETE FROM tab_groups")
+    suspend fun clearGroups()
+
+    @Query("DELETE FROM saved_tabs")
+    suspend fun clearTabs()
+}

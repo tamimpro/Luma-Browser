@@ -1,0 +1,60 @@
+package com.example.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UrlUtilsTest {
+
+    @Test
+    fun `resolves domain without scheme to https`() {
+        assertEquals("https://nasa.gov", UrlUtils.resolveInput("nasa.gov", SearchEngine.GOOGLE))
+        assertEquals("https://en.wikipedia.org/wiki/Moon", UrlUtils.resolveInput("en.wikipedia.org/wiki/Moon", SearchEngine.DUCKDUCKGO))
+    }
+
+    @Test
+    fun `resolves localhost and ipv4 to http`() {
+        assertEquals("http://localhost:8080", UrlUtils.resolveInput("localhost:8080", SearchEngine.GOOGLE))
+        assertEquals("http://192.168.1.10/status", UrlUtils.resolveInput("192.168.1.10/status", SearchEngine.GOOGLE))
+    }
+
+    @Test
+    fun `resolves search query using selected engine`() {
+        assertEquals(
+            "https://www.google.com/search?q=orion+nebula",
+            UrlUtils.resolveInput("orion nebula", SearchEngine.GOOGLE)
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=eclipse+2026",
+            UrlUtils.resolveInput("eclipse 2026", SearchEngine.DUCKDUCKGO)
+        )
+    }
+
+    @Test
+    fun `youtube prefers mobile unless desktop mode enabled`() {
+        assertEquals(
+            "https://m.youtube.com/watch?v=abc123",
+            UrlUtils.applyYoutubeMobilePreference("https://www.youtube.com/watch?v=abc123", isDesktopMode = false)
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc123",
+            UrlUtils.applyYoutubeMobilePreference("https://m.youtube.com/watch?v=abc123", isDesktopMode = true)
+        )
+    }
+
+    @Test
+    fun `strips tracking params while preserving video id`() {
+        val cleaned = UrlUtils.stripTrackingParams("https://m.youtube.com/watch?v=xyz&utm_source=share&fbclid=12345")
+        assertEquals("https://m.youtube.com/watch?v=xyz", cleaned)
+    }
+
+    @Test
+    fun `sanitizes unsafe filenames and detects external schemes`() {
+        assertEquals("report_2026.pdf", UrlUtils.sanitizeFileName("../../report:2026?.pdf"))
+        assertTrue(UrlUtils.sanitizeFileName(null, "application/pdf").endsWith(".pdf"))
+        assertTrue(UrlUtils.isExternalScheme("mailto:astro@example.org"))
+        assertTrue(UrlUtils.isExternalScheme("tel:+15550100"))
+        assertFalse(UrlUtils.isExternalScheme("https://nasa.gov"))
+    }
+}

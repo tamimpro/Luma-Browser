@@ -1,0 +1,295 @@
+package com.example.media
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.IBinder
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.core.SafeUtils
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class ActiveMediaInfo(
+    val tabId: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val isPlaying: Boolean = false,
+    val isActive: Boolean = false,
+    val artwork: Bitmap? = null
+)
+
+/**
+ * Coordinates GeckoView MediaSession events with the foreground MediaPlaybackService.
+ */
+object MediaPlaybackBridge {
+    private val _mediaInfo = MutableStateFlow(ActiveMediaInfo())
+    val mediaInfo: StateFlow<ActiveMediaInfo> = _mediaInfo.asStateFlow()
+
+    var onPlayCommand: (() -> Unit)? = null
+    var onPauseCommand: (() -> Unit)? = null
+    var onStopCommand: (() -> Unit)? = null
+
+    fun updateMedia(info: ActiveMediaInfo) {
+        _mediaInfo.value = info
+    }
+
+    fun startOrUpdateService(context: Context, info: ActiveMediaInfo) {
+        _mediaInfo.value = info
+        SafeUtils.safeRun("MediaPlaybackBridge") {
+            val intent = Intent(context, MediaPlaybackService::class.java).apply {
+                action = MediaPlaybackService.ACTION_UPDATE
+            }
+            if (info.isActive) {
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                context.stopService(Intent(context, MediaPlaybackService::class.java))
+            }
+        }
+    }
+
+    fun stopService(context: Context) {
+        _mediaInfo.value = ActiveMediaInfo()
+        SafeUtils.safeRun("MediaPlaybackBridge") {
+            context.stopService(Intent(context, MediaPlaybackService::class.java))
+        }
+    }
+}
+
+class MediaPlaybackService : Service() {
+
+    companion object {
+        const val CHANNEL_ID = "luma_media_playback"
+        const val NOTIFICATION_ID = 4102
+        const val ACTION_UPDATE = "com.example.media.UPDATE"
+        const val ACTION_PLAY = "com.example.media.PLAY"
+        const val ACTION_PAUSE = "com.example.media.PAUSE"
+        const val ACTION_STOP = "com.example.media.STOP"
+    }
+
+    private var mediaSession: MediaSession? = null
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasAudioFocus = false
+                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        audioManager = getSystemService(AudioManager::class.java)
+        mediaSession = MediaSession(this, "LumaMediaSession").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    requestAudioFocus()
+                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPlayCommand?.invoke() }
+                }
+
+                override fun onPause() {
+                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
+                }
+
+                override fun onStop() {
+                    abandonAudioFocus()
+                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onStopCommand?.invoke() }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            })
+            isActive = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_PLAY -> {
+                requestAudioFocus()
+                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPlayCommand?.invoke() }
+            }
+            ACTION_PAUSE -> {
+                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
+            }
+            ACTION_STOP -> {
+                abandonAudioFocus()
+                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onStopCommand?.invoke() }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+
+        val info = MediaPlaybackBridge.mediaInfo.value
+        if (!info.isActive) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (info.isPlaying) {
+            requestAudioFocus()
+        }
+
+        updateSessionAndNotification(info)
+        return START_NOT_STICKY
+    }
+
+    private fun updateSessionAndNotification(info: ActiveMediaInfo) {
+        SafeUtils.safeRun("MediaService") {
+            val session = mediaSession ?: return@safeRun
+            val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+            val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                    .build()
+            )
+            session.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, info.title.ifBlank { "Playing Media" })
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, info.artist.ifBlank { "LumaBrowser" })
+                    .apply { info.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ART, it) } }
+                    .build()
+            )
+
+            val notification = buildNotification(info, session)
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(info: ActiveMediaInfo, session: MediaSession): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val playPauseAction = if (info.isPlaying) {
+            val pausePi = PendingIntent.getService(
+                this,
+                1,
+                Intent(this, MediaPlaybackService::class.java).setAction(ACTION_PAUSE),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            Notification.Action.Builder(android.R.drawable.ic_media_pause, "Pause", pausePi).build()
+        } else {
+            val playPi = PendingIntent.getService(
+                this,
+                2,
+                Intent(this, MediaPlaybackService::class.java).setAction(ACTION_PLAY),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            Notification.Action.Builder(android.R.drawable.ic_media_play, "Play", playPi).build()
+        }
+
+        val stopPi = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, MediaPlaybackService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopAction = Notification.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Stop",
+            stopPi
+        ).build()
+
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(info.title.ifBlank { "Playing Media" })
+            .setContentText(info.artist.ifBlank { "LumaBrowser" })
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setLargeIcon(info.artwork)
+            .setContentIntent(openIntent)
+            .setOngoing(info.isPlaying)
+            .setOnlyAlertOnce(true)
+            .addAction(playPauseAction)
+            .addAction(stopAction)
+            .setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(0, 1)
+            )
+            .build()
+    }
+
+    private fun requestAudioFocus() {
+        if (hasAudioFocus) return
+        SafeUtils.safeRun("MediaService") {
+            val am = audioManager ?: return@safeRun
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+            focusRequest = req
+            val res = am.requestAudioFocus(req)
+            hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        SafeUtils.safeRun("MediaService") {
+            val am = audioManager ?: return@safeRun
+            focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            hasAudioFocus = false
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Media Playback",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Controls for background audio and video playback"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    override fun onDestroy() {
+        abandonAudioFocus()
+        SafeUtils.safeRun("MediaService") {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        }
+        mediaSession = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}

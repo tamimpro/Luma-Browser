@@ -1,0 +1,288 @@
+package com.example.core
+
+import java.util.UUID
+
+enum class GroupColor(val id: String, val label: String, val argb: Long) {
+    NEBULA_VIOLET("nebula_violet", "Nebula Violet", 0xFF9C7CF4),
+    LUNAR_CYAN("lunar_cyan", "Lunar Cyan", 0xFF4DD0E1),
+    SOLAR_AMBER("solar_amber", "Solar Amber", 0xFFFFB74D),
+    AURORA_EMERALD("aurora_emerald", "Aurora Emerald", 0xFF5EEAD4),
+    NOVA_CORAL("nova_coral", "Nova Coral", 0xFFFF7A90),
+    COMET_BLUE("comet_blue", "Comet Blue", 0xFF64B5F6),
+    STARDUST_GOLD("stardust_gold", "Stardust Gold", 0xFFFFD54F),
+    ECLIPSE_INDIGO("eclipse_indigo", "Eclipse Indigo", 0xFF7986CB);
+
+    companion object {
+        fun fromId(id: String?): GroupColor = entries.firstOrNull { it.id == id } ?: NEBULA_VIOLET
+        fun cyclingAt(index: Int): GroupColor = entries[((index % entries.size) + entries.size) % entries.size]
+    }
+}
+
+data class TabGroup(
+    val id: String,
+    val name: String,
+    val color: GroupColor,
+    val isPrivate: Boolean,
+    val isCollapsed: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class BrowserTab(
+    val id: String,
+    val url: String = "",
+    val title: String = "New Tab",
+    val isPrivate: Boolean = false,
+    val groupId: String? = null,
+    val isPinned: Boolean = false,
+    val desktopMode: Boolean = false,
+    val textZoomPercent: Int = 100,
+    val isLoading: Boolean = false,
+    val progress: Int = 0,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isSecure: Boolean = false,
+    val blockedTrackersCount: Int = 0,
+    val thumbnailPath: String? = null,
+    val hasCrashed: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val isHomepage: Boolean get() = url.isBlank()
+    val host: String get() = if (url.isBlank()) "Luma Home" else UrlUtils.extractHost(url)
+}
+
+data class TabClusterState(
+    val tabs: List<BrowserTab>,
+    val groups: List<TabGroup>,
+    val activeTabId: String?,
+    val nextColorCursor: Int = 0
+)
+
+/**
+ * Pure Chrome-style tab and tab-group state transformations.
+ */
+object TabGroupManager {
+
+    fun openBlankTab(
+        state: TabClusterState,
+        isPrivate: Boolean,
+        newTabId: String = UUID.randomUUID().toString()
+    ): TabClusterState {
+        val tab = BrowserTab(
+            id = newTabId,
+            url = "",
+            title = if (isPrivate) "Private Tab" else "New Tab",
+            isPrivate = isPrivate
+        )
+        return state.copy(
+            tabs = state.tabs + tab,
+            activeTabId = tab.id
+        )
+    }
+
+    fun openLinkInNewTab(
+        state: TabClusterState,
+        sourceTabId: String?,
+        url: String,
+        isPrivate: Boolean,
+        switchToTab: Boolean = false,
+        newTabId: String = UUID.randomUUID().toString()
+    ): TabClusterState {
+        val sourceIndex = state.tabs.indexOfFirst { it.id == sourceTabId }
+        val newTab = BrowserTab(
+            id = newTabId,
+            url = url,
+            title = UrlUtils.extractHost(url).ifBlank { url },
+            isPrivate = isPrivate,
+            groupId = null
+        )
+        val mutable = state.tabs.toMutableList()
+        if (sourceIndex >= 0) {
+            mutable.add(sourceIndex + 1, newTab)
+        } else {
+            mutable.add(newTab)
+        }
+        return state.copy(
+            tabs = mutable,
+            activeTabId = if (switchToTab) newTab.id else state.activeTabId
+        )
+    }
+
+    /**
+     * Chrome-style "Open in new tab in group":
+     * Inserts the new tab right after sourceTab in the same privacy mode and group.
+     * If sourceTab has no group, creates a new group named after sourceTab's host with a cycling color,
+     * and both sourceTab and the new tab join that group.
+     */
+    fun openLinkInGroup(
+        state: TabClusterState,
+        sourceTabId: String,
+        url: String,
+        switchToTab: Boolean = false,
+        newTabId: String = UUID.randomUUID().toString(),
+        newGroupId: String = UUID.randomUUID().toString()
+    ): TabClusterState {
+        val sourceIndex = state.tabs.indexOfFirst { it.id == sourceTabId }
+        if (sourceIndex < 0) {
+            return openLinkInNewTab(state, null, url, isPrivate = false, switchToTab = switchToTab, newTabId = newTabId)
+        }
+        val sourceTab = state.tabs[sourceIndex]
+        val existingGroupId = sourceTab.groupId
+        val mutableTabs = state.tabs.toMutableList()
+        var updatedGroups = state.groups
+        var colorCursor = state.nextColorCursor
+
+        val targetGroupId: String
+        if (existingGroupId != null && state.groups.any { it.id == existingGroupId }) {
+            targetGroupId = existingGroupId
+            updatedGroups = updatedGroups.map {
+                if (it.id == targetGroupId && it.isCollapsed) it.copy(isCollapsed = false) else it
+            }
+        } else {
+            targetGroupId = newGroupId
+            val hostName = UrlUtils.extractHost(sourceTab.url).ifBlank { "Group" }
+            val color = GroupColor.cyclingAt(colorCursor)
+            colorCursor += 1
+            val createdGroup = TabGroup(
+                id = targetGroupId,
+                name = hostName,
+                color = color,
+                isPrivate = sourceTab.isPrivate
+            )
+            updatedGroups = updatedGroups + createdGroup
+            mutableTabs[sourceIndex] = sourceTab.copy(groupId = targetGroupId)
+        }
+
+        val newTab = BrowserTab(
+            id = newTabId,
+            url = url,
+            title = UrlUtils.extractHost(url).ifBlank { url },
+            isPrivate = sourceTab.isPrivate,
+            groupId = targetGroupId
+        )
+        mutableTabs.add(sourceIndex + 1, newTab)
+
+        return state.copy(
+            tabs = mutableTabs,
+            groups = updatedGroups,
+            activeTabId = if (switchToTab) newTab.id else state.activeTabId,
+            nextColorCursor = colorCursor
+        )
+    }
+
+    fun openLinkInSpecificGroup(
+        state: TabClusterState,
+        targetGroupId: String,
+        url: String,
+        newTabId: String = UUID.randomUUID().toString()
+    ): TabClusterState {
+        val group = state.groups.firstOrNull { it.id == targetGroupId } ?: return state
+        val lastGroupTabIdx = state.tabs.indexOfLast { it.groupId == targetGroupId }
+        val newTab = BrowserTab(
+            id = newTabId,
+            url = url,
+            title = UrlUtils.extractHost(url).ifBlank { url },
+            isPrivate = group.isPrivate,
+            groupId = targetGroupId
+        )
+        val mutableTabs = state.tabs.toMutableList()
+        if (lastGroupTabIdx >= 0) {
+            mutableTabs.add(lastGroupTabIdx + 1, newTab)
+        } else {
+            mutableTabs.add(newTab)
+        }
+        val updatedGroups = state.groups.map {
+            if (it.id == targetGroupId && it.isCollapsed) it.copy(isCollapsed = false) else it
+        }
+        return state.copy(tabs = mutableTabs, groups = updatedGroups)
+    }
+
+    fun cycleGroupTab(state: TabClusterState, currentTabId: String): TabClusterState {
+        val currentTab = state.tabs.firstOrNull { it.id == currentTabId } ?: return state
+        val gid = currentTab.groupId ?: return state
+        val members = state.tabs.filter { it.groupId == gid && it.isPrivate == currentTab.isPrivate }
+        if (members.size <= 1) return state
+        val idx = members.indexOfFirst { it.id == currentTabId }
+        val next = members[(idx + 1) % members.size]
+        return state.copy(activeTabId = next.id)
+    }
+
+    fun renameGroup(state: TabClusterState, groupId: String, newName: String): TabClusterState {
+        val clean = newName.trim().ifBlank { return state }.take(40)
+        return state.copy(
+            groups = state.groups.map { if (it.id == groupId) it.copy(name = clean) else it }
+        )
+    }
+
+    fun recolorGroup(state: TabClusterState, groupId: String, color: GroupColor): TabClusterState {
+        return state.copy(
+            groups = state.groups.map { if (it.id == groupId) it.copy(color = color) else it }
+        )
+    }
+
+    fun toggleGroupCollapsed(state: TabClusterState, groupId: String): TabClusterState {
+        return state.copy(
+            groups = state.groups.map { if (it.id == groupId) it.copy(isCollapsed = !it.isCollapsed) else it }
+        )
+    }
+
+    fun ungroup(state: TabClusterState, groupId: String): TabClusterState {
+        return state.copy(
+            tabs = state.tabs.map { if (it.groupId == groupId) it.copy(groupId = null) else it },
+            groups = state.groups.filterNot { it.id == groupId }
+        )
+    }
+
+    fun closeTab(state: TabClusterState, tabId: String): TabClusterState {
+        val idx = state.tabs.indexOfFirst { it.id == tabId }
+        if (idx < 0) return state
+        val remaining = state.tabs.filterNot { it.id == tabId }
+        val remainingGroupIds = remaining.mapNotNull { it.groupId }.toSet()
+        val prunedGroups = state.groups.filter { it.id in remainingGroupIds }
+
+        val nextActiveId = if (state.activeTabId == tabId) {
+            when {
+                remaining.isEmpty() -> null
+                idx < remaining.size -> remaining[idx].id
+                else -> remaining.last().id
+            }
+        } else {
+            state.activeTabId
+        }
+        return state.copy(tabs = remaining, groups = prunedGroups, activeTabId = nextActiveId)
+    }
+
+    fun closeOtherTabs(state: TabClusterState, keepTabId: String): TabClusterState {
+        val kept = state.tabs.firstOrNull { it.id == keepTabId } ?: return state
+        val remaining = state.tabs.filter { it.id == keepTabId || it.isPrivate != kept.isPrivate || it.isPinned }
+        val remainingGroupIds = remaining.mapNotNull { it.groupId }.toSet()
+        return state.copy(
+            tabs = remaining,
+            groups = state.groups.filter { it.id in remainingGroupIds },
+            activeTabId = keepTabId
+        )
+    }
+
+    fun togglePin(state: TabClusterState, tabId: String): TabClusterState {
+        return state.copy(
+            tabs = state.tabs.map { if (it.id == tabId) it.copy(isPinned = !it.isPinned) else it }
+        )
+    }
+
+    fun duplicateTab(
+        state: TabClusterState,
+        tabId: String,
+        newTabId: String = UUID.randomUUID().toString()
+    ): TabClusterState {
+        val idx = state.tabs.indexOfFirst { it.id == tabId }
+        if (idx < 0) return state
+        val source = state.tabs[idx]
+        val copy = source.copy(
+            id = newTabId,
+            isPinned = false,
+            createdAt = System.currentTimeMillis()
+        )
+        val mutable = state.tabs.toMutableList()
+        mutable.add(idx + 1, copy)
+        return state.copy(tabs = mutable, activeTabId = copy.id)
+    }
+}

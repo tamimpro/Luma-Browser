@@ -1,0 +1,130 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.example.core.BrowserSettings
+import com.example.core.DohProvider
+import com.example.core.LumaThemeMode
+import com.example.core.PrivacyLevel
+import com.example.core.SafeUtils
+import com.example.core.SearchEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+class SettingsStore(context: Context) {
+
+    private val dataStore: DataStore<Preferences> = PreferenceDataStoreFactory.create(
+        corruptionHandler = ReplaceFileCorruptionHandler {
+            SafeUtils.safeLog("SettingsStore", "Corrupted settings recovered with defaults")
+            emptyPreferences()
+        },
+        scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+        produceFile = { context.applicationContext.preferencesDataStoreFile("luma_settings") }
+    )
+
+    private object Keys {
+        val SEARCH_ENGINE = stringPreferencesKey("search_engine")
+        val PRIVACY_LEVEL = stringPreferencesKey("privacy_level")
+        val WEBRTC_ENABLED = booleanPreferencesKey("webrtc_enabled")
+        val DOH_PROVIDER = stringPreferencesKey("doh_provider")
+        val CUSTOM_DOH_URI = stringPreferencesKey("custom_doh_uri")
+        val HTTPS_ONLY = booleanPreferencesKey("https_only")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val TEXT_ZOOM = intPreferencesKey("default_text_zoom")
+        val SHORTCUTS_SEEDED_ONCE = booleanPreferencesKey("shortcuts_seeded_once")
+        val ACTIVE_TAB_ID = stringPreferencesKey("active_tab_id")
+    }
+
+    val settingsFlow: Flow<BrowserSettings> = dataStore.data
+        .catch { e ->
+            if (e is IOException) {
+                SafeUtils.safeLog("SettingsStore", "IOException reading settings", e)
+                emit(emptyPreferences())
+            } else {
+                SafeUtils.safeLog("SettingsStore", "Unexpected settings error", e)
+                emit(emptyPreferences())
+            }
+        }
+        .map { prefs ->
+            BrowserSettings(
+                searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE]),
+                privacyLevel = PrivacyLevel.fromId(prefs[Keys.PRIVACY_LEVEL]),
+                webRtcEnabled = prefs[Keys.WEBRTC_ENABLED] ?: false,
+                dohProvider = DohProvider.fromId(prefs[Keys.DOH_PROVIDER]),
+                customDohUri = prefs[Keys.CUSTOM_DOH_URI] ?: "",
+                httpsOnlyEnabled = prefs[Keys.HTTPS_ONLY] ?: true,
+                themeMode = LumaThemeMode.fromId(prefs[Keys.THEME_MODE]),
+                defaultTextZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200)
+            )
+        }
+
+    suspend fun getSnapshot(): BrowserSettings = SafeUtils.safeCall("SettingsStore", BrowserSettings()) {
+        settingsFlow.first()
+    }
+
+    suspend fun isShortcutsSeeded(): Boolean = SafeUtils.safeCall("SettingsStore", false) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.SHORTCUTS_SEEDED_ONCE] == true
+    }
+
+    suspend fun markShortcutsSeeded() = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.SHORTCUTS_SEEDED_ONCE] = true }
+    }
+
+    suspend fun getSavedActiveTabId(): String? = SafeUtils.safeCall("SettingsStore", null) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.ACTIVE_TAB_ID]
+    }
+
+    suspend fun saveActiveTabId(tabId: String?) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit {
+            if (tabId != null) it[Keys.ACTIVE_TAB_ID] = tabId else it.remove(Keys.ACTIVE_TAB_ID)
+        }
+    }
+
+    suspend fun setSearchEngine(engine: SearchEngine) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.SEARCH_ENGINE] = engine.id }
+    }
+
+    suspend fun setPrivacyLevel(level: PrivacyLevel) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.PRIVACY_LEVEL] = level.id }
+    }
+
+    suspend fun setWebRtcEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.WEBRTC_ENABLED] = enabled }
+    }
+
+    suspend fun setDohProvider(provider: DohProvider, customUri: String? = null) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit {
+            it[Keys.DOH_PROVIDER] = provider.id
+            if (customUri != null) {
+                it[Keys.CUSTOM_DOH_URI] = customUri
+            }
+        }
+    }
+
+    suspend fun setHttpsOnlyEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.HTTPS_ONLY] = enabled }
+    }
+
+    suspend fun setThemeMode(mode: LumaThemeMode) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.THEME_MODE] = mode.id }
+    }
+
+    suspend fun setDefaultTextZoom(percent: Int) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.TEXT_ZOOM] = percent.coerceIn(50, 200) }
+    }
+}

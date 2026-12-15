@@ -1,0 +1,627 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.R
+import com.example.core.BrowserSettings
+import com.example.core.DohProvider
+import com.example.core.LumaThemeMode
+import com.example.core.PrivacyLevel
+import com.example.core.SearchEngine
+import com.example.engine.AddonInfo
+import com.example.engine.GeckoEngineManager
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(
+    settings: BrowserSettings,
+    onSelectSearchEngine: (SearchEngine) -> Unit,
+    onSelectPrivacyLevel: (PrivacyLevel) -> Unit,
+    onSetWebRtc: (Boolean) -> Unit,
+    onSelectDoh: (DohProvider, String?) -> Unit,
+    onSetHttpsOnly: (Boolean) -> Unit,
+    onSelectTheme: (LumaThemeMode) -> Unit,
+    onSetTextZoom: (Int) -> Unit,
+    onClearData: (history: Boolean, cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
+    onOpenAddons: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onBack: () -> Unit
+) {
+    var showWebRtcWarning by remember { mutableStateOf(false) }
+    var showCustomDohDialog by remember { mutableStateOf(false) }
+    var showClearDataDialog by remember { mutableStateOf(false) }
+
+    LibraryScaffold(title = "Settings", onBack = onBack) {
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            // Search Engine
+            item {
+                SettingsSectionCard(
+                    title = "Search Engine",
+                    icon = Icons.Rounded.Search
+                ) {
+                    SearchEngine.entries.forEach { engine ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectSearchEngine(engine) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = settings.searchEngine == engine,
+                                onClick = { onSelectSearchEngine(engine) }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(engine.displayName, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            }
+
+            // Privacy Level
+            item {
+                SettingsSectionCard(
+                    title = "Privacy Level",
+                    icon = Icons.Rounded.Shield
+                ) {
+                    PrivacyLevel.entries.forEach { level ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectPrivacyLevel(level) }
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(
+                                    selected = settings.privacyLevel == level,
+                                    onClick = { onSelectPrivacyLevel(level) }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = level.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = level.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 48.dp, end = 8.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("HTTPS-Only Mode", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Upgrades HTTP connections to HTTPS and warns before falling back.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.httpsOnlyEnabled,
+                            onCheckedChange = onSetHttpsOnly
+                        )
+                    }
+                }
+            }
+
+            // WebRTC Toggle
+            item {
+                SettingsSectionCard(
+                    title = "WebRTC (video calls)",
+                    icon = Icons.Rounded.Videocam
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Enable WebRTC", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Off by default because peer connections can reveal your IP address to websites. Changes apply live, open pages may need reload.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.webRtcEnabled,
+                            onCheckedChange = { wantEnable ->
+                                if (wantEnable) showWebRtcWarning = true else onSetWebRtc(false)
+                            },
+                            modifier = Modifier.testTag("webrtc_switch")
+                        )
+                    }
+                }
+            }
+
+            // DNS-over-HTTPS
+            item {
+                SettingsSectionCard(
+                    title = "DNS-over-HTTPS & ECH",
+                    icon = Icons.Rounded.Dns
+                ) {
+                    Text(
+                        text = "Encrypted Client Hello (ECH) is active. DNS-over-HTTPS bypasses DNS and SNI blocking with automatic fallback if unreachable. It does not hide your IP address like a VPN.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DohProvider.entries.forEach { provider ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (provider == DohProvider.CUSTOM) {
+                                        showCustomDohDialog = true
+                                    } else {
+                                        onSelectDoh(provider, null)
+                                    }
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = settings.dohProvider == provider,
+                                onClick = {
+                                    if (provider == DohProvider.CUSTOM) showCustomDohDialog = true
+                                    else onSelectDoh(provider, null)
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(provider.displayName, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = if (provider == DohProvider.CUSTOM && settings.customDohUri.isNotBlank()) {
+                                        settings.customDohUri
+                                    } else {
+                                        provider.description
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Appearance & Zoom
+            item {
+                SettingsSectionCard(
+                    title = "Theme & Text Size",
+                    icon = Icons.Rounded.Palette
+                ) {
+                    LumaThemeMode.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectTheme(mode) }
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = settings.themeMode == mode,
+                                onClick = { onSelectTheme(mode) }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(mode.displayName, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Default Text Zoom: ${settings.defaultTextZoomPercent}%",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Slider(
+                        value = settings.defaultTextZoomPercent.toFloat(),
+                        onValueChange = { onSetTextZoom((it / 10f).roundToInt() * 10) },
+                        valueRange = 70f..170f,
+                        steps = 9
+                    )
+                }
+            }
+
+            // Add-ons, Data & About
+            item {
+                SettingsSectionCard(
+                    title = "Add-ons, Data & Engine",
+                    icon = Icons.Rounded.Security
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenAddons() }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Firefox Add-ons", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showClearDataDialog = true }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Clear browsing data", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenAbout() }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("About LumaBrowser", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showWebRtcWarning) {
+        AlertDialog(
+            onDismissRequest = { showWebRtcWarning = false },
+            title = { Text("Enable WebRTC?") },
+            text = {
+                Text("WebRTC allows video and voice calls in the browser, but websites can see your network IP addresses through peer connections.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showWebRtcWarning = false
+                    onSetWebRtc(true)
+                }) { Text("Enable anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWebRtcWarning = false }) { Text("Keep off") }
+            }
+        )
+    }
+
+    if (showCustomDohDialog) {
+        var uriInput by remember { mutableStateOf(settings.customDohUri.ifBlank { "https://" }) }
+        AlertDialog(
+            onDismissRequest = { showCustomDohDialog = false },
+            title = { Text("Custom DNS-over-HTTPS URL") },
+            text = {
+                OutlinedTextField(
+                    value = uriInput,
+                    onValueChange = { uriInput = it },
+                    label = { Text("HTTPS resolver endpoint") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showCustomDohDialog = false
+                    onSelectDoh(DohProvider.CUSTOM, uriInput.trim())
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDohDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showClearDataDialog) {
+        var cHist by remember { mutableStateOf(true) }
+        var cCookies by remember { mutableStateOf(true) }
+        var cCache by remember { mutableStateOf(true) }
+        var cSite by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showClearDataDialog = false },
+            title = { Text("Clear browsing data") },
+            text = {
+                Column {
+                    CheckRow("Browsing history", cHist) { cHist = it }
+                    CheckRow("Cookies and logins", cCookies) { cCookies = it }
+                    CheckRow("Cached images and files", cCache) { cCache = it }
+                    CheckRow("Offline site storage", cSite) { cSite = it }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showClearDataDialog = false
+                    onClearData(cHist, cCookies, cCache, cSite)
+                }) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CheckRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(label)
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    content: @Composable () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+fun AddonsScreen(
+    addons: List<AddonInfo>,
+    onInstallUrl: (String) -> Unit,
+    onInstallUblock: () -> Unit,
+    onToggleAddon: (AddonInfo, Boolean) -> Unit,
+    onUninstallAddon: (AddonInfo) -> Unit,
+    onOpenOptions: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    var xpiUrl by remember { mutableStateOf("") }
+
+    LibraryScaffold(title = "Firefox Add-ons", onBack = onBack) {
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Recommended Ad & Tracker Blocker", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Install uBlock Origin directly from Mozilla Add-ons via GeckoView WebExtensionController.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onInstallUblock,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Install uBlock Origin")
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Install from .xpi URL", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = xpiUrl,
+                            onValueChange = { xpiUrl = it },
+                            label = { Text("https://.../*.xpi") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (xpiUrl.isNotBlank()) {
+                                    onInstallUrl(xpiUrl)
+                                    xpiUrl = ""
+                                }
+                            },
+                            enabled = xpiUrl.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Install Add-on")
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Installed Add-ons (${addons.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            items(addons, key = { it.id }) { ext ->
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${ext.name} ${ext.version}".trim(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (ext.description.isNotBlank()) {
+                                    Text(
+                                        text = ext.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = ext.enabled,
+                                onCheckedChange = { onToggleAddon(ext, it) }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            if (!ext.optionsPageUrl.isNullOrBlank()) {
+                                TextButton(onClick = { onOpenOptions(ext.optionsPageUrl) }) {
+                                    Text("Options")
+                                }
+                            }
+                            if (!ext.isBuiltIn) {
+                                IconButton(onClick = { onUninstallAddon(ext) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Uninstall add-on")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AboutScreen(onBack: () -> Unit) {
+    val geckoVersion = remember { GeckoEngineManager.getGeckoVersion() }
+    LibraryScaffold(title = "About LumaBrowser", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_luma_emblem_1797307442693),
+                            contentDescription = "LumaBrowser logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text("LumaBrowser ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
+                            Text(
+                                text = "Engine: $geckoVersion",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Package: ${BuildConfig.APPLICATION_ID}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}

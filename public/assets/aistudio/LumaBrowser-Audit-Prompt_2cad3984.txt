@@ -1,0 +1,25 @@
+LumaBrowser second stage: audit first, then fix only what fails.
+
+Do not rewrite the app. Do not add new features. Do not change the design. Read the actual code you generated and audit it against the list below. For every item, report one of three states with evidence: PASS (name the file and the exact code path that implements it), FAIL (name the file and what is missing or wrong), or UNVERIFIED (you cannot prove it from code alone, say what device test would prove it). Never mark an item PASS because you intended to implement it. Only code that exists counts.
+
+AUDIT LIST
+1. Startup: GeckoRuntime is created lazily on the main thread on first page view, never at app startup, never on a background thread. Homepage, bookmarks and history open even if engine creation fails.
+2. Crash safety: engine init, session operations, downloads, intents, clipboard, share and delegate callbacks are wrapped so they cannot throw into the UI. Logging cannot throw, including inside catch blocks. No first-open note or warning dialog.
+3. Fullscreen: one state machine, one source of truth. Only the GeckoView fullscreen delegate enters fullscreen, only for the active tab. Video aspect never rotates the screen outside fullscreen. Every exit path (exit button, back button, tab switch, page load, app background, picture-in-picture) restores portrait, system bars and browser chrome. Back exits fullscreen before navigating back.
+4. Quiet tab opens: opening a link in a new tab, group tab or private tab never focuses the address bar and never opens the keyboard. Keyboard appears only on address bar tap or the explicit New Tab button.
+5. Address bar: tap selects the whole URL, typing replaces it, second tap places the cursor. Programmatic URL updates while typing never reset text or selection. The bar stays above the keyboard using IME insets.
+6. Tab groups: colored chip with name and count, collapse and expand, member cards carry group color, rename, recolor and ungroup work, groups survive app restart. Open in new tab in group puts the tab right after the current tab, in the same group and privacy mode, and auto-creates a group named after the host when the current tab has none.
+7. Private tabs: fully isolated sessions, no history, no thumbnails captured, screenshot protection on, distinct theme.
+8. Privacy defaults: WebRTC off by default with a settings toggle and IP warning. DNS-over-HTTPS on by default with provider choice and fallback. Strict tracking protection, HTTPS-Only with fallback page, autoplay with sound blocked except YouTube.
+9. Ad blocking and add-ons: GeckoView content blocking on with per-tab blocked count in the shield. Real WebExtensionController add-on support, uBlock Origin installable from addons.mozilla.org. No fake extension screen.
+10. Downloads: streamed through the Gecko response body so cookies are included, file names sanitized, progress and completion shown for real.
+11. Background play: media keeps playing when the app is backgrounded, foreground service with play, pause and stop in the notification, picture-in-picture from fullscreen with the real aspect ratio.
+12. Astronomy homepage: Moon phase, illumination, sunset, sunrise and next sky event computed locally with real math, no hardcoded values, no fake data. Shortcuts seeded once, deletable, never reseeded.
+13. No demo data, sample bookmarks, placeholder text, lorem ipsum, coming soon screens, dead buttons or emoji decoration anywhere. No em dash character anywhere in UI text or code comments.
+14. Settings all have real effect: search engine, privacy level, WebRTC, DoH provider, theme, clear browsing data. About screen shows the real GeckoView version from the engine, not a typed string.
+
+AFTER THE AUDIT
+- Fix every FAIL item, smallest change first, one item at a time. After each fix, re-read the changed file and confirm the fix is really in the code.
+- Do not touch PASS items. If a fix risks breaking a PASS item, say so before making it.
+- If an item cannot be implemented for real in this environment, remove the fake surface and say so plainly.
+- Finish with a short report in this exact shape: fixed items with file names, items still UNVERIFIED with the device test that would prove each, and anything removed because it could not be real. No long claims, no marketing words.

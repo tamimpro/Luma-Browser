@@ -1,0 +1,887 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.LumaApplication
+import com.example.core.AddressBarFocusPolicy
+import com.example.core.AddressBarState
+import com.example.core.AstronomyCalculator
+import com.example.core.AstronomySnapshot
+import com.example.core.BrowserSettings
+import com.example.core.BrowserTab
+import com.example.core.DohProvider
+import com.example.core.FullscreenState
+import com.example.core.FullscreenStateMachine
+import com.example.core.FullscreenTransition
+import com.example.core.GroupColor
+import com.example.core.LumaThemeMode
+import com.example.core.PrivacyLevel
+import com.example.core.SafeUtils
+import com.example.core.SearchEngine
+import com.example.core.TabClusterState
+import com.example.core.TabGroup
+import com.example.core.TabGroupManager
+import com.example.core.UrlUtils
+import com.example.crash.CrashHandler
+import com.example.data.BookmarkEntity
+import com.example.data.DownloadEntity
+import com.example.data.HistoryEntity
+import com.example.data.ShortcutEntity
+import com.example.data.UrlSuggestion
+import com.example.engine.AddonInfo
+import com.example.engine.AndroidPermRequest
+import com.example.engine.ContextMenuRequest
+import com.example.engine.DownloadStreamer
+import com.example.engine.EngineStatus
+import com.example.engine.ExternalSchemeHandler
+import com.example.engine.FileUploadRequest
+import com.example.engine.GeckoEngineManager
+import com.example.engine.PendingAddonInstall
+import com.example.engine.SessionHostCallbacks
+import com.example.engine.SitePermissionRequest
+import com.example.engine.TabSessionManager
+import com.example.engine.WebPromptRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebResponse
+import java.lang.ref.WeakReference
+import java.util.UUID
+
+sealed interface ActivePanel {
+    data object None : ActivePanel
+    data class TabSwitcher(val focusGroupId: String? = null) : ActivePanel
+    data object Bookmarks : ActivePanel
+    data object History : ActivePanel
+    data object Downloads : ActivePanel
+    data object Settings : ActivePanel
+    data object Addons : ActivePanel
+    data object QrScanner : ActivePanel
+    data object About : ActivePanel
+}
+
+class BrowserViewModel(application: Application) : AndroidViewModel(application), SessionHostCallbacks {
+
+    private val app = application as LumaApplication
+    private val repository = app.repository
+    private val settingsStore = app.settingsStore
+
+    val settings: StateFlow<BrowserSettings> = settingsStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val history: StateFlow<List<HistoryEntity>> = repository.historyFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloads: StateFlow<List<DownloadEntity>> = repository.downloadsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val shortcuts: StateFlow<List<ShortcutEntity>> = repository.shortcutsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val engineStatus: StateFlow<EngineStatus> = GeckoEngineManager.engineStatus
+    val addons: StateFlow<List<AddonInfo>> = GeckoEngineManager.addons
+    val pendingAddonInstall: StateFlow<PendingAddonInstall?> = GeckoEngineManager.pendingInstall
+
+    private val _clusterState = MutableStateFlow(
+        TabClusterState(
+            tabs = listOf(BrowserTab(id = UUID.randomUUID().toString())),
+            groups = emptyList(),
+            activeTabId = null
+        ).let { it.copy(activeTabId = it.tabs.first().id) }
+    )
+    val clusterState: StateFlow<TabClusterState> = _clusterState.asStateFlow()
+
+    private val _addressBar = MutableStateFlow(AddressBarState())
+    val addressBar: StateFlow<AddressBarState> = _addressBar.asStateFlow()
+
+    private val _suggestions = MutableStateFlow<List<UrlSuggestion>>(emptyList())
+    val suggestions: StateFlow<List<UrlSuggestion>> = _suggestions.asStateFlow()
+
+    private val _fullscreenState = MutableStateFlow(FullscreenState())
+    val fullscreenState: StateFlow<FullscreenState> = _fullscreenState.asStateFlow()
+
+    private val _fullscreenEffectEvents = MutableSharedFlow<FullscreenTransition>(extraBufferCapacity = 8)
+    val fullscreenEffectEvents = _fullscreenEffectEvents.asSharedFlow()
+
+    private val _addressBarVisible = MutableStateFlow(true)
+    val addressBarVisible: StateFlow<Boolean> = _addressBarVisible.asStateFlow()
+
+    private val _activePanel = MutableStateFlow<ActivePanel>(ActivePanel.None)
+    val activePanel: StateFlow<ActivePanel> = _activePanel.asStateFlow()
+
+    private val _showFindBar = MutableStateFlow(false)
+    val showFindBar: StateFlow<Boolean> = _showFindBar.asStateFlow()
+
+    private val _findQuery = MutableStateFlow("")
+    val findQuery: StateFlow<String> = _findQuery.asStateFlow()
+
+    private val _contextMenuRequest = MutableStateFlow<ContextMenuRequest?>(null)
+    val contextMenuRequest: StateFlow<ContextMenuRequest?> = _contextMenuRequest.asStateFlow()
+
+    private val _webPrompt = MutableStateFlow<WebPromptRequest?>(null)
+    val webPrompt: StateFlow<WebPromptRequest?> = _webPrompt.asStateFlow()
+
+    private val _sitePermission = MutableStateFlow<SitePermissionRequest?>(null)
+    val sitePermission: StateFlow<SitePermissionRequest?> = _sitePermission.asStateFlow()
+
+    private val _fileUploadEvents = MutableSharedFlow<FileUploadRequest>(extraBufferCapacity = 4)
+    val fileUploadEvents = _fileUploadEvents.asSharedFlow()
+
+    private val _androidPermEvents = MutableSharedFlow<AndroidPermRequest>(extraBufferCapacity = 4)
+    val androidPermEvents = _androidPermEvents.asSharedFlow()
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val toastEvents = _toastEvents.asSharedFlow()
+
+    private val _astronomy = MutableStateFlow(AstronomyCalculator.compute())
+    val astronomy: StateFlow<AstronomySnapshot> = _astronomy.asStateFlow()
+
+    private var geckoViewRef: WeakReference<GeckoView>? = null
+    private var lastScrollY: Int = 0
+
+    val sessionManager = TabSessionManager(
+        context = application.applicationContext,
+        repository = repository,
+        scope = viewModelScope,
+        callbacks = this
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.seedDefaultShortcutsIfNeeded()
+            if (CrashHandler.consumeClearTabsOnLaunch(app)) {
+                repository.clearPersistedTabsOnCrashReset()
+            } else {
+                val restored = repository.restoreNormalTabsAndGroups()
+                if (restored != null && restored.tabs.isNotEmpty()) {
+                    _clusterState.value = restored
+                    val active = restored.tabs.firstOrNull { it.id == restored.activeTabId }
+                    _addressBar.value = AddressBarState(
+                        displayUrl = active?.url.orEmpty(),
+                        editingText = active?.url.orEmpty()
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            settings.collect { latest ->
+                GeckoEngineManager.applySettingsLive(latest)
+            }
+        }
+    }
+
+    fun attachGeckoView(view: GeckoView?) {
+        geckoViewRef = if (view != null) WeakReference(view) else null
+    }
+
+    fun activeTab(): BrowserTab? {
+        val state = _clusterState.value
+        return state.tabs.firstOrNull { it.id == state.activeTabId } ?: state.tabs.firstOrNull()
+    }
+
+    fun refreshAstronomy(latitude: Double? = null, longitude: Double? = null, locationName: String? = null) {
+        _astronomy.value = AstronomyCalculator.compute(
+            latitude = latitude,
+            longitude = longitude,
+            locationName = locationName
+        )
+    }
+
+    fun openUrlInActiveTab(rawInput: String) {
+        val resolved = UrlUtils.resolveInput(rawInput, settings.value.searchEngine)
+        if (resolved.isBlank()) return
+        if (UrlUtils.isExternalScheme(resolved)) {
+            ExternalSchemeHandler.openExternalUri(app, resolved) { showToast(it) }
+            return
+        }
+        val tab = activeTab() ?: return
+        val prepared = UrlUtils.applyYoutubeMobilePreference(
+            UrlUtils.stripTrackingParams(resolved),
+            tab.desktopMode
+        )
+        _addressBar.value = AddressBarFocusPolicy.onSubmitOrDismiss(_addressBar.value)
+            .let { AddressBarFocusPolicy.onProgrammaticUrlUpdate(it, prepared) }
+        _suggestions.value = emptyList()
+        _addressBarVisible.value = true
+        updateTab(tab.id) {
+            it.copy(
+                url = prepared,
+                title = UrlUtils.extractHost(prepared).ifBlank { prepared },
+                isLoading = true,
+                progress = 10,
+                hasCrashed = false
+            )
+        }
+        sessionManager.setActiveTab(tab.id)
+        sessionManager.loadUrl(tab.copy(url = prepared), prepared)
+        persistNormalTabs()
+    }
+
+    fun retryEngineAndReload() {
+        val tab = activeTab() ?: return
+        val rt = GeckoEngineManager.retryInitialization(app, settings.value)
+        if (rt != null && tab.url.isNotBlank()) {
+            sessionManager.loadUrl(tab, tab.url)
+        }
+    }
+
+    fun openHomepageInActiveTab() {
+        val tab = activeTab() ?: return
+        exitFullscreen { FullscreenStateMachine.onPageLoadStarted(it, tab.id) }
+        sessionManager.closeSession(tab.id)
+        updateTab(tab.id) {
+            it.copy(
+                url = "",
+                title = if (it.isPrivate) "Private Tab" else "New Tab",
+                isLoading = false,
+                progress = 0,
+                canGoBack = false,
+                canGoForward = false,
+                blockedTrackersCount = 0
+            )
+        }
+        _addressBar.value = AddressBarState()
+        _addressBarVisible.value = true
+        persistNormalTabs()
+    }
+
+    fun openExplicitNewBlankTab(isPrivate: Boolean) {
+        captureActiveThumbnail()
+        val prevFsTabId = _fullscreenState.value.fullscreenTabId
+        exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
+        if (prevFsTabId != null) {
+            SafeUtils.safeRun("Fullscreen") {
+                sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
+            }
+        }
+        val newId = UUID.randomUUID().toString()
+        _clusterState.value = TabGroupManager.openBlankTab(_clusterState.value, isPrivate, newId)
+        _addressBar.value = AddressBarFocusPolicy.onExplicitNewBlankTab(_addressBar.value)
+        _addressBarVisible.value = true
+        _activePanel.value = ActivePanel.None
+        sessionManager.setActiveTab(newId)
+        persistNormalTabs()
+    }
+
+    fun switchToTab(tabId: String) {
+        if (tabId == _clusterState.value.activeTabId) {
+            _activePanel.value = ActivePanel.None
+            return
+        }
+        captureActiveThumbnail()
+        val prevFsTabId = _fullscreenState.value.fullscreenTabId
+        exitFullscreen { FullscreenStateMachine.onTabSwitched(it, tabId) }
+        if (prevFsTabId != null && prevFsTabId != tabId) {
+            SafeUtils.safeRun("Fullscreen") {
+                sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
+            }
+        }
+        _clusterState.value = _clusterState.value.copy(activeTabId = tabId)
+        val next = _clusterState.value.tabs.firstOrNull { it.id == tabId }
+        _addressBar.value = AddressBarState(
+            displayUrl = next?.url.orEmpty(),
+            editingText = next?.url.orEmpty()
+        )
+        _addressBarVisible.value = true
+        _activePanel.value = ActivePanel.None
+        _showFindBar.value = false
+        sessionManager.setActiveTab(tabId)
+        if (next != null && !next.isHomepage && sessionManager.getExistingSession(next.id) == null) {
+            sessionManager.loadUrl(next, next.url)
+        }
+        persistNormalTabs()
+    }
+
+    fun openLinkInNewTab(url: String, isPrivate: Boolean, switchTo: Boolean = false) {
+        val sourceId = _clusterState.value.activeTabId
+        val newId = UUID.randomUUID().toString()
+        val nextState = TabGroupManager.openLinkInNewTab(
+            state = _clusterState.value,
+            sourceTabId = sourceId,
+            url = url,
+            isPrivate = isPrivate,
+            switchToTab = switchTo,
+            newTabId = newId
+        )
+        _clusterState.value = nextState
+        // Never popup address bar or keyboard when opening a link in a new tab.
+        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+        val created = nextState.tabs.firstOrNull { it.id == newId }
+        if (created != null) {
+            sessionManager.loadUrl(created, url)
+            if (switchTo) {
+                sessionManager.setActiveTab(newId)
+            }
+        }
+        showToast(if (isPrivate) "Opened in private tab" else "Opened in new tab")
+        persistNormalTabs()
+    }
+
+    fun openLinkInGroup(url: String) {
+        val sourceId = _clusterState.value.activeTabId ?: return
+        val newId = UUID.randomUUID().toString()
+        val nextState = TabGroupManager.openLinkInGroup(
+            state = _clusterState.value,
+            sourceTabId = sourceId,
+            url = url,
+            switchToTab = false,
+            newTabId = newId
+        )
+        _clusterState.value = nextState
+        // Never popup address bar or keyboard when opening a link in a group tab.
+        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+        val created = nextState.tabs.firstOrNull { it.id == newId }
+        if (created != null) {
+            sessionManager.loadUrl(created, url)
+        }
+        showToast("Opened in group tab")
+        persistNormalTabs()
+    }
+
+    fun openLinkInSpecificGroup(groupId: String, url: String) {
+        val newId = UUID.randomUUID().toString()
+        val nextState = TabGroupManager.openLinkInSpecificGroup(
+            state = _clusterState.value,
+            targetGroupId = groupId,
+            url = url,
+            newTabId = newId
+        )
+        _clusterState.value = nextState
+        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+        val created = nextState.tabs.firstOrNull { it.id == newId }
+        if (created != null) {
+            sessionManager.loadUrl(created, url)
+        }
+        showToast("Added to group")
+        persistNormalTabs()
+    }
+
+    fun cycleCurrentGroupTab() {
+        val currentId = _clusterState.value.activeTabId ?: return
+        val next = TabGroupManager.cycleGroupTab(_clusterState.value, currentId)
+        val nextId = next.activeTabId
+        if (nextId != null && nextId != currentId) {
+            switchToTab(nextId)
+        }
+    }
+
+    fun renameGroup(groupId: String, newName: String) {
+        _clusterState.value = TabGroupManager.renameGroup(_clusterState.value, groupId, newName)
+        persistNormalTabs()
+    }
+
+    fun recolorGroup(groupId: String, color: GroupColor) {
+        _clusterState.value = TabGroupManager.recolorGroup(_clusterState.value, groupId, color)
+        persistNormalTabs()
+    }
+
+    fun toggleGroupCollapsed(groupId: String) {
+        _clusterState.value = TabGroupManager.toggleGroupCollapsed(_clusterState.value, groupId)
+        persistNormalTabs()
+    }
+
+    fun ungroup(groupId: String) {
+        _clusterState.value = TabGroupManager.ungroup(_clusterState.value, groupId)
+        persistNormalTabs()
+    }
+
+    fun closeTab(tabId: String) {
+        val wasFullscreen = _fullscreenState.value.fullscreenTabId == tabId
+        if (wasFullscreen) {
+            exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
+        }
+        sessionManager.closeSession(tabId)
+        var next = TabGroupManager.closeTab(_clusterState.value, tabId)
+        if (next.tabs.isEmpty()) {
+            val fresh = BrowserTab(id = UUID.randomUUID().toString())
+            next = next.copy(tabs = listOf(fresh), activeTabId = fresh.id)
+        }
+        _clusterState.value = next
+        val active = next.tabs.firstOrNull { it.id == next.activeTabId }
+        _addressBar.value = AddressBarState(
+            displayUrl = active?.url.orEmpty(),
+            editingText = active?.url.orEmpty()
+        )
+        sessionManager.setActiveTab(next.activeTabId)
+        persistNormalTabs()
+    }
+
+    fun closeOtherTabs(keepTabId: String) {
+        val keep = _clusterState.value.tabs.firstOrNull { it.id == keepTabId } ?: return
+        val toClose = _clusterState.value.tabs.filter {
+            it.id != keepTabId && it.isPrivate == keep.isPrivate && !it.isPinned
+        }
+        toClose.forEach { sessionManager.closeSession(it.id) }
+        _clusterState.value = TabGroupManager.closeOtherTabs(_clusterState.value, keepTabId)
+        sessionManager.setActiveTab(keepTabId)
+        persistNormalTabs()
+    }
+
+    fun togglePinTab(tabId: String) {
+        _clusterState.value = TabGroupManager.togglePin(_clusterState.value, tabId)
+        persistNormalTabs()
+    }
+
+    fun duplicateTab(tabId: String) {
+        val newId = UUID.randomUUID().toString()
+        val next = TabGroupManager.duplicateTab(_clusterState.value, tabId, newId)
+        _clusterState.value = next
+        val copy = next.tabs.firstOrNull { it.id == newId }
+        if (copy != null && !copy.isHomepage) {
+            sessionManager.loadUrl(copy, copy.url)
+        }
+        sessionManager.setActiveTab(newId)
+        persistNormalTabs()
+    }
+
+    // Address bar focus & editing actions
+    fun onTapAddressBar() {
+        _addressBar.value = AddressBarFocusPolicy.onTapAddressBar(_addressBar.value)
+    }
+
+    fun onAddressSelectionApplied() {
+        _addressBar.value = AddressBarFocusPolicy.onSelectionApplied(_addressBar.value)
+    }
+
+    fun onAddressTextChanged(newText: String) {
+        _addressBar.value = AddressBarFocusPolicy.onUserTextChanged(_addressBar.value, newText)
+        viewModelScope.launch {
+            _suggestions.value = repository.searchSuggestions(newText)
+        }
+    }
+
+    fun dismissAddressEditing() {
+        _addressBar.value = AddressBarFocusPolicy.onSubmitOrDismiss(_addressBar.value)
+        _suggestions.value = emptyList()
+    }
+
+    // Navigation & Page controls
+    fun goBack(): Boolean {
+        if (_fullscreenState.value.isFullscreen) {
+            exitFullscreen { FullscreenStateMachine.onBackPressed(it) }
+            sessionManager.getExistingSession(_clusterState.value.activeTabId.orEmpty())?.exitFullScreen()
+            return true
+        }
+        if (_activePanel.value != ActivePanel.None) {
+            _activePanel.value = ActivePanel.None
+            return true
+        }
+        if (_showFindBar.value) {
+            closeFindBar()
+            return true
+        }
+        val tab = activeTab() ?: return false
+        if (tab.canGoBack && !tab.isHomepage) {
+            sessionManager.goBack(tab.id)
+            return true
+        }
+        return false
+    }
+
+    fun goForward() {
+        activeTab()?.let { sessionManager.goForward(it.id) }
+    }
+
+    fun reloadOrStop() {
+        val tab = activeTab() ?: return
+        if (tab.isLoading) sessionManager.stop(tab.id) else sessionManager.reload(tab.id)
+    }
+
+    fun toggleDesktopMode() {
+        val tab = activeTab() ?: return
+        val next = !tab.desktopMode
+        updateTab(tab.id) { it.copy(desktopMode = next) }
+        sessionManager.setDesktopMode(tab, next)
+        persistNormalTabs()
+    }
+
+    fun toggleBookmarkForCurrent() {
+        val tab = activeTab() ?: return
+        if (tab.isHomepage) return
+        viewModelScope.launch {
+            val added = repository.toggleBookmark(tab.title, tab.url)
+            showToast(if (added) "Bookmark saved" else "Bookmark removed")
+        }
+    }
+
+    fun toggleReaderMode() {
+        val triggered = GeckoEngineManager.triggerReaderModeOnActiveSession()
+        if (!triggered) {
+            showToast("Open a web page first to use Reader Mode.")
+        }
+    }
+
+    fun openFindBar() {
+        _showFindBar.value = true
+    }
+
+    fun updateFindQuery(query: String) {
+        _findQuery.value = query
+        activeTab()?.let { sessionManager.findInPage(it.id, query, forward = true) }
+    }
+
+    fun findNext(forward: Boolean) {
+        val q = _findQuery.value
+        if (q.isNotBlank()) {
+            activeTab()?.let { sessionManager.findInPage(it.id, q, forward = forward) }
+        }
+    }
+
+    fun closeFindBar() {
+        _showFindBar.value = false
+        _findQuery.value = ""
+        activeTab()?.let { sessionManager.clearFindInPage(it.id) }
+    }
+
+    fun saveCurrentPageAsPdf() {
+        val tab = activeTab() ?: return
+        sessionManager.saveAsPdf(tab)
+    }
+
+    fun translateCurrentPage() {
+        val tab = activeTab() ?: return
+        if (tab.isHomepage) return
+        openUrlInActiveTab(UrlUtils.buildTranslateUrl(tab.url))
+    }
+
+    fun copyToClipboard(text: String, label: String = "Link") {
+        SafeUtils.safeRun("Clipboard") {
+            val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@safeRun
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+            showToast("$label copied")
+        }
+    }
+
+    fun shareUrl(url: String, title: String? = null) {
+        SafeUtils.safeRun("Share") {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, url)
+                if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(intent, "Share link").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(chooser)
+        }
+    }
+
+    fun downloadDirectLink(url: String) {
+        GeckoEngineManager.fetchUrlForDownload(
+            context = app,
+            settings = settings.value,
+            url = url,
+            onResponse = { response -> onDownloadResponse(response) },
+            onError = { msg -> showToast(msg) }
+        )
+    }
+
+    // Panels & Shortcuts
+    fun setActivePanel(panel: ActivePanel) {
+        if (panel is ActivePanel.TabSwitcher) {
+            captureActiveThumbnail()
+        }
+        _activePanel.value = panel
+    }
+
+    fun addShortcut(title: String, url: String) {
+        val resolved = UrlUtils.resolveInput(url, settings.value.searchEngine)
+        if (resolved.isBlank()) return
+        viewModelScope.launch { repository.addShortcut(title, resolved) }
+    }
+
+    fun updateShortcut(shortcut: ShortcutEntity) {
+        viewModelScope.launch { repository.updateShortcut(shortcut) }
+    }
+
+    fun deleteShortcut(id: Long) {
+        viewModelScope.launch { repository.deleteShortcut(id) }
+    }
+
+    // Settings updates
+    fun setSearchEngine(engine: SearchEngine) {
+        viewModelScope.launch { settingsStore.setSearchEngine(engine) }
+    }
+
+    fun setPrivacyLevel(level: PrivacyLevel) {
+        viewModelScope.launch { settingsStore.setPrivacyLevel(level) }
+    }
+
+    fun setWebRtcEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setWebRtcEnabled(enabled) }
+    }
+
+    fun setDohProvider(provider: DohProvider, customUri: String? = null) {
+        viewModelScope.launch { settingsStore.setDohProvider(provider, customUri) }
+    }
+
+    fun setHttpsOnlyEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setHttpsOnlyEnabled(enabled) }
+    }
+
+    fun setThemeMode(mode: LumaThemeMode) {
+        viewModelScope.launch { settingsStore.setThemeMode(mode) }
+    }
+
+    fun setTextZoom(percent: Int) {
+        viewModelScope.launch { settingsStore.setDefaultTextZoom(percent) }
+    }
+
+    fun clearBrowsingData(
+        clearHistory: Boolean,
+        clearCookies: Boolean,
+        clearCache: Boolean,
+        clearSiteData: Boolean
+    ) {
+        viewModelScope.launch {
+            if (clearHistory) {
+                repository.clearHistory()
+            }
+            GeckoEngineManager.clearBrowsingData(clearCookies, clearCache, clearSiteData) { ok ->
+                showToast(if (ok) "Browsing data cleared" else "Partial data clear completed")
+            }
+        }
+    }
+
+    // Fullscreen transitions
+    fun requestExitFullscreen() {
+        val tabId = _fullscreenState.value.fullscreenTabId
+        exitFullscreen { FullscreenStateMachine.onExitButton(it) }
+        if (tabId != null) {
+            SafeUtils.safeRun("Fullscreen") {
+                sessionManager.getExistingSession(tabId)?.exitFullScreen()
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        val prevFsTabId = _fullscreenState.value.fullscreenTabId
+        exitFullscreen { FullscreenStateMachine.onAppBackgrounded(it) }
+        if (prevFsTabId != null) {
+            SafeUtils.safeRun("Fullscreen") {
+                sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
+            }
+        }
+    }
+
+    fun onEnterPictureInPicture() {
+        exitFullscreen { FullscreenStateMachine.onEnterPictureInPicture(it) }
+    }
+
+    fun onExitedPictureInPicture() {
+        val activeId = _clusterState.value.activeTabId
+        if (activeId != null) {
+            SafeUtils.safeRun("Fullscreen") {
+                sessionManager.getExistingSession(activeId)?.exitFullScreen()
+            }
+        }
+        exitFullscreen { FullscreenStateMachine.onAppResumed(it) }
+    }
+
+    fun onAppResumed() {
+        val transition = FullscreenStateMachine.onAppResumed(_fullscreenState.value)
+        _fullscreenState.value = transition.state
+        _fullscreenEffectEvents.tryEmit(transition)
+    }
+
+    private fun exitFullscreen(reducer: (FullscreenState) -> FullscreenTransition) {
+        val transition = reducer(_fullscreenState.value)
+        _fullscreenState.value = transition.state
+        _fullscreenEffectEvents.tryEmit(transition)
+    }
+
+    private fun captureActiveThumbnail() {
+        val tab = activeTab() ?: return
+        sessionManager.captureThumbnailIfAllowed(tab, geckoViewRef?.get())
+    }
+
+    private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        val state = _clusterState.value
+        val updated = state.tabs.map { if (it.id == tabId) transform(it) else it }
+        _clusterState.value = state.copy(tabs = updated)
+    }
+
+    private fun persistNormalTabs() {
+        val snapshot = _clusterState.value
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.persistNormalTabsAndGroups(snapshot)
+        }
+    }
+
+    fun dismissContextMenu() {
+        _contextMenuRequest.value = null
+    }
+
+    fun dismissWebPrompt() {
+        _webPrompt.value = null
+    }
+
+    fun dismissSitePermission() {
+        _sitePermission.value = null
+    }
+
+    private fun showToast(msg: String) {
+        _toastEvents.tryEmit(msg)
+    }
+
+    // SessionHostCallbacks implementation
+    override fun currentSettings(): BrowserSettings = settings.value
+
+    override fun currentTab(tabId: String): BrowserTab? =
+        _clusterState.value.tabs.firstOrNull { it.id == tabId }
+
+    override fun isActiveTab(tabId: String): Boolean =
+        _clusterState.value.activeTabId == tabId
+
+    override fun onTabMetaUpdated(tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        updateTab(tabId, transform)
+    }
+
+    override fun onPageCommitted(tabId: String, url: String) {
+        val active = isActiveTab(tabId)
+        val wasTab = currentTab(tabId)
+        if (wasTab != null && wasTab.url != url) {
+            if (_fullscreenState.value.isFullscreen && _fullscreenState.value.fullscreenTabId == tabId) {
+                exitFullscreen { FullscreenStateMachine.onPageLoadStarted(it, tabId) }
+                SafeUtils.safeRun("Fullscreen") {
+                    sessionManager.getExistingSession(tabId)?.exitFullScreen()
+                }
+            }
+        }
+        updateTab(tabId) {
+            it.copy(
+                url = url,
+                title = if (it.title == "New Tab" || it.title == "Private Tab" || it.title.isBlank()) {
+                    UrlUtils.extractHost(url).ifBlank { url }
+                } else {
+                    it.title
+                }
+            )
+        }
+        if (active) {
+            _addressBar.value = AddressBarFocusPolicy.onProgrammaticUrlUpdate(_addressBar.value, url)
+        }
+        persistNormalTabs()
+    }
+
+    override fun onOpenNewTabFromSession(
+        sourceTabId: String,
+        session: GeckoSession,
+        isPrivate: Boolean,
+        url: String
+    ) {
+        val newId = UUID.randomUUID().toString()
+        val next = TabGroupManager.openLinkInNewTab(
+            state = _clusterState.value,
+            sourceTabId = sourceTabId,
+            url = url,
+            isPrivate = isPrivate,
+            switchToTab = true,
+            newTabId = newId
+        )
+        _clusterState.value = next
+        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+            .let { AddressBarFocusPolicy.onProgrammaticUrlUpdate(it, url) }
+        val newTab = next.tabs.firstOrNull { it.id == newId }
+        if (newTab != null) {
+            sessionManager.attachPrecreatedSession(newTab, session)
+            sessionManager.setActiveTab(newId)
+        }
+        persistNormalTabs()
+    }
+
+    override fun onGeckoFullscreen(tabId: String, entered: Boolean) {
+        val transition = FullscreenStateMachine.onGeckoFullScreenChanged(
+            current = _fullscreenState.value,
+            tabId = tabId,
+            activeTabId = _clusterState.value.activeTabId,
+            entered = entered
+        )
+        _fullscreenState.value = transition.state
+        _fullscreenEffectEvents.tryEmit(transition)
+    }
+
+    override fun onVideoAspectReported(tabId: String, width: Int, height: Int) {
+        val transition = FullscreenStateMachine.onVideoAspectReported(
+            current = _fullscreenState.value,
+            tabId = tabId,
+            activeTabId = _clusterState.value.activeTabId,
+            width = width,
+            height = height
+        )
+        _fullscreenState.value = transition.state
+        if (transition.effect != com.example.core.FullscreenEffect.None) {
+            _fullscreenEffectEvents.tryEmit(transition)
+        }
+    }
+
+    override fun onScrollDelta(tabId: String, scrollY: Int) {
+        if (_fullscreenState.value.isFullscreen) return
+        val delta = scrollY - lastScrollY
+        lastScrollY = scrollY
+        if (scrollY <= 12) {
+            _addressBarVisible.value = true
+        } else if (delta > 18) {
+            _addressBarVisible.value = false
+        } else if (delta < -14) {
+            _addressBarVisible.value = true
+        }
+    }
+
+    override fun onShowContextMenu(request: ContextMenuRequest) {
+        _contextMenuRequest.value = request
+    }
+
+    override fun onShowPrompt(prompt: WebPromptRequest) {
+        _webPrompt.value = prompt
+    }
+
+    override fun onShowFileUpload(request: FileUploadRequest) {
+        _fileUploadEvents.tryEmit(request)
+    }
+
+    override fun onShowSitePermission(request: SitePermissionRequest) {
+        _sitePermission.value = request
+    }
+
+    override fun onRequestAndroidPermissions(request: AndroidPermRequest) {
+        _androidPermEvents.tryEmit(request)
+    }
+
+    override fun onShowToast(message: String) {
+        showToast(message)
+    }
+
+    override fun onDownloadResponse(response: WebResponse) {
+        DownloadStreamer.startResponseDownload(
+            context = app,
+            repository = repository,
+            scope = viewModelScope,
+            response = response,
+            onStatusMessage = ::showToast
+        )
+    }
+
+    override fun onCleared() {
+        sessionManager.closeAllSessions()
+        super.onCleared()
+    }
+}

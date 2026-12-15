@@ -1,0 +1,66 @@
+Build LumaBrowser, a complete, practical Android web browser app. Kotlin, Jetpack Compose, Material 3. This is a real usable browser, not a demo. Do not include any demo data, sample bookmarks, fake history, placeholder text, lorem ipsum, "coming soon" screens, or unnecessary explanatory text anywhere in the app. Every screen, button and setting must actually work. If a feature cannot be implemented for real, leave it out completely instead of faking it.
+
+ENGINE
+- Use Mozilla GeckoView (Firefox engine), latest stable release from Mozilla Maven, pinned to an exact version. No Android WebView, no fake Chromium labels.
+- One GeckoRuntime, one GeckoSession per tab. Runtime must be created lazily on the main thread only, on first page view, never on a background thread, never at app startup. If engine creation fails, show a friendly error screen with retry, and homepage, bookmarks and history must still open.
+- Wire all delegates for real: navigation, progress, security state, title, fullscreen, context menu, crash recovery, content blocking counts, permissions (location, notifications, camera, microphone with Android runtime permission requests), prompts (alert, confirm, text, auth, choice, color, date/time, beforeunload, file upload via document picker), popup handling, downloads.
+- Downloads must stream through the Gecko response body so session cookies are included. Sanitize server supplied file names. External schemes tel, sms, mailto, geo and intent must open the right app with a fallback message if no app handles them.
+- target="_blank" and window.open open a new tab. Back and forward cache on. Inactive tabs throttled, sessions kept across tab switches.
+
+CRASH SAFETY RULES, APPLY EVERYWHERE
+- Risky boundaries (engine init, session operations, downloads, intents, clipboard, share, add-ons, delegates) must never throw into the UI. Wrap them in a safeCall or safeRun helper with a fallback.
+- Logging must never throw, including inside catch blocks.
+- A global uncaught exception handler shows a friendly crash dialog with the reason and a restart option, with a loop guard so it cannot restart forever.
+- Settings storage must survive corruption with a fallback. Database must have a migration or destructive fallback so an update never crashes on launch.
+- No first-open note or warning dialog. The app opens straight to the homepage.
+
+TAB MANAGEMENT, CHROME STYLE
+- Tab switcher: organized 2-column grid of preview cards with real page thumbnails captured from GeckoView. Private tabs are never captured for thumbnails. Cards show title, host, favicon if available, active state, pin, duplicate, close, close others.
+- Normal and Private sections with slide and fade animation. Tab switching has a smooth scale and fade animation without recreating the GeckoView surface.
+- Tab groups like Chrome: colored group header pill with color dot, group name and tab count badge, collapse and expand groups in the switcher, member cards carry the group color as a top strip and border, active group marked clearly, long-press group header to rename, recolor or ungroup. Groups persist across app restarts.
+- Long-press a link: menu with Open in new tab, Open in new tab in group, Open in another group, Open in private tab, Copy link, Share, Download link. Image long-press gets the image variant of the same menu.
+- Open in new tab in group behaves like Chrome: the link opens in a new tab right after the current tab, inside the same group and same privacy mode. If the current tab has no group, create a group automatically, named after the site host with a cycling color, and both tabs join it.
+- A group chip sits above the address bar when the active tab is grouped: filled pill in group color, name, count badge. Tap opens the switcher at that group, long-press edits the group, arrow cycles through group tabs.
+- Opening a link in a new tab or group tab must never popup the address bar or keyboard. The page loads quietly. Keyboard and address bar focus happen only when the user taps the address bar, or taps the explicit New Tab button for a blank homepage.
+
+ADDRESS BAR
+- Bottom address bar, floating, premium look. It animates above the keyboard when typing, using IME insets, so typed text and suggestions are always visible above the keyboard.
+- Tapping the address bar auto-selects the whole URL, like Chrome. Typing replaces it. Second tap places the cursor normally. Programmatic URL updates while typing must never reset the text or selection.
+- Default search engine Google, with DuckDuckGo and others selectable in Settings. Suggestions while typing from history and bookmarks.
+- Address bar hides on scroll down and returns on scroll up, with animation. On YouTube it also hides while scrolling the watch page.
+
+FULLSCREEN VIDEO, ALL WEBSITES
+- Fullscreen must work on every website, not only YouTube, and behave like the YouTube app: browser chrome and system bars hide (immersive, swipe to peek), screen stays awake, orientation follows the video aspect ratio, landscape video rotates landscape, portrait video and Shorts stay portrait.
+- Fullscreen is ONE state machine with one source of truth. Only the GeckoView fullscreen delegate can enter fullscreen, and only for the active tab. Video aspect reports are stored only and must never rotate the screen outside fullscreen.
+- Every exit path ends fullscreen and restores portrait orientation, bars and chrome, idempotently: exit button, back button, tab switch, page load in the fullscreen tab, app background, picture-in-picture entry. Back button exits fullscreen first before navigating back.
+- On exit, snap to portrait first so the watch page looks normal and never stretched, then release rotation. Safety reset on app resume: if not in fullscreen, orientation and bars return to default.
+- Background play: playing media keeps its session active when the app is backgrounded, with a foreground media service, notification with play, pause and stop controls, audio focus handling, and picture-in-picture on Home press from fullscreen video with the real video aspect ratio.
+- YouTube: prefer m.youtube.com unless desktop mode is on, audible autoplay allowed on YouTube, hide the Open App banner if a built-in content script can do it safely, media notification controls work.
+
+PRIVACY AND AD BLOCKING
+- True private tabs: private mode sessions fully isolated from normal tabs, no history saved, screenshot protection in private mode, distinct private theme so it is obvious.
+- Strict Enhanced Tracking Protection, cookie isolation, query parameter stripping, referrer trimming, HTTPS-Only mode with a clear fallback page, autoplay with sound blocked except YouTube, cloud backup must not include browsing data, cleartext traffic off.
+- DNS-over-HTTPS on by default, provider selectable in Settings: Cloudflare, Quad9, NextDNS, custom, off. Encrypted Client Hello on. If the resolver is unreachable, fall back instead of breaking pages. Explain honestly in Settings that this bypasses DNS and SNI blocking, it does not hide the IP like a VPN.
+- Privacy level setting: Balanced (default) and Strict. Balanced keeps timezone and canvas natural so sites work normally and Google captcha stays rare. Strict enables full fingerprinting resistance. Settings copy explains the tradeoff in plain words.
+- WebRTC off by default in both levels, because it reveals IP addresses to sites. Settings toggle "WebRTC (video calls)", default off, turning it on shows a warning that sites can see IP addresses. Prefs apply live, open pages may need reload.
+- Built-in ad and tracker blocking using GeckoView content blocking, with a per-tab blocked count shown in the address bar shield. Real Firefox add-on support through WebExtensionController: list, enable, disable, uninstall, options page, install by .xpi URL, one-tap uBlock Origin install from addons.mozilla.org. No fake extension system, no JavaScript bridge exposed to websites.
+
+ASTRONOMY THEME AND SHORTCUTS
+- LumaBrowser is astronomy focused. Visual identity: deep space dark theme, starfield and nebula inspired homepage background drawn in Compose or bundled artwork, moon phase inspired accent, calm premium look, playful but clean typography with a rounded display font for headings and a readable sans for body.
+- Homepage: search box, shortcut grid, and a live astronomy card showing tonight for the user location or a default location: Moon phase and illumination, sunset and sunrise, and the next notable sky event such as a meteor shower peak, planet close to the Moon, or eclipse, computed locally with real astronomy math, no fake data. If location is unavailable, use a sensible default and say so in one short line.
+- Default homepage shortcuts, seeded once only, deletable, never reseeded after deletion: YouTube, Google, Facebook, Messenger, Daraz, Wikipedia, plus astronomy shortcuts: Stellarium Web, NASA, Space.com, Time and Date Astronomy, Heavens-Above. Users can add, edit and delete shortcuts, and add any current site to the Android home screen as a pinned shortcut.
+- Theme options in Settings: Deep Space (default), Nebula, Lunar Light, AMOLED black, dynamic color from wallpaper. Private mode always has its own distinct theme.
+- Empty states for bookmarks, history and downloads are playful and astronomy themed, drawn with Compose shapes, no emoji decoration.
+
+EVERYDAY FEATURES, ALL REAL
+- Bookmarks, history, downloads list, reader mode, find in page, desktop mode toggle, text zoom, translate page, QR scanner, share, copy link, save page as PDF if GeckoView supports it cleanly.
+- Settings: search engine, privacy level, WebRTC toggle, DoH provider, theme, homepage shortcuts, add-ons, clear browsing data with real effect, about screen showing the real GeckoView version.
+- Voice search button using Android speech recognition if available.
+
+BUILD RULES
+- minSdk 26 or higher as GeckoView requires, compileSdk matching the GeckoView release. Native library packaging must follow Mozilla guidance so libxul loads correctly. Release and debug builds must both run.
+- Unit tests for pure logic: URL resolution, fullscreen state machine, privacy defaults, group open logic, select-all behavior, focus policy on tab open, astronomy calculations.
+- No em dash character anywhere in UI text or code comments. Use commas and full stops.
+- Before finishing, re-read every file you changed and check: no demo text, no dead buttons, no placeholder screens, no crash path at startup, fullscreen exit restores portrait, link opens never popup the keyboard.
+
+Deliver the complete project. In your final message, list what was built, what was tested, and anything that could not be implemented for real, honestly, in short lines.

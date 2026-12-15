@@ -1,0 +1,494 @@
+package com.example.engine
+
+import android.content.Context
+import android.os.Looper
+import com.example.core.BrowserSettings
+import com.example.core.DohProvider
+import com.example.core.LumaThemeMode
+import com.example.core.PrivacyLevel
+import com.example.core.SafeUtils
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoWebExecutor
+import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
+import org.mozilla.geckoview.WebRequest
+import org.mozilla.geckoview.WebResponse
+import java.io.File
+
+sealed interface EngineStatus {
+    data object Uninitialized : EngineStatus
+    data class Ready(val geckoVersion: String) : EngineStatus
+    data class Failed(val reason: String) : EngineStatus
+}
+
+data class AddonInfo(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val enabled: Boolean,
+    val optionsPageUrl: String?,
+    val isBuiltIn: Boolean,
+    val rawExtension: WebExtension
+)
+
+data class PendingAddonInstall(
+    val name: String,
+    val permissions: List<String>,
+    val origins: List<String>,
+    val onConfirm: (Boolean) -> Unit
+)
+
+/**
+ * Lazily initializes and manages the single GeckoRuntime on the Android main thread only.
+ */
+object GeckoEngineManager {
+
+    private const val TAG = "GeckoEngineManager"
+    private const val BUILTIN_HELPER_ID = "luma-helper@lumabrowser.local"
+    const val UBLOCK_ORIGIN_XPI_URL =
+        "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+
+    private var runtime: GeckoRuntime? = null
+    private var helperPort: WebExtension.Port? = null
+    private var lastAppliedSettings: BrowserSettings = BrowserSettings()
+
+    private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
+    val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
+
+    private val _addons = MutableStateFlow<List<AddonInfo>>(emptyList())
+    val addons: StateFlow<List<AddonInfo>> = _addons.asStateFlow()
+
+    private val _pendingInstall = MutableStateFlow<PendingAddonInstall?>(null)
+    val pendingInstall: StateFlow<PendingAddonInstall?> = _pendingInstall.asStateFlow()
+
+    fun getOrCreateRuntime(context: Context, settings: BrowserSettings): GeckoRuntime? {
+        runtime?.let { return it }
+
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val msg = "GeckoRuntime must only be created on the main thread."
+            SafeUtils.safeLog(TAG, msg)
+            _engineStatus.value = EngineStatus.Failed(msg)
+            return null
+        }
+
+        return try {
+            lastAppliedSettings = settings
+            val configPath = writeRuntimeConfigYaml(context, settings)
+            val contentBlocking = buildContentBlockingSettings(settings)
+            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(75, 160)) / 100f
+            val builder = GeckoRuntimeSettings.Builder()
+                .javaScriptEnabled(true)
+                .webManifest(true)
+                .globalPrivacyControlEnabled(true)
+                .automaticFontSizeAdjustment(settings.defaultTextZoomPercent == 100)
+                .fontSizeFactor(zoomFactor)
+                .enterpriseRootsEnabled(true)
+                .contentBlocking(contentBlocking)
+                .preferredColorScheme(resolveColorScheme(settings.themeMode))
+                .allowInsecureConnections(
+                    if (settings.httpsOnlyEnabled) GeckoRuntimeSettings.HTTPS_ONLY
+                    else GeckoRuntimeSettings.ALLOW_ALL
+                )
+                .trustedRecursiveResolverMode(resolveTrrMode(settings))
+            if (settings.effectiveDohUri.isNotBlank()) {
+                builder.trustedRecursiveResolverUri(settings.effectiveDohUri)
+            }
+            if (configPath != null) {
+                builder.configFilePath(configPath)
+            }
+
+            val created = GeckoRuntime.create(context.applicationContext, builder.build())
+            created.settings.setFingerprintingProtection(settings.isFingerprintingProtectionEnabled)
+            created.settings.setFingerprintingProtectionPrivateBrowsing(true)
+            created.settings.setBaselineFingerprintingProtection(true)
+            runtime = created
+            setupWebExtensions(created)
+            _engineStatus.value = EngineStatus.Ready(getGeckoVersion())
+            created
+        } catch (t: Throwable) {
+            SafeUtils.safeLog(TAG, "Failed to create GeckoRuntime", t)
+            _engineStatus.value = EngineStatus.Failed(
+                t.message ?: "Mozilla GeckoView engine could not start."
+            )
+            null
+        }
+    }
+
+    fun getExistingRuntime(): GeckoRuntime? = runtime
+
+    fun retryInitialization(context: Context, settings: BrowserSettings): GeckoRuntime? {
+        runtime = null
+        _engineStatus.value = EngineStatus.Uninitialized
+        return getOrCreateRuntime(context, settings)
+    }
+
+    fun applySettingsLive(settings: BrowserSettings) {
+        lastAppliedSettings = settings
+        val rt = runtime ?: return
+        SafeUtils.safeRun(TAG) {
+            val s = rt.settings
+            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(75, 160)) / 100f
+            s.setAutomaticFontSizeAdjustment(settings.defaultTextZoomPercent == 100)
+            s.setFontSizeFactor(zoomFactor)
+            s.setPreferredColorScheme(resolveColorScheme(settings.themeMode))
+            s.setAllowInsecureConnections(
+                if (settings.httpsOnlyEnabled) {
+                    GeckoRuntimeSettings.HTTPS_ONLY
+                } else {
+                    GeckoRuntimeSettings.ALLOW_ALL
+                }
+            )
+            s.setFingerprintingProtection(settings.isFingerprintingProtectionEnabled)
+            s.setTrustedRecursiveResolverMode(resolveTrrMode(settings))
+            if (settings.effectiveDohUri.isNotBlank()) {
+                s.setTrustedRecursiveResolverUri(settings.effectiveDohUri)
+            }
+            s.contentBlocking.setEnhancedTrackingProtectionLevel(
+                if (settings.privacyLevel == PrivacyLevel.STRICT) ContentBlocking.EtpLevel.STRICT
+                else ContentBlocking.EtpLevel.DEFAULT
+            )
+            s.contentBlocking.setStrictSocialTrackingProtection(
+                settings.privacyLevel == PrivacyLevel.STRICT
+            )
+            pushPrivacyToExtension(settings)
+        }
+    }
+
+    fun setTemporaryHttpsOnlyBypass(bypass: Boolean) {
+        val rt = runtime ?: return
+        SafeUtils.safeRun(TAG) {
+            val mode = if (!bypass && lastAppliedSettings.httpsOnlyEnabled) {
+                GeckoRuntimeSettings.HTTPS_ONLY
+            } else {
+                GeckoRuntimeSettings.ALLOW_ALL
+            }
+            rt.settings.setAllowInsecureConnections(mode)
+        }
+    }
+
+    fun triggerReaderModeOnActiveSession(): Boolean {
+        val port = helperPort ?: return false
+        return SafeUtils.safeCall(TAG, false) {
+            port.postMessage(JSONObject().put("action", "toggle_reader"))
+            true
+        }
+    }
+
+    fun fetchUrlForDownload(
+        context: Context,
+        settings: BrowserSettings,
+        url: String,
+        onResponse: (WebResponse) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val rt = getOrCreateRuntime(context, settings)
+        if (rt == null) {
+            onError("Engine is not ready yet.")
+            return
+        }
+        SafeUtils.safeRun(TAG) {
+            val executor = GeckoWebExecutor(rt)
+            executor.fetch(WebRequest(url)).accept(
+                { resp ->
+                    if (resp != null) onResponse(resp)
+                    else onError("No response body for download.")
+                },
+                { err ->
+                    SafeUtils.safeLog(TAG, "GeckoWebExecutor fetch failed", err)
+                    onError(err?.message ?: "Download request failed.")
+                }
+            )
+        }
+    }
+
+    fun clearBrowsingData(
+        clearCookies: Boolean,
+        clearCache: Boolean,
+        clearSiteData: Boolean,
+        onDone: (Boolean) -> Unit
+    ) {
+        val rt = runtime
+        if (rt == null) {
+            onDone(true)
+            return
+        }
+        SafeUtils.safeRun(TAG) {
+            var flags = 0L
+            if (clearCookies) flags = flags or StorageController.ClearFlags.COOKIES
+            if (clearCache) flags = flags or StorageController.ClearFlags.ALL_CACHES
+            if (clearSiteData) flags = flags or StorageController.ClearFlags.SITE_DATA
+            if (flags == 0L) {
+                onDone(true)
+                return@safeRun
+            }
+            rt.storageController.clearData(flags).accept(
+                { onDone(true) },
+                { err ->
+                    SafeUtils.safeLog(TAG, "clearData error", err)
+                    onDone(false)
+                }
+            )
+        }
+    }
+
+    fun refreshExtensions() {
+        val rt = runtime ?: return
+        SafeUtils.safeRun(TAG) {
+            rt.webExtensionController.list().accept(
+                { list ->
+                    val mapped = (list ?: emptyList())
+                        .filter { it.id != BUILTIN_HELPER_ID }
+                        .map { ext ->
+                            AddonInfo(
+                                id = ext.id,
+                                name = ext.metaData?.name ?: ext.id,
+                                version = ext.metaData?.version ?: "",
+                                description = ext.metaData?.description ?: "",
+                                enabled = ext.metaData?.enabled ?: true,
+                                optionsPageUrl = ext.metaData?.optionsPageUrl,
+                                isBuiltIn = ext.isBuiltIn,
+                                rawExtension = ext
+                            )
+                        }
+                    _addons.value = mapped
+                },
+                { err -> SafeUtils.safeLog(TAG, "list extensions error", err) }
+            )
+        }
+    }
+
+    fun installExtensionFromUrl(
+        context: Context,
+        settings: BrowserSettings,
+        xpiUrl: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val rt = getOrCreateRuntime(context, settings)
+        if (rt == null) {
+            onResult(false, "Engine is not ready yet.")
+            return
+        }
+        SafeUtils.safeRun(TAG) {
+            rt.webExtensionController.install(xpiUrl.trim()).accept(
+                { ext ->
+                    refreshExtensions()
+                    val name = ext?.metaData?.name ?: "Add-on"
+                    onResult(true, "$name installed.")
+                },
+                { err ->
+                    SafeUtils.safeLog(TAG, "install extension failed", err)
+                    onResult(false, err?.message ?: "Could not install add-on.")
+                }
+            )
+        }
+    }
+
+    fun setExtensionEnabled(info: AddonInfo, enable: Boolean, onDone: (Boolean) -> Unit) {
+        val rt = runtime ?: return onDone(false)
+        SafeUtils.safeRun(TAG) {
+            val result = if (enable) {
+                rt.webExtensionController.enable(info.rawExtension, WebExtensionController.EnableSource.USER)
+            } else {
+                rt.webExtensionController.disable(info.rawExtension, WebExtensionController.EnableSource.USER)
+            }
+            result.accept(
+                {
+                    refreshExtensions()
+                    onDone(true)
+                },
+                { err ->
+                    SafeUtils.safeLog(TAG, "toggle extension failed", err)
+                    onDone(false)
+                }
+            )
+        }
+    }
+
+    fun uninstallExtension(info: AddonInfo, onDone: (Boolean) -> Unit) {
+        val rt = runtime ?: return onDone(false)
+        SafeUtils.safeRun(TAG) {
+            rt.webExtensionController.uninstall(info.rawExtension).accept(
+                {
+                    refreshExtensions()
+                    onDone(true)
+                },
+                { err ->
+                    SafeUtils.safeLog(TAG, "uninstall extension failed", err)
+                    onDone(false)
+                }
+            )
+        }
+    }
+
+    fun dismissPendingInstall(allow: Boolean) {
+        val pending = _pendingInstall.value
+        _pendingInstall.value = null
+        pending?.onConfirm?.invoke(allow)
+    }
+
+    fun getGeckoVersion(): String {
+        return SafeUtils.safeCall(TAG, "Mozilla GeckoView") {
+            val ver = org.mozilla.geckoview.BuildConfig.MOZ_APP_VERSION
+            val build = org.mozilla.geckoview.BuildConfig.MOZ_APP_BUILDID
+            "GeckoView $ver ($build)"
+        }
+    }
+
+    private fun setupWebExtensions(rt: GeckoRuntime) {
+        SafeUtils.safeRun(TAG) {
+            val controller = rt.webExtensionController
+            controller.promptDelegate = object : WebExtensionController.PromptDelegate {
+                override fun onInstallPromptRequest(
+                    extension: WebExtension,
+                    permissions: Array<out String>,
+                    origins: Array<out String>,
+                    dataCollectionPermissions: Array<out String>
+                ): GeckoResult<WebExtension.PermissionPromptResponse> {
+                    val result = GeckoResult<WebExtension.PermissionPromptResponse>()
+                    SafeUtils.safeRun(TAG) {
+                        _pendingInstall.value = PendingAddonInstall(
+                            name = extension.metaData?.name ?: extension.id,
+                            permissions = permissions.toList(),
+                            origins = origins.toList(),
+                            onConfirm = { allow ->
+                                SafeUtils.safeRun(TAG) {
+                                    result.complete(
+                                        WebExtension.PermissionPromptResponse(
+                                            allow,
+                                            false,
+                                            false
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    return result
+                }
+            }
+
+            controller.setAddonManagerDelegate(object : WebExtensionController.AddonManagerDelegate {
+                override fun onReady(extension: WebExtension) {
+                    SafeUtils.safeRun(TAG) { refreshExtensions() }
+                }
+
+                override fun onInstalled(extension: WebExtension) {
+                    SafeUtils.safeRun(TAG) { refreshExtensions() }
+                }
+
+                override fun onUninstalled(extension: WebExtension) {
+                    SafeUtils.safeRun(TAG) { refreshExtensions() }
+                }
+
+                override fun onEnabled(extension: WebExtension) {
+                    SafeUtils.safeRun(TAG) { refreshExtensions() }
+                }
+
+                override fun onDisabled(extension: WebExtension) {
+                    SafeUtils.safeRun(TAG) { refreshExtensions() }
+                }
+            })
+
+            controller.installBuiltIn("resource://android/assets/extensions/luma_helper/").accept(
+                { ext ->
+                    SafeUtils.safeRun(TAG) {
+                        ext?.setMessageDelegate(object : WebExtension.MessageDelegate {
+                            override fun onConnect(port: WebExtension.Port) {
+                                SafeUtils.safeRun(TAG) {
+                                    if (port.name == "lumaHelper") {
+                                        helperPort = port
+                                        pushPrivacyToExtension(lastAppliedSettings)
+                                    }
+                                }
+                            }
+                        }, "lumaHelper")
+                    }
+                },
+                { err -> SafeUtils.safeLog(TAG, "Built-in helper install note", err) }
+            )
+            refreshExtensions()
+        }
+    }
+
+    private fun pushPrivacyToExtension(settings: BrowserSettings) {
+        SafeUtils.safeRun(TAG) {
+            val msg = JSONObject()
+                .put("type", "apply_privacy")
+                .put("webRtcEnabled", settings.webRtcEnabled)
+            helperPort?.postMessage(msg)
+        }
+    }
+
+    private fun buildContentBlockingSettings(settings: BrowserSettings): ContentBlocking.Settings {
+        val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
+        val antiTrackingFlags = if (isStrict) {
+            ContentBlocking.AntiTracking.AD or
+                ContentBlocking.AntiTracking.ANALYTIC or
+                ContentBlocking.AntiTracking.SOCIAL or
+                ContentBlocking.AntiTracking.CRYPTOMINING or
+                ContentBlocking.AntiTracking.FINGERPRINTING or
+                ContentBlocking.AntiTracking.STP
+        } else {
+            ContentBlocking.AntiTracking.AD or
+                ContentBlocking.AntiTracking.ANALYTIC or
+                ContentBlocking.AntiTracking.SOCIAL or
+                ContentBlocking.AntiTracking.CRYPTOMINING
+        }
+        return ContentBlocking.Settings.Builder()
+            .enhancedTrackingProtectionLevel(
+                if (isStrict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
+            )
+            .antiTracking(antiTrackingFlags)
+            .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
+            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .strictSocialTrackingProtection(isStrict)
+            .queryParameterStrippingEnabled(true)
+            .queryParameterStrippingPrivateBrowsingEnabled(true)
+            .build()
+    }
+
+    private fun resolveTrrMode(settings: BrowserSettings): Int {
+        return if (settings.dohProvider == DohProvider.OFF || settings.effectiveDohUri.isBlank()) {
+            GeckoRuntimeSettings.TRR_MODE_DISABLED
+        } else {
+            // TRR_MODE_FIRST tries DoH first and falls back to native DNS if unreachable.
+            GeckoRuntimeSettings.TRR_MODE_FIRST
+        }
+    }
+
+    private fun resolveColorScheme(mode: LumaThemeMode): Int {
+        return when (mode) {
+            LumaThemeMode.LUNAR_LIGHT -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+            LumaThemeMode.DYNAMIC -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+            else -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
+        }
+    }
+
+    private fun writeRuntimeConfigYaml(context: Context, settings: BrowserSettings): String? {
+        return SafeUtils.safeCall(TAG, null) {
+            val file = File(context.filesDir, "luma-geckoview-config.yaml")
+            val yaml = buildString {
+                appendLine("prefs:")
+                appendLine("  media.peerconnection.enabled.boolean: ${settings.webRtcEnabled}")
+                appendLine("  network.dns.echconfig.enabled.boolean: true")
+                appendLine("  network.dns.http3_echconfig.enabled.boolean: true")
+                appendLine("  network.http.referer.XOriginTrimmingPolicy.int: 2")
+                appendLine("  privacy.query_stripping.enabled.boolean: true")
+                appendLine("  privacy.query_stripping.enabled.pbmode.boolean: true")
+            }
+            file.writeText(yaml)
+            file.absolutePath
+        }
+    }
+}

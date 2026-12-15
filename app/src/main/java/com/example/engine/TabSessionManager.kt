@@ -1,0 +1,931 @@
+package com.example.engine
+
+import android.content.Context
+import android.graphics.Bitmap
+import com.example.core.BrowserSettings
+import com.example.core.BrowserTab
+import com.example.core.SafeUtils
+import com.example.core.UrlUtils
+import com.example.data.BrowserRepository
+import com.example.media.ActiveMediaInfo
+import com.example.media.MediaPlaybackBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebResponse
+import java.io.File
+import java.io.FileOutputStream
+
+interface SessionHostCallbacks {
+    fun currentSettings(): BrowserSettings
+    fun currentTab(tabId: String): BrowserTab?
+    fun isActiveTab(tabId: String): Boolean
+    fun onTabMetaUpdated(tabId: String, transform: (BrowserTab) -> BrowserTab)
+    fun onPageCommitted(tabId: String, url: String)
+    fun onOpenNewTabFromSession(sourceTabId: String, session: GeckoSession, isPrivate: Boolean, url: String)
+    fun onGeckoFullscreen(tabId: String, entered: Boolean)
+    fun onVideoAspectReported(tabId: String, width: Int, height: Int)
+    fun onScrollDelta(tabId: String, scrollY: Int)
+    fun onShowContextMenu(request: ContextMenuRequest)
+    fun onShowPrompt(prompt: WebPromptRequest)
+    fun onShowFileUpload(request: FileUploadRequest)
+    fun onShowSitePermission(request: SitePermissionRequest)
+    fun onRequestAndroidPermissions(request: AndroidPermRequest)
+    fun onShowToast(message: String)
+    fun onDownloadResponse(response: WebResponse)
+}
+
+/**
+ * Manages live GeckoSession instances per tab, keeping sessions alive across tab switches
+ * and throttling inactive tabs.
+ */
+class TabSessionManager(
+    private val context: Context,
+    private val repository: BrowserRepository,
+    private val scope: CoroutineScope,
+    private val callbacks: SessionHostCallbacks
+) {
+    private val sessions = mutableMapOf<String, GeckoSession>()
+    private val mediaSessions = mutableMapOf<String, MediaSession>()
+    private val allowHttpOnceHosts = mutableSetOf<String>()
+
+    fun getExistingSession(tabId: String): GeckoSession? = sessions[tabId]
+
+    fun getOrCreateSession(tab: BrowserTab): GeckoSession? {
+        sessions[tab.id]?.let { return it }
+        val runtime = GeckoEngineManager.getOrCreateRuntime(context, callbacks.currentSettings())
+            ?: return null
+
+        return SafeUtils.safeCall("TabSessionManager", null) {
+            val sessionSettings = GeckoSessionSettings.Builder()
+                .usePrivateMode(tab.isPrivate)
+                .useTrackingProtection(true)
+                .userAgentMode(
+                    if (tab.desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                    else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                )
+                .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
+                .suspendMediaWhenInactive(false)
+                .build()
+
+            val session = GeckoSession(sessionSettings)
+            wireDelegates(tab.id, tab.isPrivate, session)
+            session.open(runtime)
+            sessions[tab.id] = session
+            session
+        }
+    }
+
+    fun attachPrecreatedSession(tab: BrowserTab, session: GeckoSession) {
+        wireDelegates(tab.id, tab.isPrivate, session)
+        sessions[tab.id] = session
+    }
+
+    fun setActiveTab(activeTabId: String?) {
+        sessions.forEach { (id, session) ->
+            SafeUtils.safeRun("TabSessionManager") {
+                val active = id == activeTabId
+                session.setActive(active)
+                session.setPriorityHint(
+                    if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
+                )
+            }
+        }
+        val activeMedia = activeTabId?.let { mediaSessions[it] }
+        MediaPlaybackBridge.onPlayCommand = { activeMedia?.play() }
+        MediaPlaybackBridge.onPauseCommand = { activeMedia?.pause() }
+        MediaPlaybackBridge.onStopCommand = { activeMedia?.stop() }
+    }
+
+    fun loadUrl(tab: BrowserTab, rawUrl: String) {
+        val session = getOrCreateSession(tab) ?: return
+        SafeUtils.safeRun("TabSessionManager") {
+            val normalized = prepareUrl(rawUrl, tab.desktopMode)
+            session.loadUri(normalized)
+        }
+    }
+
+    fun reload(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") { sessions[tabId]?.reload() }
+    }
+
+    fun stop(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") { sessions[tabId]?.stop() }
+    }
+
+    fun goBack(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") { sessions[tabId]?.goBack() }
+    }
+
+    fun goForward(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") { sessions[tabId]?.goForward() }
+    }
+
+    fun setDesktopMode(tab: BrowserTab, desktop: Boolean) {
+        val session = sessions[tab.id] ?: return
+        SafeUtils.safeRun("TabSessionManager") {
+            session.settings.userAgentMode = if (desktop) {
+                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            } else {
+                GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            }
+            val currentUrl = tab.url
+            if (UrlUtils.isYoutubeUrl(currentUrl)) {
+                val switched = UrlUtils.applyYoutubeMobilePreference(currentUrl, desktop)
+                session.loadUri(switched)
+            } else {
+                session.reload()
+            }
+        }
+    }
+
+    fun findInPage(tabId: String, query: String, forward: Boolean = true) {
+        val session = sessions[tabId] ?: return
+        SafeUtils.safeRun("TabSessionManager") {
+            if (query.isBlank()) {
+                session.finder.clear()
+            } else {
+                val flags = if (forward) 0 else GeckoSession.FINDER_FIND_BACKWARDS
+                session.finder.find(query, flags)
+            }
+        }
+    }
+
+    fun clearFindInPage(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") { sessions[tabId]?.finder?.clear() }
+    }
+
+    fun saveAsPdf(tab: BrowserTab) {
+        val session = sessions[tab.id] ?: run {
+            callbacks.onShowToast("Open a web page first to save as PDF.")
+            return
+        }
+        SafeUtils.safeRun("TabSessionManager") {
+            session.saveAsPdf().accept(
+                { stream ->
+                    if (stream != null) {
+                        val name = UrlUtils.sanitizeFileName(tab.title.ifBlank { tab.host }, "application/pdf")
+                        val pdfName = if (name.endsWith(".pdf", ignoreCase = true)) name else "$name.pdf"
+                        DownloadStreamer.saveStreamAsFile(
+                            context = context,
+                            repository = repository,
+                            scope = scope,
+                            fileName = pdfName,
+                            mimeType = "application/pdf",
+                            sourceUrl = tab.url,
+                            inputStream = stream,
+                            onStatusMessage = callbacks::onShowToast
+                        )
+                    } else {
+                        callbacks.onShowToast("Could not generate PDF for this page.")
+                    }
+                },
+                { err ->
+                    SafeUtils.safeLog("TabSessionManager", "saveAsPdf failed", err)
+                    callbacks.onShowToast("Could not save PDF.")
+                }
+            )
+        }
+    }
+
+    fun captureThumbnailIfAllowed(tab: BrowserTab, geckoView: GeckoView?) {
+        if (tab.isPrivate || tab.isHomepage || geckoView == null) return
+        SafeUtils.safeRun("TabSessionManager") {
+            geckoView.capturePixels().accept(
+                { bitmap ->
+                    if (bitmap != null) {
+                        scope.launch(Dispatchers.IO) {
+                            val path = saveBitmapThumbnail(tab.id, bitmap)
+                            if (path != null) {
+                                callbacks.onTabMetaUpdated(tab.id) { it.copy(thumbnailPath = path) }
+                            }
+                        }
+                    }
+                },
+                { _ -> }
+            )
+        }
+    }
+
+    fun closeSession(tabId: String) {
+        val session = sessions.remove(tabId)
+        mediaSessions.remove(tabId)
+        SafeUtils.safeRun("TabSessionManager") {
+            session?.close()
+        }
+        scope.launch(Dispatchers.IO) {
+            SafeUtils.safeRun("TabSessionManager") {
+                File(context.filesDir, "thumbnails/$tabId.jpg").delete()
+            }
+        }
+    }
+
+    fun closeAllSessions() {
+        val keys = sessions.keys.toList()
+        keys.forEach { closeSession(it) }
+        MediaPlaybackBridge.stopService(context)
+    }
+
+    private fun saveBitmapThumbnail(tabId: String, bitmap: Bitmap): String? {
+        return SafeUtils.safeCall("TabSessionManager", null) {
+            val dir = File(context.filesDir, "thumbnails").apply { mkdirs() }
+            val out = File(dir, "$tabId.jpg")
+            val scaled = if (bitmap.width > 420) {
+                val h = (bitmap.height * (420f / bitmap.width)).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bitmap, 420, h, true)
+            } else {
+                bitmap
+            }
+            FileOutputStream(out).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 78, fos)
+            }
+            if (scaled !== bitmap) scaled.recycle()
+            out.absolutePath
+        }
+    }
+
+    private fun prepareUrl(raw: String, desktopMode: Boolean): String {
+        val stripped = UrlUtils.stripTrackingParams(raw)
+        return UrlUtils.applyYoutubeMobilePreference(stripped, desktopMode)
+    }
+
+    private fun wireDelegates(tabId: String, isPrivate: Boolean, session: GeckoSession) {
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue(AllowOrDeny.ALLOW)) {
+                    val uri = request.uri
+                    if (UrlUtils.isExternalScheme(uri)) {
+                        ExternalSchemeHandler.openExternalUri(context, uri, callbacks::onShowToast)
+                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    if (uri.startsWith("luma-allow-http://")) {
+                        val actual = "http://" + uri.removePrefix("luma-allow-http://")
+                        val rawHost = UrlUtils.extractRawHost(actual)
+                        if (rawHost.isNotBlank()) {
+                            allowHttpOnceHosts.add(rawHost)
+                        }
+                        GeckoEngineManager.setTemporaryHttpsOnlyBypass(true)
+                        session.loadUri(actual)
+                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    val tab = callbacks.currentTab(tabId)
+                    val desktop = tab?.desktopMode == true
+                    if (request.isDirectNavigation && UrlUtils.isYoutubeUrl(uri)) {
+                        val preferred = UrlUtils.applyYoutubeMobilePreference(uri, desktop)
+                        if (preferred != uri) {
+                            session.loadUri(preferred)
+                            return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
+                    val host = UrlUtils.extractRawHost(uri)
+                    if (host in allowHttpOnceHosts) {
+                        GeckoEngineManager.setTemporaryHttpsOnlyBypass(true)
+                    } else {
+                        GeckoEngineManager.setTemporaryHttpsOnlyBypass(false)
+                        if (callbacks.currentSettings().httpsOnlyEnabled &&
+                            uri.startsWith("http://") &&
+                            host != "localhost" &&
+                            !host.startsWith("127.") &&
+                            !host.startsWith("192.168.")
+                        ) {
+                            val httpsAttempt = "https://" + uri.removePrefix("http://")
+                            session.loadUri(httpsAttempt)
+                            return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
+                    GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+            }
+
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val cleanUrl = url ?: return@safeRun
+                    callbacks.onPageCommitted(tabId, cleanUrl)
+                    if (!isPrivate) {
+                        val title = callbacks.currentTab(tabId)?.title ?: cleanUrl
+                        scope.launch(Dispatchers.IO) {
+                            repository.recordHistory(title, cleanUrl, isPrivate = false)
+                        }
+                    }
+                }
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(canGoBack = canGoBack) }
+                }
+            }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(canGoForward = canGoForward) }
+                }
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
+                return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue(null)) {
+                    val newSettings = GeckoSessionSettings.Builder()
+                        .usePrivateMode(isPrivate)
+                        .useTrackingProtection(true)
+                        .suspendMediaWhenInactive(false)
+                        .build()
+                    val child = GeckoSession(newSettings)
+                    callbacks.onOpenNewTabFromSession(tabId, child, isPrivate, uri)
+                    GeckoResult.fromValue(child)
+                }
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: org.mozilla.geckoview.WebRequestError
+            ): GeckoResult<String> {
+                return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue("")) {
+                    val safeUri = uri ?: ""
+                    val isHttpsError =
+                        error.code == org.mozilla.geckoview.WebRequestError.ERROR_HTTPS_ONLY ||
+                            error.category == org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_SECURITY ||
+                            error.category == org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_NETWORK
+                    val httpFallback = when {
+                        safeUri.startsWith("https://") -> "luma-allow-http://" + safeUri.removePrefix("https://")
+                        safeUri.startsWith("http://") -> "luma-allow-http://" + safeUri.removePrefix("http://")
+                        else -> ""
+                    }
+                    val html = buildErrorDataUri(safeUri, error.code, isHttpsError, httpFallback)
+                    GeckoResult.fromValue(html)
+                }
+            }
+        }
+
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) {
+                        it.copy(isLoading = true, progress = 12, hasCrashed = false, blockedTrackersCount = 0)
+                    }
+                }
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(progress = progress) }
+                }
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(isLoading = false, progress = 100) }
+                    GeckoEngineManager.setTemporaryHttpsOnlyBypass(false)
+                }
+            }
+
+            override fun onSecurityChange(
+                session: GeckoSession,
+                securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(isSecure = securityInfo.isSecure) }
+                }
+            }
+        }
+
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val clean = title?.trim()
+                    if (!clean.isNullOrBlank()) {
+                        callbacks.onTabMetaUpdated(tabId) { it.copy(title = clean) }
+                    }
+                }
+            }
+
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onGeckoFullscreen(tabId, fullScreen)
+                }
+            }
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val link = element.linkUri
+                    val src = element.srcUri
+                    if (!link.isNullOrBlank() || !src.isNullOrBlank()) {
+                        callbacks.onShowContextMenu(
+                            ContextMenuRequest(
+                                tabId = tabId,
+                                linkUrl = link,
+                                imageUrl = src,
+                                title = element.title ?: element.altText
+                            )
+                        )
+                    }
+                }
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onDownloadResponse(response)
+                }
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(hasCrashed = true, isLoading = false) }
+                }
+            }
+
+            override fun onKill(session: GeckoSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(hasCrashed = true, isLoading = false) }
+                }
+            }
+        }
+
+        session.contentBlockingDelegate = object : ContentBlocking.Delegate {
+            override fun onContentBlocked(
+                session: GeckoSession,
+                event: ContentBlocking.BlockEvent
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) {
+                        it.copy(blockedTrackersCount = it.blockedTrackersCount + 1)
+                    }
+                }
+            }
+        }
+
+        session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(
+                session: GeckoSession,
+                scrollX: Int,
+                scrollY: Int
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    if (callbacks.isActiveTab(tabId)) {
+                        callbacks.onScrollDelta(tabId, scrollY)
+                    }
+                }
+            }
+        }
+
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<out String>?,
+                callback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val perms = permissions?.map { it }?.toTypedArray() ?: emptyArray()
+                    if (perms.isEmpty()) {
+                        callback.grant()
+                        return@safeRun
+                    }
+                    callbacks.onRequestAndroidPermissions(
+                        AndroidPermRequest(perms) { granted ->
+                            SafeUtils.safeRun("TabSessionManager") {
+                                if (granted) callback.grant() else callback.reject()
+                            }
+                        }
+                    )
+                }
+            }
+
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                return SafeUtils.safeCall(
+                    "TabSessionManager",
+                    GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                ) {
+                    val result = GeckoResult<Int>()
+                    when (perm.permission) {
+                        GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> {
+                            val allow = UrlUtils.isYoutubeUrl(perm.uri)
+                            result.complete(
+                                if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                            )
+                        }
+                        GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                        }
+                        GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> {
+                            callbacks.onShowSitePermission(
+                                SitePermissionRequest(
+                                    title = "Location access",
+                                    host = UrlUtils.extractHost(perm.uri),
+                                    permissionLabel = "share your location"
+                                ) { allow ->
+                                    result.complete(
+                                        if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                        else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                                    )
+                                }
+                            )
+                        }
+                        GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> {
+                            callbacks.onShowSitePermission(
+                                SitePermissionRequest(
+                                    title = "Notifications",
+                                    host = UrlUtils.extractHost(perm.uri),
+                                    permissionLabel = "send notifications"
+                                ) { allow ->
+                                    result.complete(
+                                        if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                        else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                                    )
+                                }
+                            )
+                        }
+                        else -> {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
+                        }
+                    }
+                    result
+                }
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    if (!callbacks.currentSettings().webRtcEnabled) {
+                        callbacks.onShowToast("Camera and microphone access blocked because WebRTC is off in Settings.")
+                        callback.reject()
+                        return@safeRun
+                    }
+                    val needs = buildList {
+                        if (!video.isNullOrEmpty()) add("camera")
+                        if (!audio.isNullOrEmpty()) add("microphone")
+                    }.joinToString(" and ")
+                    callbacks.onShowSitePermission(
+                        SitePermissionRequest(
+                            title = "Media devices",
+                            host = UrlUtils.extractHost(uri),
+                            permissionLabel = "use your $needs"
+                        ) { allow ->
+                            SafeUtils.safeRun("TabSessionManager") {
+                                if (allow) {
+                                    callback.grant(video?.firstOrNull(), audio?.firstOrNull())
+                                } else {
+                                    callback.reject()
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.Alert(
+                            title = prompt.title ?: "Page Alert",
+                            message = prompt.message ?: ""
+                        ) { res.complete(prompt.dismiss()) }
+                    )
+                }
+                return res
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.Confirm(
+                            title = prompt.title ?: "Confirm",
+                            message = prompt.message ?: "",
+                            positiveLabel = "OK",
+                            negativeLabel = "Cancel"
+                        ) { ok ->
+                            val choice = if (ok) {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
+                            } else {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
+                            }
+                            res.complete(prompt.confirm(choice))
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.TextInput(
+                            title = prompt.title ?: "Input",
+                            message = prompt.message ?: "",
+                            defaultValue = prompt.defaultValue ?: ""
+                        ) { value ->
+                            if (value != null) res.complete(prompt.confirm(value))
+                            else res.complete(prompt.dismiss())
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onAuthPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AuthPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    val onlyPass = (prompt.authOptions.flags and GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.Auth(
+                            title = prompt.title ?: "Authentication Required",
+                            message = prompt.message ?: "",
+                            defaultUsername = prompt.authOptions.username ?: "",
+                            onlyPassword = onlyPass
+                        ) { user, pass ->
+                            if (pass != null) {
+                                if (onlyPass) res.complete(prompt.confirm(pass))
+                                else res.complete(prompt.confirm(user ?: "", pass))
+                            } else {
+                                res.complete(prompt.dismiss())
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    val options = prompt.choices.map { c ->
+                        WebPromptRequest.ChoiceOption(
+                            id = c.id,
+                            label = c.label,
+                            selected = c.selected,
+                            disabled = c.disabled,
+                            isHeader = c.separator || (c.items != null)
+                        )
+                    }
+                    val isMulti = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.Choice(
+                            title = prompt.title ?: "Choose Option",
+                            multiple = isMulti,
+                            options = options
+                        ) { ids ->
+                            if (ids != null) res.complete(prompt.confirm(ids))
+                            else res.complete(prompt.dismiss())
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onColorPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ColorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.ColorPick(
+                            title = prompt.title ?: "Pick Color",
+                            defaultColorHex = prompt.defaultValue ?: "#7B8BFF"
+                        ) { hex ->
+                            if (hex != null) res.complete(prompt.confirm(hex))
+                            else res.complete(prompt.dismiss())
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onDateTimePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.DateTimePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.DateTimePick(
+                            title = prompt.title ?: "Select Date or Time",
+                            mode = prompt.type,
+                            defaultValue = prompt.defaultValue ?: ""
+                        ) { value ->
+                            if (value != null) res.complete(prompt.confirm(value))
+                            else res.complete(prompt.dismiss())
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onBeforeUnloadPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onShowPrompt(
+                        WebPromptRequest.BeforeUnload { allowLeave ->
+                            res.complete(
+                                prompt.confirm(
+                                    if (allowLeave) AllowOrDeny.ALLOW else AllowOrDeny.DENY
+                                )
+                            )
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                SafeUtils.safeRun("TabSessionManager") {
+                    val multi = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+                    val mimes = prompt.mimeTypes?.map { it }?.toTypedArray() ?: arrayOf("*/*")
+                    callbacks.onShowFileUpload(
+                        FileUploadRequest(
+                            allowMultiple = multi,
+                            mimeTypes = mimes,
+                            onFilesChosen = { uris ->
+                                SafeUtils.safeRun("TabSessionManager") {
+                                    if (uris.isEmpty()) {
+                                        res.complete(prompt.dismiss())
+                                    } else {
+                                        res.complete(prompt.confirm(context, uris.toTypedArray()))
+                                    }
+                                }
+                            },
+                            onCancelled = { res.complete(prompt.dismiss()) }
+                        )
+                    )
+                }
+                return res
+            }
+        }
+
+        session.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    mediaSessions[tabId] = mediaSession
+                    if (callbacks.isActiveTab(tabId)) {
+                        MediaPlaybackBridge.onPlayCommand = { mediaSession.play() }
+                        MediaPlaybackBridge.onPauseCommand = { mediaSession.pause() }
+                        MediaPlaybackBridge.onStopCommand = { mediaSession.stop() }
+                    }
+                    val tab = callbacks.currentTab(tabId)
+                    MediaPlaybackBridge.startOrUpdateService(
+                        context,
+                        MediaPlaybackBridge.mediaInfo.value.copy(
+                            tabId = tabId,
+                            title = tab?.title ?: "Media",
+                            artist = tab?.host ?: "LumaBrowser",
+                            isActive = true,
+                            isPlaying = true
+                        )
+                    )
+                }
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    mediaSessions.remove(tabId)
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
+                        MediaPlaybackBridge.stopService(context)
+                    }
+                }
+            }
+
+            override fun onMetadata(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                meta: MediaSession.Metadata
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val tab = callbacks.currentTab(tabId)
+                    val title = meta.title?.takeIf { it.isNotBlank() } ?: tab?.title ?: "Playing Media"
+                    val artist = meta.artist?.takeIf { it.isNotBlank() } ?: tab?.host ?: "LumaBrowser"
+                    MediaPlaybackBridge.startOrUpdateService(
+                        context,
+                        MediaPlaybackBridge.mediaInfo.value.copy(
+                            tabId = tabId,
+                            title = title,
+                            artist = artist,
+                            isActive = true
+                        )
+                    )
+                }
+            }
+
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    MediaPlaybackBridge.startOrUpdateService(
+                        context,
+                        MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = true, isActive = true)
+                    )
+                }
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    MediaPlaybackBridge.startOrUpdateService(
+                        context,
+                        MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = false, isActive = true)
+                    )
+                }
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
+                        MediaPlaybackBridge.stopService(context)
+                    }
+                }
+            }
+
+            override fun onFullscreen(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                enabled: Boolean,
+                meta: MediaSession.ElementMetadata?
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    if (meta != null && meta.width > 0 && meta.height > 0) {
+                        callbacks.onVideoAspectReported(tabId, meta.width.toInt(), meta.height.toInt())
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildErrorDataUri(
+        url: String,
+        errorCode: Int,
+        isHttpsError: Boolean,
+        httpFallbackUrl: String
+    ): String {
+        val safeUrl = url.replace("<", "&lt;").replace(">", "&gt;")
+        val fallbackButton = if (isHttpsError && httpFallbackUrl.isNotBlank()) {
+            "<a href=\"$httpFallbackUrl\" style=\"display:inline-block;margin-top:16px;padding:10px 18px;border-radius:12px;background:#26325C;color:#E8EEFF;text-decoration:none;font-weight:600;\">Continue over HTTP once</a>"
+        } else {
+            ""
+        }
+        val html = """
+            <!DOCTYPE html>
+            <html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
+            <style>body{background:#070B1A;color:#E6ECFF;font-family:sans-serif;padding:32px 24px;margin:0;}
+            .card{max-width:520px;margin:40px auto;background:#101733;border-radius:18px;padding:24px;border:1px solid #26315B;}
+            h2{margin:0 0 10px;color:#A8C7FA;}p{color:#B3C0E0;line-height:1.5;word-break:break-word;}</style></head>
+            <body><div class="card">
+            <h2>Could not load page</h2>
+            <p>$safeUrl</p>
+            <p>GeckoView reported network or security error code $errorCode. HTTPS-Only mode blocks unencrypted connections unless you explicitly allow one.</p>
+            $fallbackButton
+            </div></body></html>
+        """.trimIndent()
+        return "data:text/html;charset=utf-8," + android.net.Uri.encode(html)
+    }
+}

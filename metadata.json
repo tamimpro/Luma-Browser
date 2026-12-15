@@ -1,0 +1,6 @@
+{
+  "name": "LumaBrowser",
+  "description": "Astronomy themed private Android web browser powered by Mozilla GeckoView",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
