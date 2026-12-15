@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.LumaApplication
 import com.example.core.AddressBarFocusPolicy
 import com.example.core.AddressBarState
@@ -49,7 +50,14 @@ import com.example.engine.SessionHostCallbacks
 import com.example.engine.SitePermissionRequest
 import com.example.engine.TabSessionManager
 import com.example.engine.WebPromptRequest
+import com.example.update.ApkDownloadOutcome
+import com.example.update.AppUpdateState
+import com.example.update.AppUpdater
+import com.example.update.ReleaseAssetInfo
+import com.example.update.ReleaseCheckOutcome
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,6 +71,7 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebResponse
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface ActivePanel {
     data object None : ActivePanel
@@ -164,6 +173,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isScrollAtTop = MutableStateFlow(true)
     val isScrollAtTop: StateFlow<Boolean> = _isScrollAtTop.asStateFlow()
 
+    private val _splashFinished = MutableStateFlow(false)
+    val splashFinished: StateFlow<Boolean> = _splashFinished.asStateFlow()
+
+    private val _homepageEntrancePlayed = MutableStateFlow(false)
+    val homepageEntrancePlayed: StateFlow<Boolean> = _homepageEntrancePlayed.asStateFlow()
+
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _updateAvailableEvent = MutableSharedFlow<ReleaseAssetInfo>(extraBufferCapacity = 1)
+    val updateAvailableEvent = _updateAvailableEvent.asSharedFlow()
+
+    private var lastReleaseAsset: ReleaseAssetInfo? = null
+    private var updateDownloadJob: Job? = null
+    private var updateDownloadCancelFlag: AtomicBoolean? = null
+
     private var geckoViewRef: WeakReference<GeckoView>? = null
     private var lastScrollY: Int = 0
 
@@ -196,6 +224,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 GeckoEngineManager.applySettingsLive(latest)
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdater.cleanupStaleUpdateFiles(app)
+        }
+        viewModelScope.launch {
+            delay(2600L)
+            val lastCheck = settingsStore.getLastUpdateCheckMs()
+            val now = System.currentTimeMillis()
+            if (now - lastCheck >= 24 * 60 * 60_000L) {
+                checkForUpdates(userInitiated = false)
+            }
+        }
+    }
+
+    fun markSplashFinished() {
+        _splashFinished.value = true
+    }
+
+    fun markHomepageEntrancePlayed() {
+        _homepageEntrancePlayed.value = true
     }
 
     fun attachGeckoView(view: GeckoView?) {
@@ -496,6 +543,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeTab(tabId: String) {
+        val prevActiveId = _clusterState.value.activeTabId
         val wasFullscreen = _fullscreenState.value.fullscreenTabId == tabId
         if (wasFullscreen) {
             exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
@@ -510,14 +558,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             next = next.copy(tabs = listOf(fresh), activeTabId = fresh.id)
         }
         _clusterState.value = next
-        val active = next.tabs.firstOrNull { it.id == next.activeTabId }
-        _addressBar.value = AddressBarState(
-            displayUrl = active?.url.orEmpty(),
-            editingText = active?.url.orEmpty()
-        )
-        sessionManager.setActiveTab(next.activeTabId)
-        if (active != null && !active.isHomepage && sessionManager.getExistingSession(active.id) == null) {
-            sessionManager.loadUrl(active, active.url)
+        if (next.activeTabId != prevActiveId || tabId == prevActiveId) {
+            val active = next.tabs.firstOrNull { it.id == next.activeTabId }
+            _addressBar.value = AddressBarState(
+                displayUrl = active?.url.orEmpty(),
+                editingText = active?.url.orEmpty()
+            )
+            sessionManager.setActiveTab(next.activeTabId)
+            if (active != null && !active.isHomepage && sessionManager.getExistingSession(active.id) == null) {
+                sessionManager.loadUrl(active, active.url)
+            }
         }
         persistNormalTabs()
     }
@@ -528,7 +578,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             it.id != keepTabId && it.isPrivate == keep.isPrivate && !it.isPinned
         }
         toClose.forEach { sessionManager.closeSession(it.id) }
-        _clusterState.value = TabGroupManager.closeOtherTabs(_clusterState.value, keepTabId)
+        val next = TabGroupManager.closeOtherTabs(_clusterState.value, keepTabId)
+        _clusterState.value = next
+        val active = next.tabs.firstOrNull { it.id == next.activeTabId }
+        _addressBar.value = AddressBarState(
+            displayUrl = active?.url.orEmpty(),
+            editingText = active?.url.orEmpty()
+        )
         sessionManager.setActiveTab(keepTabId)
         persistNormalTabs()
     }
@@ -543,6 +599,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val next = TabGroupManager.duplicateTab(_clusterState.value, tabId, newId)
         _clusterState.value = next
         val copy = next.tabs.firstOrNull { it.id == newId }
+        _addressBar.value = AddressBarState(
+            displayUrl = copy?.url.orEmpty(),
+            editingText = copy?.url.orEmpty()
+        )
         if (copy != null && !copy.isHomepage) {
             sessionManager.loadUrl(copy, copy.url)
         }
@@ -790,6 +850,173 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             GeckoEngineManager.clearBrowsingData(clearCookies, clearCache, clearSiteData) { ok ->
                 showToast(if (ok) "Browsing data cleared" else "Partial data clear completed")
+            }
+        }
+    }
+
+    // GitHub APK Updater & Installer
+    fun openUpdateDialog() {
+        _showUpdateDialog.value = true
+        when (_updateState.value) {
+            is AppUpdateState.Idle,
+            is AppUpdateState.UpToDate,
+            is AppUpdateState.Error -> checkForUpdates(userInitiated = true)
+            else -> Unit
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
+    }
+
+    fun checkForUpdates(userInitiated: Boolean) {
+        if (userInitiated) {
+            _showUpdateDialog.value = true
+        }
+        when (_updateState.value) {
+            is AppUpdateState.Checking,
+            is AppUpdateState.Downloading,
+            is AppUpdateState.ReadyToInstall -> return
+            else -> Unit
+        }
+        if (!userInitiated && _updateState.value is AppUpdateState.Available) return
+
+        _updateState.value = AppUpdateState.Checking
+        viewModelScope.launch {
+            when (val outcome = AppUpdater.checkLatestRelease(app)) {
+                is ReleaseCheckOutcome.Success -> {
+                    settingsStore.setLastUpdateCheckMs(System.currentTimeMillis())
+                    lastReleaseAsset = outcome.release
+                    if (outcome.release.isUpdateAvailable) {
+                        _updateState.value = AppUpdateState.Available(outcome.release)
+                        if (!userInitiated) {
+                            _updateAvailableEvent.tryEmit(outcome.release)
+                        }
+                    } else {
+                        _updateState.value = AppUpdateState.UpToDate(System.currentTimeMillis())
+                    }
+                }
+                is ReleaseCheckOutcome.Failure -> {
+                    _updateState.value = if (userInitiated) {
+                        AppUpdateState.Error(outcome.message)
+                    } else {
+                        AppUpdateState.Idle
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val release = when (val cur = _updateState.value) {
+            is AppUpdateState.Available -> cur.release
+            is AppUpdateState.UpToDate -> lastReleaseAsset
+            is AppUpdateState.Error -> lastReleaseAsset
+            else -> null
+        }
+        if (release == null) {
+            checkForUpdates(userInitiated = true)
+            return
+        }
+        if (updateDownloadJob?.isActive == true) return
+
+        val cancelFlag = AtomicBoolean(false)
+        updateDownloadCancelFlag = cancelFlag
+        _updateState.value = AppUpdateState.Downloading(
+            release = release,
+            bytesDownloaded = 0L,
+            totalBytes = release.sizeBytes
+        )
+        updateDownloadJob = viewModelScope.launch {
+            when (
+                val outcome = AppUpdater.downloadAndVerifyApk(
+                    context = app,
+                    release = release,
+                    cancelled = cancelFlag,
+                    onProgress = { bytes, total ->
+                        if (!cancelFlag.get()) {
+                            _updateState.value = AppUpdateState.Downloading(
+                                release = release,
+                                bytesDownloaded = bytes,
+                                totalBytes = total
+                            )
+                        }
+                    }
+                )
+            ) {
+                is ApkDownloadOutcome.Success -> {
+                    val needsPerm = !AppUpdater.canRequestPackageInstalls(app)
+                    _updateState.value = AppUpdateState.ReadyToInstall(
+                        release = release,
+                        apkFile = outcome.file,
+                        needsUnknownAppsPermission = needsPerm
+                    )
+                    if (!needsPerm) {
+                        val launched = AppUpdater.launchPackageInstaller(app, outcome.file)
+                        if (!launched) {
+                            _updateState.value = AppUpdateState.Error(
+                                "Could not open the Android installer for this APK."
+                            )
+                        }
+                    }
+                }
+                ApkDownloadOutcome.Cancelled -> {
+                    _updateState.value = AppUpdateState.Available(release)
+                    showToast("Update download cancelled")
+                }
+                is ApkDownloadOutcome.Failure -> {
+                    _updateState.value = AppUpdateState.Error(outcome.message)
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadCancelFlag?.set(true)
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdater.cleanupStaleUpdateFiles(app)
+        }
+        val fallback = lastReleaseAsset?.takeIf { it.isUpdateAvailable }
+        _updateState.value = if (fallback != null) {
+            AppUpdateState.Available(fallback)
+        } else {
+            AppUpdateState.Idle
+        }
+        showToast("Update download cancelled")
+    }
+
+    fun installReadyApk() {
+        val ready = _updateState.value as? AppUpdateState.ReadyToInstall ?: return
+        if (!ready.apkFile.exists()) {
+            _updateState.value = AppUpdateState.Available(ready.release)
+            showToast("Update file missing from cache. Tap Update to download again.")
+            return
+        }
+        if (!AppUpdater.canRequestPackageInstalls(app)) {
+            _updateState.value = ready.copy(needsUnknownAppsPermission = true)
+            return
+        }
+        val launched = AppUpdater.launchPackageInstaller(app, ready.apkFile)
+        if (!launched) {
+            showToast("Could not launch Android package installer.")
+        }
+    }
+
+    fun openUnknownAppsPermissionSettings() {
+        if (!AppUpdater.openUnknownAppsSettings(app)) {
+            showToast("Open Android Settings > Apps > LumaBrowser > Install unknown apps.")
+        }
+    }
+
+    fun refreshInstallPermissionOnResume() {
+        val ready = _updateState.value as? AppUpdateState.ReadyToInstall ?: return
+        val needsPerm = !AppUpdater.canRequestPackageInstalls(app)
+        if (ready.needsUnknownAppsPermission != needsPerm) {
+            _updateState.value = ready.copy(needsUnknownAppsPermission = needsPerm)
+            if (ready.needsUnknownAppsPermission && !needsPerm && ready.apkFile.exists()) {
+                AppUpdater.launchPackageInstaller(app, ready.apkFile)
             }
         }
     }

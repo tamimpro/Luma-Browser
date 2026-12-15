@@ -50,8 +50,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,10 +88,12 @@ import com.example.ui.BrowserViewModel
 import com.example.ui.components.FloatingAddressBar
 import com.example.ui.components.GeckoSurfaceContainer
 import com.example.ui.components.LumaMotion
+import com.example.ui.components.LumaSplashOverlay
 import com.example.ui.components.MenuChromeButton
 import com.example.ui.components.TabCountPillButton
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.dialogs.AddonInstallPromptDialog
+import com.example.ui.dialogs.AppUpdateDialog
 import com.example.ui.dialogs.BrowserMenuSheet
 import com.example.ui.dialogs.ContextMenuSheet
 import com.example.ui.dialogs.FindInPageBar
@@ -110,6 +114,7 @@ import com.example.ui.screens.QrScannerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherScreen
 import com.example.ui.theme.LumaBrowserTheme
+import com.example.update.AppUpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -180,6 +185,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onAppResumed()
+        viewModel.refreshInstallPermissionOnResume()
     }
 
     override fun onStop() {
@@ -230,6 +236,8 @@ class MainActivity : ComponentActivity() {
             if (intent == null) return@safeRun
             if (intent.action == Intent.ACTION_VIEW) {
                 val url = intent.dataString ?: return@safeRun
+                viewModel.markSplashFinished()
+                viewModel.markHomepageEntrancePlayed()
                 viewModel.openUrlInActiveTab(url)
             }
         }
@@ -378,6 +386,10 @@ private fun LumaBrowserRoot(
     val astronomy by viewModel.astronomy.collectAsStateWithLifecycle()
     val tabSwitchDirection by viewModel.tabSwitchDirection.collectAsStateWithLifecycle()
     val isScrollAtTop by viewModel.isScrollAtTop.collectAsStateWithLifecycle()
+    val splashFinished by viewModel.splashFinished.collectAsStateWithLifecycle()
+    val homepageEntrancePlayed by viewModel.homepageEntrancePlayed.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
 
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
@@ -486,12 +498,25 @@ private fun LumaBrowserRoot(
                 androidPermLauncher.launch(req.permissions)
             }
         }
+        launch {
+            viewModel.updateAvailableEvent.collect { _ ->
+                val result = snackbarHostState.showSnackbar(
+                    message = "LumaBrowser update available",
+                    actionLabel = "Update",
+                    duration = SnackbarDuration.Short
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    viewModel.openUpdateDialog()
+                }
+            }
+        }
     }
 
     BackHandler(
         enabled = fullscreenState.isFullscreen ||
             showMenuSheet ||
             showShieldDialog ||
+            showUpdateDialog ||
             contextMenuRequest != null ||
             editingGroup != null ||
             movingTabId != null ||
@@ -506,6 +531,7 @@ private fun LumaBrowserRoot(
             fullscreenState.isFullscreen -> viewModel.goBack()
             showMenuSheet -> showMenuSheet = false
             showShieldDialog -> showShieldDialog = false
+            showUpdateDialog -> viewModel.dismissUpdateDialog()
             contextMenuRequest != null -> viewModel.dismissContextMenu()
             editingGroup != null -> editingGroup = null
             movingTabId != null -> movingTabId = null
@@ -515,7 +541,8 @@ private fun LumaBrowserRoot(
         }
     }
 
-    val showBottomChrome = !fullscreenState.isFullscreen &&
+    val showBottomChrome = splashFinished &&
+        !fullscreenState.isFullscreen &&
         !isInPipMode &&
         activePanel == ActivePanel.None &&
         (addressBarVisible || addressBar.isEditing || (activeTab?.isHomepage == true))
@@ -543,6 +570,9 @@ private fun LumaBrowserRoot(
                             themeMode = settings.themeMode,
                             astronomy = astronomy,
                             shortcuts = shortcuts,
+                            entranceReady = splashFinished,
+                            playEntranceAnimation = !homepageEntrancePlayed,
+                            onEntranceAnimationPlayed = { viewModel.markHomepageEntrancePlayed() },
                             onTapSearch = { viewModel.onTapAddressBar() },
                             onQrScan = { viewModel.setActivePanel(ActivePanel.QrScanner) },
                             onOpenMenu = { showMenuSheet = true },
@@ -820,6 +850,7 @@ private fun LumaBrowserRoot(
                         SettingsScreen(
                             settings = settings,
                             sitePermissions = sitePermissions,
+                            updateState = updateState,
                             onSelectSearchEngine = { viewModel.setSearchEngine(it) },
                             onSelectPrivacyLevel = { viewModel.setPrivacyLevel(it) },
                             onSetWebRtc = { viewModel.setWebRtcEnabled(it) },
@@ -835,6 +866,7 @@ private fun LumaBrowserRoot(
                             },
                             onClearSitePermissions = { viewModel.clearAllRememberedSitePermissions() },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
+                            onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
                             onOpenAbout = { viewModel.setActivePanel(ActivePanel.About) },
                             onBack = { viewModel.setActivePanel(ActivePanel.None) }
@@ -887,6 +919,12 @@ private fun LumaBrowserRoot(
                     }
                 }
             }
+
+            LumaSplashOverlay(
+                visible = !splashFinished,
+                reducedMotion = reducedMotion,
+                onFinished = { viewModel.markSplashFinished() }
+            )
         }
     }
 
@@ -937,6 +975,7 @@ private fun LumaBrowserRoot(
                     viewModel.copyToClipboard(activeTab.url)
                 }
             },
+            hasUpdateBadge = updateState is AppUpdateState.Available || updateState is AppUpdateState.ReadyToInstall,
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
         )
     }
@@ -1039,6 +1078,18 @@ private fun LumaBrowserRoot(
             onDelete = editingShortcut?.let { cur ->
                 { viewModel.deleteShortcut(cur.id) }
             }
+        )
+    }
+
+    if (showUpdateDialog) {
+        AppUpdateDialog(
+            state = updateState,
+            onDismiss = { viewModel.dismissUpdateDialog() },
+            onCheckAgain = { viewModel.checkForUpdates(userInitiated = true) },
+            onStartDownload = { viewModel.startUpdateDownload() },
+            onCancelDownload = { viewModel.cancelUpdateDownload() },
+            onOpenUnknownAppsSettings = { viewModel.openUnknownAppsPermissionSettings() },
+            onInstallReadyApk = { viewModel.installReadyApk() }
         )
     }
 }

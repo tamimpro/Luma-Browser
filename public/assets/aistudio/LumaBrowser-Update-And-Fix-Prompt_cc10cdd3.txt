@@ -1,0 +1,61 @@
+FIX AND UPDATE-SYSTEM ROUND for LumaBrowser. Do not rewrite the app. Fix the six items below, keep it building after every change, no demo or placeholder content, no em dash, no emoji decoration.
+
+1. ARM64 ONLY, SMALLER APK
+- The APK is about 283 MB because GeckoView native libraries for every architecture are packed. Add ndk abiFilters with only "arm64-v8a" in defaultConfig in app/build.gradle.kts. Do not remove or modify the signingConfigs, they are required.
+- Bump versionCode by 1 and versionName to the next patch version in this and every future change, so the in-app updater can detect new builds. State the new versionCode and versionName in your final message.
+
+2. GROUP TABS: SMALL PILLS WITH CROSS BUTTON
+- Group strip above the address bar: small compact pills, about 36dp tall, at most 140dp wide, favicon plus short title plus a small cross (close) button at the right end of every pill. Active pill filled with group color, inactive muted. Many pills must fit on screen, strip scrolls horizontally and auto-scrolls to the active tab.
+- Tap pill switches instantly with slide and fade. Tap cross closes that tab without switching first, shrink and fade animation. Closing active tab moves to nearest remaining group tab. Address bar swipe switches previous or next group tab. Long-press pill: Close, Remove from group, Move to another group, Duplicate. Drag to reorder with lift animation.
+- Group chip with color dot, name, count at strip start, plus button at end opens new tab in same group quietly, no keyboard popup. Groups, order, active tab persist.
+
+3. URL BAR MUST SHOW THE URL CORRECTLY
+Currently the URL bar does not show the current URL properly.
+- On every navigation, redirect, history change and tab switch, the address bar shows the real current URL of the active tab: scheme hidden only when it is https, host bold or full opacity, path dimmed, long URLs truncated from the middle or end without breaking layout. Homepage shows placeholder text, never a fake URL.
+- Tapping the bar selects the whole full URL including scheme, typing replaces it, second tap places cursor, suggestions expand above keyboard, programmatic updates never reset text while typing.
+- Loading state: progress bar under or inside the bar, stop button while loading, reload when done. Lock icon for https, warning icon for http or certificate problems, tap shows site info.
+- Verify with: typed address, search query, redirect chain, back and forward, tab switch, group tab switch, homepage return. List in audit how each updates the bar.
+
+4. YOUTUBE BACKGROUND PLAY, ON
+- YouTube audio keeps playing when the app is backgrounded, screen off, or another tab is active. Playing media session stays active, foreground media service with notification showing title, play, pause, stop controls that actually work, audio focus handled, headset button support if simple.
+- Picture-in-picture on Home press from fullscreen video, real video aspect.
+- Prefer m.youtube.com unless desktop mode, hide Open App banner if a safe built-in content script can, audible autoplay allowed on YouTube only.
+- Test path in audit: play video, press Home, audio continues, notification pause works, return to app, video still there. Mark UNVERIFIED if only code proves it.
+
+5. APP OPEN ANIMATION
+Currently the app opens with no animation.
+- Splash: deep space background, LumaBrowser mark drawn or bundled, Moon and star accent, mark scales and fades in with a soft spring, subtle star twinkle, total under 900 milliseconds, never blocks startup, homepage interactive immediately after.
+- Homepage entrance: search field rises and fades, shortcuts stagger pop in, astronomy card fades up, bottom chrome slides up. First open and every cold start, but returning from background does not replay it.
+- Respect system animator scale and reduced motion: if animations are off system-wide, open instantly.
+- No logo header block on the homepage itself, the splash carries the branding.
+
+6. CHECK FOR UPDATE FROM GITHUB, IN-APP INSTALL
+The GitHub repository is now public: tamimpro/Luma-Browser. The rolling release is tag "latest", asset "lumabrowser-debug.apk", direct link:
+https://github.com/tamimpro/Luma-Browser/releases/download/latest/lumabrowser-debug.apk
+- Add a "Check for updates" button in Settings, and also check silently once per day in the background, showing a small badge or snackbar only when an update exists, never a forced dialog on startup.
+- How to detect: fetch https://api.github.com/repos/tamimpro/Luma-Browser/releases/tags/latest with a proper User-Agent, read the asset updated_at and size, and compare with the installed build time and versionCode stored locally. If the release asset is newer than the installed build, an update is available. Handle offline, rate limit and parse errors with a plain message and retry, never crash.
+- Update screen or dialog shows: current version, new build date, download size, and an Update button. Download the APK inside the app with progress bar and cancel, save to app cache, verify file size matches the asset size before installing.
+- Install: request the unknown apps permission (REQUEST_INSTALL_PACKAGES) in context with a plain explanation, open the system setting if not granted, then launch the package installer with a FileProvider URI and correct MIME type. If permission is denied, keep the downloaded file and show how to enable it, do not loop dialogs.
+- The new APK must install over the old one: same applicationId, same signing key, higher versionCode. State in audit how versionCode increases each release.
+- Security: only download from the exact GitHub repo above over https, verify the downloaded file is a valid APK with the same package name before launching installer, delete the file after install or on failure.
+
+UPDATE COMPATIBILITY RULES, NEVER BREAK THESE
+Every update must install over the previous version without uninstalling, keeping all user data: bookmarks, history, tabs, groups, shortcuts, settings, logins and cookies. Losing data or forcing uninstall is a critical bug.
+- Never change applicationId. Never change the signing key or keystore: debug builds always use the same debug.keystore with the same alias and passwords, release builds always use the same upload key. A different signature makes Android refuse the update.
+- versionCode increases by at least 1 in every build that reaches GitHub, never repeats, never goes down. versionName follows semver and always matches the release.
+- Database and storage changes must include a real migration from every previous version. No destructive fallback that wipes user data on update. New settings get defaults, removed settings are ignored safely, old saved tabs and groups still restore.
+- Before finishing, simulate the update path in code review: old version installed with data, new APK installed over it, app opens, data present, no crash, no first-open dialog, no re-login. State in audit what could break this and how you prevented it.
+- The in-app updater must refuse to install a file with a different package name or signature, and must never uninstall the current app as part of updating.
+
+KEEP ALL PREVIOUS RULES
+Fullscreen one state machine, exit restores portrait, link opens never popup keyboard, private tabs isolated with no history or thumbnails, WebRTC off by default, DoH on, ad blocking on, Settings reachable in two taps from every state, Home button in chrome, URL bar never overlaps page content.
+
+FINAL AUDIT, REQUIRED
+Short lines, PASS only where code proves it, UNVERIFIED where only a phone can prove it:
+1. abiFilters line, new versionCode and versionName.
+2. Group pill size, cross behavior, switch and swipe behavior.
+3. URL bar update path for the seven cases in item 3.
+4. Background play service, notification controls, PiP.
+5. Splash and homepage entrance animation, duration, reduced motion.
+6. Update check endpoint, comparison logic, download, permission flow, installer launch, same-signature guarantee.
+7. Anything still broken, honestly.

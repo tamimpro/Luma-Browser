@@ -67,4 +67,22 @@ class UrlUtilsTest {
         assertEquals("", UrlUtils.buildFaviconUrl(""))
         assertEquals("", UrlUtils.buildFaviconUrl("about:blank"))
     }
+
+    @Test
+    fun `formatDisplayUrl hides only https and separates host from path`() {
+        val httpsFormatted = UrlUtils.formatDisplayUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ")
+        assertEquals("", httpsFormatted.schemePrefix)
+        assertEquals("m.youtube.com", httpsFormatted.hostPart)
+        assertEquals("/watch?v=dQw4w9WgXcQ", httpsFormatted.restPart)
+
+        val httpFormatted = UrlUtils.formatDisplayUrl("http://192.168.1.1:8080/status")
+        assertEquals("http://", httpFormatted.schemePrefix)
+        assertEquals("192.168.1.1:8080", httpFormatted.hostPart)
+        assertEquals("/status", httpFormatted.restPart)
+
+        val bareHost = UrlUtils.formatDisplayUrl("https://nasa.gov")
+        assertEquals("", bareHost.schemePrefix)
+        assertEquals("nasa.gov", bareHost.hostPart)
+        assertEquals("", bareHost.restPart)
+    }
 }

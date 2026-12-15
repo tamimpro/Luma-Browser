@@ -2,9 +2,11 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -73,12 +77,15 @@ import com.example.engine.AddonInfo
 import com.example.engine.GeckoEngineManager
 import com.example.ui.components.pressScale
 import com.example.ui.theme.LumaSpace
+import com.example.update.AppUpdateState
+import com.example.update.AppUpdater
 import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
     settings: BrowserSettings,
     sitePermissions: List<SitePermissionEntity>,
+    updateState: AppUpdateState = AppUpdateState.Idle,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onSelectPrivacyLevel: (PrivacyLevel) -> Unit,
     onSetWebRtc: (Boolean) -> Unit,
@@ -90,6 +97,7 @@ fun SettingsScreen(
     onDeleteSitePermission: (host: String, typeName: String) -> Unit,
     onClearSitePermissions: () -> Unit,
     onClearData: (history: Boolean, cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
+    onCheckForUpdates: () -> Unit = {},
     onOpenAddons: () -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit
@@ -337,6 +345,23 @@ fun SettingsScreen(
                         title = "Clear browsing data",
                         onClick = { showClearDataDialog = true }
                     )
+                    val updateSubtitle = when (updateState) {
+                        is AppUpdateState.Available -> "Update available (${AppUpdater.formatBytes(updateState.release.sizeBytes)})"
+                        is AppUpdateState.Downloading -> "Downloading update..."
+                        is AppUpdateState.ReadyToInstall -> "Ready to install"
+                        is AppUpdateState.Checking -> "Checking GitHub..."
+                        is AppUpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) is up to date"
+                        else -> "Current v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    }
+                    SettingsActionRow(
+                        icon = Icons.Rounded.SystemUpdate,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Check for updates",
+                        subtitle = updateSubtitle,
+                        showBadge = updateState is AppUpdateState.Available || updateState is AppUpdateState.ReadyToInstall,
+                        tag = "check_updates_button",
+                        onClick = onCheckForUpdates
+                    )
                     SettingsActionRow(
                         icon = Icons.Rounded.Info,
                         iconTint = MaterialTheme.colorScheme.secondary,
@@ -492,6 +517,9 @@ private fun SettingsActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     iconTint: androidx.compose.ui.graphics.Color,
     title: String,
+    subtitle: String? = null,
+    showBadge: Boolean = false,
+    tag: String? = null,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -499,6 +527,7 @@ private fun SettingsActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .pressScale(interaction, 0.985f)
             .clip(RoundedCornerShape(10.dp))
             .clickable(
@@ -511,7 +540,26 @@ private fun SettingsActionRow(
     ) {
         Icon(icon, contentDescription = null, tint = iconTint)
         Spacer(modifier = Modifier.width(12.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
     }
 }
 
@@ -729,7 +777,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column {
-                            Text("LumaBrowser ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
+                            Text("LumaBrowser ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.headlineSmall)
                             Text(
                                 text = "Engine: $geckoVersion",
                                 style = MaterialTheme.typography.bodyMedium,

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TabUnselected
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -97,18 +98,23 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.core.AddressBarState
 import com.example.core.BrowserTab
 import com.example.core.TabGroup
+import com.example.core.UrlUtils
 import com.example.data.UrlSuggestion
 import com.example.ui.theme.LumaSpace
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -478,11 +484,15 @@ fun FloatingAddressBar(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!addressBarState.isEditing) {
-                                if (tab != null && !tab.isHomepage) {
-                                    val shieldTint = if (tab.isSecure) {
-                                        MaterialTheme.colorScheme.primary
+                                val displaySource = addressBarState.displayUrl.ifBlank { tab?.url.orEmpty() }
+                                val onLoadedPage = tab != null && (!tab.isHomepage || displaySource.isNotBlank())
+                                if (onLoadedPage) {
+                                    val hasCertOrHttpIssue = !tab.isSecure ||
+                                        displaySource.startsWith("http://", ignoreCase = true)
+                                    val securityTint = if (hasCertOrHttpIssue) {
+                                        MaterialTheme.colorScheme.error
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        MaterialTheme.colorScheme.primary
                                     }
                                     Box(
                                         modifier = Modifier
@@ -495,9 +505,17 @@ fun FloatingAddressBar(
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(
-                                                imageVector = if (tab.isSecure) Icons.Rounded.Lock else Icons.Rounded.Shield,
-                                                contentDescription = "Site privacy shield",
-                                                tint = shieldTint,
+                                                imageVector = if (hasCertOrHttpIssue) {
+                                                    Icons.Rounded.WarningAmber
+                                                } else {
+                                                    Icons.Rounded.Lock
+                                                },
+                                                contentDescription = if (hasCertOrHttpIssue) {
+                                                    "Connection warning and site info"
+                                                } else {
+                                                    "HTTPS connection and site info"
+                                                },
+                                                tint = securityTint,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             if (tab.blockedTrackersCount > 0) {
@@ -521,22 +539,54 @@ fun FloatingAddressBar(
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
 
-                                Text(
-                                    text = if (tab == null || tab.isHomepage) {
-                                        "Search or enter address"
-                                    } else {
-                                        tab.host.ifBlank { tab.url }
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (tab == null || tab.isHomepage) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                if (!onLoadedPage) {
+                                    Text(
+                                        text = "Search or enter address",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    val formatted = remember(displaySource) {
+                                        UrlUtils.formatDisplayUrl(displaySource)
+                                    }
+                                    val hostColor = MaterialTheme.colorScheme.onSurface
+                                    val pathColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                    val schemeWarningColor = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                                    val annotatedUrl = remember(formatted, hostColor, pathColor, schemeWarningColor) {
+                                        buildAnnotatedString {
+                                            if (formatted.schemePrefix.isNotEmpty()) {
+                                                withStyle(SpanStyle(color = schemeWarningColor)) {
+                                                    append(formatted.schemePrefix)
+                                                }
+                                            }
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = hostColor,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            ) {
+                                                append(formatted.hostPart)
+                                            }
+                                            if (formatted.restPart.isNotEmpty()) {
+                                                withStyle(SpanStyle(color = pathColor)) {
+                                                    append(formatted.restPart)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = annotatedUrl,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("address_bar_display_url")
+                                    )
+                                }
 
                                 if (tab != null && !tab.isHomepage) {
                                     ReloadChromeButton(
@@ -810,6 +860,8 @@ private fun TabGroupStrip(
                     val isPreview = idx == previewIndex && !isActive
                     val isDragging = draggingTabId == pillTab.id
                     var menuOpen by remember(pillTab.id) { mutableStateOf(false) }
+                    var isClosing by remember(pillTab.id) { mutableStateOf(false) }
+                    val pillScope = rememberCoroutineScope()
 
                     val bgColor by animateColorAsState(
                         targetValue = when {
@@ -826,9 +878,22 @@ private fun TabGroupStrip(
                         MaterialTheme.colorScheme.onSurface
                     }
                     val liftScale by animateFloatAsState(
-                        targetValue = if (isDragging) 1.07f else 1f,
-                        animationSpec = LumaMotion.springCard(reducedMotion),
+                        targetValue = when {
+                            isClosing -> 0.82f
+                            isDragging -> 1.07f
+                            else -> 1f
+                        },
+                        animationSpec = if (isClosing) {
+                            LumaMotion.spec(reducedMotion, 130)
+                        } else {
+                            LumaMotion.springCard(reducedMotion)
+                        },
                         label = "pillLift"
+                    )
+                    val closingAlpha by animateFloatAsState(
+                        targetValue = if (isClosing) 0f else 1f,
+                        animationSpec = LumaMotion.spec(reducedMotion, 130),
+                        label = "pillClosingAlpha"
                     )
 
                     Box {
@@ -838,9 +903,10 @@ private fun TabGroupStrip(
                                 .graphicsLayer {
                                     scaleX = liftScale
                                     scaleY = liftScale
+                                    alpha = closingAlpha
                                 }
-                                .defaultMinSize(minHeight = 36.dp)
-                                .widthIn(max = 140.dp)
+                                .height(36.dp)
+                                .widthIn(min = 76.dp, max = 140.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(bgColor)
                                 .border(
@@ -848,7 +914,7 @@ private fun TabGroupStrip(
                                     color = if (isActive || isDragging) groupColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
                                     shape = RoundedCornerShape(14.dp)
                                 )
-                                .clickable { onSelectTab(pillTab.id) }
+                                .clickable(enabled = !isClosing) { onSelectTab(pillTab.id) }
                                 .pointerInput(pillTab.id, groupTabs) {
                                     var totalMoved = 0f
                                     detectDragGesturesAfterLongPress(
@@ -890,17 +956,17 @@ private fun TabGroupStrip(
                                         }
                                     )
                                 }
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .padding(start = 8.dp, end = 4.dp)
                                 .testTag("group_strip_pill_${pillTab.id}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SiteFavicon(
                                 url = pillTab.url,
                                 title = pillTab.title,
-                                size = 16.dp,
+                                size = 15.dp,
                                 cornerRadius = 4.dp
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             val label = if (pillTab.isHomepage) {
                                 "Home"
                             } else {
@@ -912,8 +978,33 @@ private fun TabGroupStrip(
                                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                                 color = fgColor,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isClosing) {
+                                        if (!isClosing) {
+                                            isClosing = true
+                                            pillScope.launch {
+                                                if (!reducedMotion) delay(135)
+                                                onCloseTab(pillTab.id)
+                                            }
+                                        }
+                                    }
+                                    .testTag("group_strip_close_${pillTab.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close ${label}",
+                                    tint = fgColor.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
 
                         DropdownMenu(

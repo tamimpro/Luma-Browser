@@ -107,5 +107,9 @@ class TabGroupManagerTest {
         val backToG1 = removed.copy(activeTabId = "t2")
         val afterClose = TabGroupManager.closeTab(backToG1, "t2")
         assertEquals("t3", afterClose.activeTabId)
+
+        // Closing an inactive pill in the group leaves the current activeTabId untouched
+        val afterCloseInactive = TabGroupManager.closeTab(afterClose, "t1")
+        assertEquals("t3", afterCloseInactive.activeTabId)
     }
 }

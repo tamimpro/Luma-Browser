@@ -76,6 +76,9 @@ fun HomepageScreen(
     themeMode: LumaThemeMode,
     astronomy: AstronomySnapshot,
     shortcuts: List<ShortcutEntity>,
+    entranceReady: Boolean,
+    playEntranceAnimation: Boolean,
+    onEntranceAnimationPlayed: () -> Unit,
     onTapSearch: () -> Unit,
     onQrScan: () -> Unit,
     onOpenMenu: () -> Unit,
@@ -86,8 +89,25 @@ fun HomepageScreen(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
-    var revealed by remember { mutableStateOf(reducedMotion) }
-    LaunchedEffect(Unit) { revealed = true }
+    var revealed by remember {
+        mutableStateOf(reducedMotion || !playEntranceAnimation)
+    }
+    LaunchedEffect(entranceReady, playEntranceAnimation, reducedMotion) {
+        when {
+            reducedMotion -> {
+                revealed = true
+                if (playEntranceAnimation) onEntranceAnimationPlayed()
+            }
+            !playEntranceAnimation -> {
+                revealed = true
+            }
+            entranceReady -> {
+                revealed = true
+                kotlinx.coroutines.delay(340L)
+                onEntranceAnimationPlayed()
+            }
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         StarfieldBackdrop(themeMode = themeMode, isPrivateMode = isPrivate)
@@ -166,59 +186,68 @@ fun HomepageScreen(
 
                     Spacer(modifier = Modifier.height(LumaSpace.md))
 
-                    // Search Field
-                    val searchInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
-                            .pressScale(searchInteraction, pressedScale = 0.985f)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline,
-                                RoundedCornerShape(16.dp)
+                    // Search Field rises and fades in on cold start entrance
+                    AnimatedVisibility(
+                        visible = revealed,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 240)) +
+                            slideInVertically(
+                                initialOffsetY = { it / 3 },
+                                animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 260)
                             )
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(
-                                interactionSource = searchInteraction,
-                                indication = androidx.compose.material3.ripple(),
-                                onClick = onTapSearch
-                            )
-                            .testTag("homepage_search_box")
                     ) {
-                        Row(
+                        val searchInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = LumaSpace.lg, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .defaultMinSize(minHeight = 52.dp)
+                                .pressScale(searchInteraction, pressedScale = 0.985f)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline,
+                                    RoundedCornerShape(16.dp)
+                                )
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(
+                                    interactionSource = searchInteraction,
+                                    indication = androidx.compose.material3.ripple(),
+                                    onClick = onTapSearch
+                                )
+                                .testTag("homepage_search_box")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Search",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(LumaSpace.md))
-                            Text(
-                                text = if (isPrivate) "Search privately or enter URL" else "Search or enter address",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = onQrScan,
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = LumaSpace.lg, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.QrCodeScanner,
-                                    contentDescription = "Scan QR code",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search",
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
                                 )
+                                Spacer(modifier = Modifier.width(LumaSpace.md))
+                                Text(
+                                    text = if (isPrivate) "Search privately or enter URL" else "Search or enter address",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = onQrScan,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QrCodeScanner,
+                                        contentDescription = "Scan QR code",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }

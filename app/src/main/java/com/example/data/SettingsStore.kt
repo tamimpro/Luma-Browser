@@ -48,6 +48,7 @@ class SettingsStore(context: Context) {
         val TEXT_ZOOM = intPreferencesKey("default_text_zoom")
         val SHORTCUTS_SEEDED_ONCE = booleanPreferencesKey("shortcuts_seeded_once")
         val ACTIVE_TAB_ID = stringPreferencesKey("active_tab_id")
+        val LAST_UPDATE_CHECK_MS = androidx.datastore.preferences.core.longPreferencesKey("last_update_check_ms")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -93,6 +94,14 @@ class SettingsStore(context: Context) {
         dataStore.edit {
             if (tabId != null) it[Keys.ACTIVE_TAB_ID] = tabId else it.remove(Keys.ACTIVE_TAB_ID)
         }
+    }
+
+    suspend fun getLastUpdateCheckMs(): Long = SafeUtils.safeCall("SettingsStore", 0L) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.LAST_UPDATE_CHECK_MS] ?: 0L
+    }
+
+    suspend fun setLastUpdateCheckMs(timestampMs: Long) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs }
     }
 
     suspend fun setSearchEngine(engine: SearchEngine) = SafeUtils.safeRun("SettingsStore") {

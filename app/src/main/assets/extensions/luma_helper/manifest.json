@@ -22,7 +22,7 @@
     {
       "matches": ["*://m.youtube.com/*", "*://www.youtube.com/*"],
       "js": ["youtube_clean.js"],
-      "run_at": "document_idle"
+      "run_at": "document_start"
     },
     {
       "matches": ["<all_urls>"],

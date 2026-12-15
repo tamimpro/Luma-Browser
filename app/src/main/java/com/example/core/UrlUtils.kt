@@ -120,6 +120,33 @@ object UrlUtils {
         }
     }
 
+    data class FormattedDisplayUrl(
+        val schemePrefix: String,
+        val hostPart: String,
+        val restPart: String
+    )
+
+    fun formatDisplayUrl(url: String): FormattedDisplayUrl {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return FormattedDisplayUrl("", "", "")
+        val lower = trimmed.lowercase(Locale.US)
+        val (schemePrefix, remainder) = when {
+            lower.startsWith("https://") -> "" to trimmed.substring(8)
+            lower.startsWith("http://") -> "http://" to trimmed.substring(7)
+            else -> return FormattedDisplayUrl("", trimmed, "")
+        }
+        val splitIdx = remainder.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        return if (splitIdx < 0) {
+            FormattedDisplayUrl(schemePrefix, remainder, "")
+        } else {
+            FormattedDisplayUrl(
+                schemePrefix = schemePrefix,
+                hostPart = remainder.substring(0, splitIdx),
+                restPart = remainder.substring(splitIdx)
+            )
+        }
+    }
+
     fun isExternalScheme(url: String): Boolean {
         val lower = url.trim().lowercase(Locale.US)
         val colon = lower.indexOf(':')

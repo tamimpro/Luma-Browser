@@ -2,6 +2,8 @@ package com.example.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
 import com.example.core.SafeUtils
@@ -60,6 +62,7 @@ class TabSessionManager(
     private val allowHttpOnceHosts = mutableSetOf<String>()
     private val lastCapturedUrlByTab = mutableMapOf<String, String>()
     private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun clearPrivatePermissions() {
         privateSessionPermissions.clear()
@@ -107,10 +110,24 @@ class TabSessionManager(
                 )
             }
         }
-        val activeMedia = activeTabId?.let { mediaSessions[it] }
-        MediaPlaybackBridge.onPlayCommand = { activeMedia?.play() }
-        MediaPlaybackBridge.onPauseCommand = { activeMedia?.pause() }
-        MediaPlaybackBridge.onStopCommand = { activeMedia?.stop() }
+        val mediaOwnerTabId = activeTabId?.takeIf { mediaSessions.containsKey(it) }
+            ?: MediaPlaybackBridge.mediaInfo.value.tabId.takeIf { mediaSessions.containsKey(it) }
+        val targetMedia = mediaOwnerTabId?.let { mediaSessions[it] }
+        if (targetMedia != null) {
+            bindMediaCommands(targetMedia)
+        }
+    }
+
+    private fun bindMediaCommands(mediaSession: MediaSession) {
+        MediaPlaybackBridge.onPlayCommand = {
+            mainHandler.post { SafeUtils.safeRun("TabSessionManager") { mediaSession.play() } }
+        }
+        MediaPlaybackBridge.onPauseCommand = {
+            mainHandler.post { SafeUtils.safeRun("TabSessionManager") { mediaSession.pause() } }
+        }
+        MediaPlaybackBridge.onStopCommand = {
+            mainHandler.post { SafeUtils.safeRun("TabSessionManager") { mediaSession.stop() } }
+        }
     }
 
     fun loadUrl(tab: BrowserTab, rawUrl: String) {
@@ -229,6 +246,12 @@ class TabSessionManager(
     fun closeSession(tabId: String) {
         val session = sessions.remove(tabId)
         mediaSessions.remove(tabId)
+        if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
+            MediaPlaybackBridge.onPlayCommand = null
+            MediaPlaybackBridge.onPauseCommand = null
+            MediaPlaybackBridge.onStopCommand = null
+            MediaPlaybackBridge.stopService(context)
+        }
         lastCapturedUrlByTab.remove(tabId)
         SafeUtils.safeRun("TabSessionManager") {
             session?.close()
@@ -328,7 +351,13 @@ class TabSessionManager(
             ) {
                 SafeUtils.safeRun("TabSessionManager") {
                     val cleanUrl = url ?: return@safeRun
+                    if (cleanUrl.startsWith("data:text/html") || cleanUrl == "about:blank") {
+                        return@safeRun
+                    }
                     callbacks.onPageCommitted(tabId, cleanUrl)
+                    callbacks.onTabMetaUpdated(tabId) {
+                        it.copy(isSecure = cleanUrl.startsWith("https://", ignoreCase = true))
+                    }
                     if (!isPrivate) {
                         val title = callbacks.currentTab(tabId)?.title ?: cleanUrl
                         scope.launch(Dispatchers.IO) {
@@ -370,6 +399,12 @@ class TabSessionManager(
             ): GeckoResult<String> {
                 return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue("")) {
                     val safeUri = uri ?: ""
+                    if (safeUri.startsWith("http://") || safeUri.startsWith("https://")) {
+                        callbacks.onPageCommitted(tabId, safeUri)
+                    }
+                    callbacks.onTabMetaUpdated(tabId) {
+                        it.copy(isSecure = false, isLoading = false, hasFirstPaint = true)
+                    }
                     val isHttpsOnly = error.code == WebRequestError.ERROR_HTTPS_ONLY
                     val httpFallback = when {
                         safeUri.startsWith("https://") -> "luma-allow-http://" + safeUri.removePrefix("https://")
@@ -386,12 +421,16 @@ class TabSessionManager(
             override fun onPageStart(session: GeckoSession, url: String) {
                 SafeUtils.safeRun("TabSessionManager") {
                     lastCapturedUrlByTab.remove(tabId)
+                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                        callbacks.onPageCommitted(tabId, url)
+                    }
                     callbacks.onTabMetaUpdated(tabId) {
                         it.copy(
                             isLoading = true,
                             progress = 12,
                             hasCrashed = false,
                             hasFirstPaint = false,
+                            isSecure = if (url.startsWith("http://", ignoreCase = true)) false else it.isSecure,
                             blockedTrackersCount = 0
                         )
                     }
@@ -875,11 +914,7 @@ class TabSessionManager(
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
                     mediaSessions[tabId] = mediaSession
-                    if (callbacks.isActiveTab(tabId)) {
-                        MediaPlaybackBridge.onPlayCommand = { mediaSession.play() }
-                        MediaPlaybackBridge.onPauseCommand = { mediaSession.pause() }
-                        MediaPlaybackBridge.onStopCommand = { mediaSession.stop() }
-                    }
+                    bindMediaCommands(mediaSession)
                     val tab = callbacks.currentTab(tabId)
                     MediaPlaybackBridge.startOrUpdateService(
                         context,
@@ -909,6 +944,8 @@ class TabSessionManager(
                 meta: MediaSession.Metadata
             ) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    mediaSessions[tabId] = mediaSession
+                    bindMediaCommands(mediaSession)
                     val tab = callbacks.currentTab(tabId)
                     val title = meta.title?.takeIf { it.isNotBlank() } ?: tab?.title ?: "Playing Media"
                     val artist = meta.artist?.takeIf { it.isNotBlank() } ?: tab?.host ?: "LumaBrowser"
@@ -926,6 +963,8 @@ class TabSessionManager(
 
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    mediaSessions[tabId] = mediaSession
+                    bindMediaCommands(mediaSession)
                     MediaPlaybackBridge.startOrUpdateService(
                         context,
                         MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = true, isActive = true)
@@ -935,10 +974,14 @@ class TabSessionManager(
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
-                    MediaPlaybackBridge.startOrUpdateService(
-                        context,
-                        MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = false, isActive = true)
-                    )
+                    mediaSessions[tabId] = mediaSession
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
+                        bindMediaCommands(mediaSession)
+                        MediaPlaybackBridge.startOrUpdateService(
+                            context,
+                            MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = false, isActive = true)
+                        )
+                    }
                 }
             }
 

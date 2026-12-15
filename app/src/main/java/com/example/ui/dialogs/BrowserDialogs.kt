@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -65,6 +66,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -92,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
 import com.example.core.GroupColor
@@ -105,6 +108,8 @@ import com.example.ui.components.LumaMotion
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LumaSpace
+import com.example.update.AppUpdateState
+import com.example.update.AppUpdater
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +137,7 @@ fun BrowserMenuSheet(
     onPinToHomeScreen: () -> Unit,
     onShare: () -> Unit,
     onCopyLink: () -> Unit,
+    hasUpdateBadge: Boolean = false,
     onOpenSettings: () -> Unit
 ) {
     val onWebPage = tab != null && !tab.isHomepage
@@ -351,6 +357,7 @@ fun BrowserMenuSheet(
                     label = "Settings",
                     tint = MaterialTheme.colorScheme.primary,
                     tag = "menu_settings_item",
+                    showBadge = hasUpdateBadge,
                     onClick = { onDismiss(); onOpenSettings() }
                 )
             }
@@ -443,6 +450,7 @@ private fun MenuRow(
     enabled: Boolean = true,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     tag: String? = null,
+    showBadge: Boolean = false,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -468,8 +476,18 @@ private fun MenuRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
         )
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .testTag("menu_update_badge")
+            )
+        }
     }
 }
 
@@ -1297,3 +1315,193 @@ fun MoveToGroupDialog(
         }
     )
 }
+
+@Composable
+fun AppUpdateDialog(
+    state: AppUpdateState,
+    onDismiss: () -> Unit,
+    onCheckAgain: () -> Unit,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenUnknownAppsSettings: () -> Unit,
+    onInstallReadyApk: () -> Unit
+) {
+    val installedBuildDate = remember { AppUpdater.formatReleaseDate(BuildConfig.BUILD_TIME_MILLIS) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text("LumaBrowser Updates")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ShieldStatRow(
+                    label = "Installed version",
+                    value = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                )
+                if (installedBuildDate.isNotBlank()) {
+                    ShieldStatRow(label = "Installed build", value = installedBuildDate)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+                when (state) {
+                    AppUpdateState.Idle,
+                    AppUpdateState.Checking -> {
+                        Text(
+                            text = "Checking GitHub releases for LumaBrowser...",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    is AppUpdateState.UpToDate -> {
+                        Text(
+                            text = "LumaBrowser is up to date with the latest GitHub build.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    is AppUpdateState.Available -> {
+                        val release = state.release
+                        val releaseDate = AppUpdater.formatReleaseDate(release.updatedAtMillis)
+                        val assetSize = AppUpdater.formatBytes(release.sizeBytes)
+                        Text(
+                            text = "A newer build is ready to download from GitHub.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        ShieldStatRow(label = "Package", value = release.assetName)
+                        if (releaseDate.isNotBlank()) {
+                            ShieldStatRow(label = "Released", value = releaseDate)
+                        }
+                        ShieldStatRow(label = "Download size", value = assetSize)
+                        Text(
+                            text = "Your tabs, bookmarks, history, add-ons, and settings stay intact.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    is AppUpdateState.Downloading -> {
+                        val total = state.totalBytes
+                        val downloaded = state.bytesDownloaded
+                        val progress = if (total > 0L) {
+                            (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            null
+                        }
+                        Text(
+                            text = "Downloading ${state.release.assetName}...",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        ShieldStatRow(
+                            label = "Progress",
+                            value = "${AppUpdater.formatBytes(downloaded)} / ${AppUpdater.formatBytes(total)}"
+                        )
+                    }
+                    is AppUpdateState.ReadyToInstall -> {
+                        if (state.needsUnknownAppsPermission) {
+                            Text(
+                                text = "Update verified and saved (${AppUpdater.formatBytes(state.release.sizeBytes)}). Allow LumaBrowser to install unknown apps in Android Settings, then return here to finish installing.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        } else {
+                            Text(
+                                text = "Update verified and ready to install. All user data will be preserved.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                    is AppUpdateState.Error -> {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (state) {
+                is AppUpdateState.Available -> {
+                    Button(
+                        onClick = onStartDownload,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("update_download_button")
+                    ) {
+                        Text("Update")
+                    }
+                }
+                is AppUpdateState.Downloading -> {
+                    TextButton(
+                        onClick = onCancelDownload,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("update_cancel_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+                is AppUpdateState.ReadyToInstall -> {
+                    if (state.needsUnknownAppsPermission) {
+                        Button(
+                            onClick = onOpenUnknownAppsSettings,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("update_settings_button")
+                        ) {
+                            Text("Open Settings")
+                        }
+                    } else {
+                        Button(
+                            onClick = onInstallReadyApk,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("update_install_button")
+                        ) {
+                            Text("Install update")
+                        }
+                    }
+                }
+                is AppUpdateState.UpToDate,
+                is AppUpdateState.Error -> {
+                    Button(
+                        onClick = onCheckAgain,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("update_retry_button")
+                    ) {
+                        Text(if (state is AppUpdateState.Error) "Retry" else "Check again")
+                    }
+                }
+                AppUpdateState.Idle,
+                AppUpdateState.Checking -> Unit
+            }
+        },
+        dismissButton = {
+            if (state !is AppUpdateState.Downloading) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Close")
+                }
+            }
+        }
+    )
+}
+
