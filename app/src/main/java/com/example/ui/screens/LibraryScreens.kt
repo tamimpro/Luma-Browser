@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,7 +40,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,9 +54,13 @@ import com.example.data.DownloadStatus
 import com.example.data.HistoryEntity
 import com.example.ui.components.AstronomyEmptyState
 import com.example.ui.components.EmptyIllustrationKind
+import com.example.ui.components.pressScale
+import com.example.ui.theme.LumaSpace
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BookmarksScreen(
     bookmarks: List<BookmarkEntity>,
@@ -64,26 +75,36 @@ fun BookmarksScreen(
         if (bookmarks.isEmpty()) {
             AstronomyEmptyState(
                 kind = EmptyIllustrationKind.BOOKMARKS,
-                title = "No bookmarks charted yet",
-                subtitle = "Tap the menu while browsing a page to save it to your star chart.",
+                title = "No bookmarks yet",
+                subtitle = "Save pages from the browser menu to reach them here.",
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(LumaSpace.lg),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(bookmarks, key = { it.id }) { item ->
+                    val interaction = remember { MutableInteractionSource() }
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenUrl(item.url) }
+                            .animateItem()
+                            .pressScale(interaction, 0.985f)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = androidx.compose.material3.ripple()
+                            ) { onOpenUrl(item.url) }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -107,7 +128,10 @@ fun BookmarksScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { onDelete(item.id) }) {
+                            IconButton(
+                                onClick = { onDelete(item.id) },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
                                 Icon(Icons.Rounded.Delete, contentDescription = "Delete bookmark")
                             }
                         }
@@ -118,6 +142,7 @@ fun BookmarksScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistoryScreen(
     history: List<HistoryEntity>,
@@ -131,7 +156,10 @@ fun HistoryScreen(
         onBack = onBack,
         trailingAction = {
             if (history.isNotEmpty()) {
-                TextButton(onClick = onClearAll) {
+                TextButton(
+                    onClick = onClearAll,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Clear")
@@ -143,31 +171,41 @@ fun HistoryScreen(
             AstronomyEmptyState(
                 kind = EmptyIllustrationKind.HISTORY,
                 title = "No browsing history",
-                subtitle = "Visited pages appear here. Private tabs never leave a trace.",
+                subtitle = "Visited pages appear here. Private tabs leave no record.",
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(LumaSpace.lg),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(history, key = { it.id }) { item ->
+                    val interaction = remember { MutableInteractionSource() }
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenUrl(item.url) }
+                            .animateItem()
+                            .pressScale(interaction, 0.985f)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = androidx.compose.material3.ripple()
+                            ) { onOpenUrl(item.url) }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.History,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary
+                                tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -178,14 +216,17 @@ fun HistoryScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${UrlUtils.extractHost(item.url)}  •  ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.visitedAt))}",
+                                    text = "${UrlUtils.extractHost(item.url)} · ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.visitedAt))}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { onDelete(item.id) }) {
+                            IconButton(
+                                onClick = { onDelete(item.id) },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
                                 Icon(Icons.Rounded.Delete, contentDescription = "Delete history entry")
                             }
                         }
@@ -196,6 +237,7 @@ fun HistoryScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DownloadsScreen(
     downloads: List<DownloadEntity>,
@@ -209,7 +251,10 @@ fun DownloadsScreen(
         onBack = onBack,
         trailingAction = {
             if (downloads.isNotEmpty()) {
-                TextButton(onClick = onClearAll) {
+                TextButton(
+                    onClick = onClearAll,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
                     Text("Clear list")
                 }
             }
@@ -219,24 +264,32 @@ fun DownloadsScreen(
             AstronomyEmptyState(
                 kind = EmptyIllustrationKind.DOWNLOADS,
                 title = "No downloads yet",
-                subtitle = "Files and saved PDFs downloaded through LumaBrowser appear here.",
+                subtitle = "Files and saved PDFs downloaded in LumaBrowser appear here.",
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(LumaSpace.lg),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(downloads, key = { it.id }) { item ->
                     val status = runCatching { DownloadStatus.valueOf(item.status) }
                         .getOrDefault(DownloadStatus.FAILED)
+                    val interaction = remember { MutableInteractionSource() }
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = status == DownloadStatus.COMPLETED) {
+                            .animateItem()
+                            .pressScale(interaction, 0.985f)
+                            .clickable(
+                                enabled = status == DownloadStatus.COMPLETED,
+                                interactionSource = interaction,
+                                indication = androidx.compose.material3.ripple()
+                            ) {
                                 onOpenDownload(item)
                             }
                     ) {
@@ -274,7 +327,10 @@ fun DownloadsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { onDelete(item.id) }) {
+                                IconButton(
+                                    onClick = { onDelete(item.id) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Remove download")
                                 }
                             }
@@ -315,10 +371,13 @@ fun LibraryScaffold(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = LumaSpace.sm, vertical = LumaSpace.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
                 Text(
@@ -328,6 +387,7 @@ fun LibraryScaffold(
                 )
                 trailingAction?.invoke()
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
             content()
         }
     }
@@ -336,7 +396,7 @@ fun LibraryScaffold(
 private fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
     val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format("%.1f KB", kb)
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
     val mb = kb / 1024.0
-    return String.format("%.1f MB", mb)
+    return String.format(Locale.US, "%.1f MB", mb)
 }

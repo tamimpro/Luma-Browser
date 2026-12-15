@@ -1,0 +1,53 @@
+BIG FIX ROUND for LumaBrowser. Do not rewrite the app from scratch and do not add new features. Fix the three problems below, in this order, then audit your own work. The app currently builds, so keep it building after every change.
+
+PROBLEM 1, CRITICAL: ENGINE FAILS ON EVERY WEBSITE
+On a real phone, opening any website shows: "Browser engine failed to start. Not allowed when automatic font size adjustment is enabled" with a Retry Engine button. Retry does not help. No page ever loads. This makes the whole app useless, fix this first.
+
+- Find where automatic font size adjustment is enabled, likely GeckoRuntimeSettings, GeckoSession settings, or a font size factor call. That error is GeckoView refusing a combination: automatic font size adjustment cannot be combined with a manual font size factor or font inflation setting. Remove the conflicting setting. Prefer keeping automatic adjustment OFF and a fixed sane font size factor of 1.0, unless you can prove the other combination works.
+- Search the whole codebase for every font related engine call: automaticFontSizeAdjustment, fontSizeFactor, fontInflation, textZoom, and any pref like font.size.inflation or browser.display. List each one you find, remove or fix the conflict, and do not leave two places setting font behavior.
+- Engine creation must happen once, lazily, on the main thread. If engine creation throws, the error screen must show the real exception class and message, and Retry must actually recreate the runtime cleanly, not reuse a poisoned one. A failed first attempt must not permanently break the app until reinstall.
+- After the fix, prove it in code: trace the exact path from typing a URL, to runtime creation, to session creation, to loadUri. State in your final message which line caused the error and which lines you changed. Do not claim pages load unless that path has no remaining throw point you can see.
+
+PROBLEM 2: UI IS BROKEN, HOMEPAGE LOOKS LIKE A TOY
+The homepage and general UI look childish and unfinished: oversized shapes, toy-like colors, weak spacing, text that does not sit properly. Redesign the visual layer to a premium standard, without changing working logic.
+
+- One design system everywhere: deep space dark background, one accent color, consistent corner radius, consistent spacing scale, consistent type scale. No rainbow gradients, no random bright blocks, no emoji decoration, no oversized cartoon shapes.
+- Homepage: clean search field at top or center, shortcut grid with proper icons and small labels in even rows, one astronomy card (Moon phase, sunset, next sky event) styled like a premium widget, subtle starfield background that never fights the text. Everything aligned to a grid, nothing floating at odd sizes.
+- Address bar: floating pill, correct padding, icons same size and aligned, URL text vertically centered, tab count, shield, menu icons clearly tappable with at least 48dp touch targets.
+- Tab switcher: even 2-column cards, same height, thumbnail area, title one line, host small, group color strip, close button reachable. No overlapping text, no cut-off labels.
+- Check every screen at a normal phone width: no text overflow, no clipped buttons, no elements under the status bar or navigation bar, keyboard never covers the address bar or suggestions.
+- Empty states stay calm and minimal, one small drawn mark and one short line, not a cartoon scene.
+
+ANIMATION: SMOOTH AND PLAYFUL EVERYWHERE IT FITS
+Add tasteful animation across the whole app so it feels smooth and alive, never slow or toy-like. Use Compose animation APIs properly: animateContentSize, AnimatedVisibility, Crossfade, spring and tween specs, shared element style transitions where they fit.
+
+- Address bar: grows smoothly on focus, slides above the keyboard with the IME inset, hides and returns on scroll with a soft slide and fade, never jumps.
+- Suggestions and menus: expand and fade in with a slight stagger, dismiss quickly. Menu sheet slides up with a spring, items fade in.
+- Tab switcher: cards scale and fade in with stagger, switching tabs crossfades with a gentle scale, closing a card animates out, group collapse and expand animates height smoothly.
+- Homepage: shortcut icons press with a small scale bounce, astronomy card fades in, starfield has a very subtle slow twinkle or parallax that never distracts and respects reduced motion settings.
+- Page loading: progress bar animates smoothly, never stutters or goes backwards. Pull to refresh has a playful but clean indicator.
+- Buttons and toggles: ripple plus small scale on press, toggle thumb springs. Dialogs and bottom sheets enter with spring, exit fast.
+- Fullscreen enter and exit: chrome fades and slides away, returns the same way, no hard cut.
+- Rules: 150 to 350 milliseconds for most transitions, spring for sheets and cards, no animation may block input, delay navigation, or run during page scrolling in a way that causes jank. Respect the system animator duration scale and reduced motion. If an animation causes a layout jump, fix the layout, do not remove the animation silently.
+
+PROBLEM 3: SETTINGS MENU SOMETIMES CANNOT BE FOUND
+Sometimes there is no visible way to reach Settings. Navigation must be predictable from every state.
+
+- The main menu button must always be visible in the browser chrome, on homepage and on web pages, normal and private mode, grouped and ungrouped tabs. It must never be hidden by scroll behavior, fullscreen state leftovers, or layout overflow.
+- The menu always contains, in this order: New tab, New private tab, Bookmarks, History, Downloads, Add-ons, Desktop mode, Find in page, Share, Settings. Settings is always the last item and always opens the real settings screen.
+- Settings screen itself must have a visible back action and every setting in it must actually work and persist. No dead rows.
+- Audit every screen and state and list, in your final message, how Settings is reached from each: homepage, web page, private tab, tab switcher, fullscreen exit. If any state has no path, fix it.
+- Back button behavior: fullscreen exits first, then menu or sheet closes, then page back, then homepage. Never exits the app from a web page on first back press.
+
+RULES FOR THIS ROUND
+- Fix only these three problems. Do not rename the app, do not change the engine, do not remove features, do not add demo or placeholder content.
+- No em dash character anywhere. No emoji as UI decoration.
+- Keep the crash safety rules: risky paths never throw into the UI, logging never throws, no first-open dialog.
+- Keep fullscreen as one state machine, link opens never popup the keyboard, address bar tap selects the whole URL, private tabs isolated, WebRTC off by default.
+
+FINAL AUDIT, REQUIRED
+Before saying done, re-read the changed files and report in short lines:
+1. Engine error: exact cause, files and lines changed, why retry now works.
+2. UI: which screens were redesigned, what design system values you used.
+3. Settings: the path to Settings from each of the five states above.
+4. Anything still broken or unverified, honestly. PASS only where code proves it, UNVERIFIED where only a phone can prove it.

@@ -2,7 +2,9 @@ package com.example.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -10,17 +12,35 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.example.core.LumaThemeMode
+
+object LumaSpace {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 20.dp
+    val xxl = 24.dp
+}
+
+val LumaShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
 
 private val DeepSpaceColorScheme = darkColorScheme(
     primary = DeepSpacePrimary,
-    onPrimary = Color(0xFF091233),
-    primaryContainer = Color(0xFF212D5C),
+    onPrimary = Color(0xFF09122E),
+    primaryContainer = Color(0xFF1D284B),
     onPrimaryContainer = DeepSpaceOnSurface,
     secondary = DeepSpaceSecondary,
-    onSecondary = Color(0xFF042421),
-    secondaryContainer = Color(0xFF133A3A),
-    onSecondaryContainer = Color(0xFFC8FFF6),
+    onSecondary = Color(0xFF0D1733),
+    secondaryContainer = Color(0xFF19223B),
+    onSecondaryContainer = DeepSpaceOnSurface,
     tertiary = DeepSpaceTertiary,
     background = DeepSpaceBg,
     onBackground = DeepSpaceOnSurface,
@@ -28,60 +48,61 @@ private val DeepSpaceColorScheme = darkColorScheme(
     onSurface = DeepSpaceOnSurface,
     surfaceVariant = DeepSpaceSurfaceHigh,
     onSurfaceVariant = DeepSpaceOnSurfaceVar,
-    outline = Color(0xFF2E3A64)
+    outline = DeepSpaceOutline
 )
 
 private val NebulaColorScheme = darkColorScheme(
     primary = NebulaPrimary,
-    onPrimary = Color(0xFF230A3B),
-    primaryContainer = Color(0xFF392161),
+    onPrimary = Color(0xFF200C40),
+    primaryContainer = Color(0xFF2F2052),
     onPrimaryContainer = DeepSpaceOnSurface,
     secondary = NebulaSecondary,
-    onSecondary = Color(0xFF07232A),
-    secondaryContainer = Color(0xFF143C4A),
-    onSecondaryContainer = Color(0xFFD5FAFF),
+    onSecondary = Color(0xFF111638),
+    secondaryContainer = Color(0xFF201B40),
+    onSecondaryContainer = DeepSpaceOnSurface,
     tertiary = NebulaTertiary,
     background = NebulaBg,
     onBackground = DeepSpaceOnSurface,
     surface = NebulaSurface,
     onSurface = DeepSpaceOnSurface,
     surfaceVariant = NebulaSurfaceHigh,
-    onSurfaceVariant = Color(0xFFB5A9D6),
-    outline = Color(0xFF423269)
+    onSurfaceVariant = Color(0xFFA79DC9),
+    outline = Color(0xFF332859)
 )
 
 private val LunarLightColorScheme = lightColorScheme(
     primary = LunarPrimary,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDDE3FF),
+    primaryContainer = Color(0xFFDDE3FA),
     onPrimaryContainer = LunarOnSurface,
     secondary = LunarSecondary,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCBF5EE),
-    onSecondaryContainer = Color(0xFF052925),
+    secondaryContainer = Color(0xFFE6EBF7),
+    onSecondaryContainer = LunarOnSurface,
     background = LunarBg,
     onBackground = LunarOnSurface,
     surface = LunarSurface,
     onSurface = LunarOnSurface,
     surfaceVariant = LunarSurfaceHigh,
     onSurfaceVariant = LunarOnSurfaceVar,
-    outline = Color(0xFFC7D0E8)
+    outline = Color(0xFFD2DAE9)
 )
 
 private val AmoledColorScheme = DeepSpaceColorScheme.copy(
     background = AmoledBg,
     surface = AmoledSurface,
-    surfaceVariant = AmoledSurfaceHigh
+    surfaceVariant = AmoledSurfaceHigh,
+    outline = Color(0xFF1E263D)
 )
 
 private val PrivateColorScheme = darkColorScheme(
     primary = PrivatePrimary,
-    onPrimary = Color(0xFF2C0638),
-    primaryContainer = Color(0xFF4B1D5E),
+    onPrimary = Color(0xFF26083B),
+    primaryContainer = Color(0xFF3B1B54),
     onPrimaryContainer = PrivateOnSurface,
     secondary = PrivateSecondary,
-    onSecondary = Color(0xFF1F0C42),
-    secondaryContainer = Color(0xFF341E5E),
+    onSecondary = Color(0xFF1E1038),
+    secondaryContainer = Color(0xFF2A1845),
     onSecondaryContainer = PrivateOnSurface,
     background = PrivateBg,
     onBackground = PrivateOnSurface,
@@ -89,7 +110,7 @@ private val PrivateColorScheme = darkColorScheme(
     onSurface = PrivateOnSurface,
     surfaceVariant = PrivateSurfaceHigh,
     onSurfaceVariant = PrivateOnSurfaceVar,
-    outline = Color(0xFF532C70)
+    outline = Color(0xFF452861)
 )
 
 @Composable
@@ -115,6 +136,7 @@ fun LumaBrowserTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = LumaTypography,
+        shapes = LumaShapes,
         content = content
     )
 }

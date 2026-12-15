@@ -21,9 +21,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -54,11 +60,12 @@ import com.example.engine.AndroidPermRequest
 import com.example.engine.DownloadStreamer
 import com.example.engine.FileUploadRequest
 import com.example.engine.GeckoEngineManager
-import com.example.media.MediaPlaybackBridge
 import com.example.ui.ActivePanel
 import com.example.ui.BrowserViewModel
 import com.example.ui.components.FloatingAddressBar
 import com.example.ui.components.GeckoSurfaceContainer
+import com.example.ui.components.LumaMotion
+import com.example.ui.components.rememberReducedMotion
 import com.example.ui.dialogs.AddonInstallPromptDialog
 import com.example.ui.dialogs.BrowserMenuSheet
 import com.example.ui.dialogs.ContextMenuSheet
@@ -66,6 +73,7 @@ import com.example.ui.dialogs.FindInPageBar
 import com.example.ui.dialogs.GroupEditorDialog
 import com.example.ui.dialogs.ShortcutEditorDialog
 import com.example.ui.dialogs.SitePermissionDialog
+import com.example.ui.dialogs.SiteShieldDialog
 import com.example.ui.dialogs.WebPromptDialog
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AddonsScreen
@@ -77,6 +85,7 @@ import com.example.ui.screens.QrScannerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherScreen
 import com.example.ui.theme.LumaBrowserTheme
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -255,7 +264,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.refreshAstronomy(
                     latitude = best.latitude,
                     longitude = best.longitude,
-                    locationName = String.format("Device sky (%.2f, %.2f)", best.latitude, best.longitude)
+                    locationName = String.format(Locale.US, "Device sky (%.2f, %.2f)", best.latitude, best.longitude)
                 )
             }
         }
@@ -316,7 +325,9 @@ private fun LumaBrowserRoot(
     val webPrompt by viewModel.webPrompt.collectAsStateWithLifecycle()
     val sitePermission by viewModel.sitePermission.collectAsStateWithLifecycle()
 
+    val reducedMotion = rememberReducedMotion()
     var showMenuSheet by remember { mutableStateOf(false) }
+    var showShieldDialog by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<com.example.core.TabGroup?>(null) }
     var showShortcutDialog by remember { mutableStateOf(false) }
     var editingShortcut by remember { mutableStateOf<ShortcutEntity?>(null) }
@@ -404,11 +415,25 @@ private fun LumaBrowserRoot(
 
     BackHandler(
         enabled = fullscreenState.isFullscreen ||
-            activePanel != ActivePanel.None ||
+            showMenuSheet ||
+            showShieldDialog ||
+            contextMenuRequest != null ||
+            editingGroup != null ||
+            showShortcutDialog ||
             showFindBar ||
-            (activeTab != null && activeTab.canGoBack && !activeTab.isHomepage)
+            addressBar.isEditing ||
+            activePanel != ActivePanel.None ||
+            (activeTab != null && !activeTab.isHomepage)
     ) {
-        viewModel.goBack()
+        when {
+            fullscreenState.isFullscreen -> viewModel.goBack()
+            showMenuSheet -> showMenuSheet = false
+            showShieldDialog -> showShieldDialog = false
+            contextMenuRequest != null -> viewModel.dismissContextMenu()
+            editingGroup != null -> editingGroup = null
+            showShortcutDialog -> showShortcutDialog = false
+            else -> viewModel.goBack()
+        }
     }
 
     Scaffold(
@@ -451,25 +476,40 @@ private fun LumaBrowserRoot(
                     sessionManager = viewModel.sessionManager,
                     onAttachGeckoView = { viewModel.attachGeckoView(it) },
                     onRetryEngine = { viewModel.retryEngineAndReload() },
+                    onGoHome = { viewModel.openHomepageInActiveTab() },
                     onReloadTab = { viewModel.reloadOrStop() },
                     onExitFullscreen = { viewModel.requestExitFullscreen() }
                 )
             }
 
-            if (showFindBar && !fullscreenState.isFullscreen && !isInPipMode) {
+            AnimatedVisibility(
+                visible = showFindBar && !fullscreenState.isFullscreen && !isInPipMode,
+                enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
+                    slideInVertically(LumaMotion.spec(reducedMotion, 200)) { -it / 2 },
+                exit = fadeOut(LumaMotion.spec(reducedMotion, 150)) +
+                    slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+            ) {
                 FindInPageBar(
                     query = findQuery,
                     onQueryChange = { viewModel.updateFindQuery(it) },
                     onNext = { forward -> viewModel.findNext(forward) },
-                    onClose = { viewModel.closeFindBar() },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
+                    onClose = { viewModel.closeFindBar() }
                 )
             }
 
-            // Bottom Floating Address Bar (hidden in fullscreen, PiP, or secondary panels)
-            if (!fullscreenState.isFullscreen && !isInPipMode && activePanel == ActivePanel.None) {
+            // Bottom Floating Address Bar (hidden only in fullscreen, PiP, or secondary panels;
+            // when scrolled down, FloatingAddressBar itself keeps the Tab + Menu pill visible).
+            AnimatedVisibility(
+                visible = !fullscreenState.isFullscreen && !isInPipMode && activePanel == ActivePanel.None,
+                enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
+                    slideInVertically(LumaMotion.spec(reducedMotion, 200)) { it / 2 },
+                exit = fadeOut(LumaMotion.spec(reducedMotion, 150)) +
+                    slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { it / 2 },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
                 FloatingAddressBar(
                     tab = activeTab,
                     activeGroup = activeGroup,
@@ -499,6 +539,7 @@ private fun LumaBrowserRoot(
                     onBack = { viewModel.goBack() },
                     onForward = { viewModel.goForward() },
                     onReloadOrStop = { viewModel.reloadOrStop() },
+                    onTapShield = { showShieldDialog = true },
                     onOpenTabSwitcher = {
                         viewModel.setActivePanel(ActivePanel.TabSwitcher())
                     },
@@ -507,141 +548,163 @@ private fun LumaBrowserRoot(
                         viewModel.setActivePanel(ActivePanel.TabSwitcher(focusGroupId = gid))
                     },
                     onLongPressGroupChip = { group -> editingGroup = group },
-                    onCycleGroupTab = { viewModel.cycleCurrentGroupTab() },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    onCycleGroupTab = { viewModel.cycleCurrentGroupTab() }
                 )
             }
 
-            // Secondary Full-Screen Panels
-            when (val panel = activePanel) {
-                ActivePanel.None -> Unit
-                is ActivePanel.TabSwitcher -> {
-                    TabSwitcherScreen(
-                        cluster = cluster,
-                        initialPrivate = activeTab?.isPrivate == true,
-                        onSelectTab = { viewModel.switchToTab(it) },
-                        onNewTab = { priv -> viewModel.openExplicitNewBlankTab(priv) },
-                        onCloseTab = { viewModel.closeTab(it) },
-                        onCloseOthers = { viewModel.closeOtherTabs(it) },
-                        onDuplicateTab = { viewModel.duplicateTab(it) },
-                        onTogglePin = { viewModel.togglePinTab(it) },
-                        onToggleGroupCollapse = { viewModel.toggleGroupCollapsed(it) },
-                        onEditGroup = { editingGroup = it },
-                        onDismiss = { viewModel.setActivePanel(ActivePanel.None) }
-                    )
-                }
-                ActivePanel.Bookmarks -> {
-                    BookmarksScreen(
-                        bookmarks = bookmarks,
-                        onOpenUrl = {
-                            viewModel.setActivePanel(ActivePanel.None)
-                            viewModel.openUrlInActiveTab(it)
-                        },
-                        onDelete = { id ->
-                            scope.launch { (context.applicationContext as LumaApplication).repository.deleteBookmark(id) }
-                        },
-                        onBack = { viewModel.setActivePanel(ActivePanel.None) }
-                    )
-                }
-                ActivePanel.History -> {
-                    HistoryScreen(
-                        history = history,
-                        onOpenUrl = {
-                            viewModel.setActivePanel(ActivePanel.None)
-                            viewModel.openUrlInActiveTab(it)
-                        },
-                        onDelete = { id ->
-                            scope.launch { (context.applicationContext as LumaApplication).repository.deleteHistoryItem(id) }
-                        },
-                        onClearAll = {
-                            scope.launch { (context.applicationContext as LumaApplication).repository.clearHistory() }
-                        },
-                        onBack = { viewModel.setActivePanel(ActivePanel.None) }
-                    )
-                }
-                ActivePanel.Downloads -> {
-                    DownloadsScreen(
-                        downloads = downloads,
-                        onOpenDownload = { item ->
-                            DownloadStreamer.openDownloadedFile(context, item.localUri, item.mimeType) { msg ->
-                                scope.launch { snackbarHostState.showSnackbar(msg) }
-                            }
-                        },
-                        onDelete = { id ->
-                            scope.launch { (context.applicationContext as LumaApplication).repository.deleteDownload(id) }
-                        },
-                        onClearAll = {
-                            scope.launch { (context.applicationContext as LumaApplication).repository.clearDownloads() }
-                        },
-                        onBack = { viewModel.setActivePanel(ActivePanel.None) }
-                    )
-                }
-                ActivePanel.Settings -> {
-                    SettingsScreen(
-                        settings = settings,
-                        onSelectSearchEngine = { viewModel.setSearchEngine(it) },
-                        onSelectPrivacyLevel = { viewModel.setPrivacyLevel(it) },
-                        onSetWebRtc = { viewModel.setWebRtcEnabled(it) },
-                        onSelectDoh = { provider, custom -> viewModel.setDohProvider(provider, custom) },
-                        onSetHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
-                        onSelectTheme = { viewModel.setThemeMode(it) },
-                        onSetTextZoom = { viewModel.setTextZoom(it) },
-                        onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
-                        onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
-                        onOpenAbout = { viewModel.setActivePanel(ActivePanel.About) },
-                        onBack = { viewModel.setActivePanel(ActivePanel.None) }
-                    )
-                }
-                ActivePanel.Addons -> {
-                    LaunchedEffect(Unit) {
-                        GeckoEngineManager.refreshExtensions()
+            // Secondary Full-Screen Panels with smooth fade + vertical motion
+            AnimatedContent(
+                targetState = activePanel,
+                transitionSpec = {
+                    (fadeIn(LumaMotion.spec(reducedMotion, 210)) +
+                        slideInVertically(LumaMotion.spec(reducedMotion, 220)) { it / 14 })
+                        .togetherWith(
+                            fadeOut(LumaMotion.spec(reducedMotion, 160)) +
+                                slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { it / 18 }
+                        )
+                },
+                label = "activePanel"
+            ) { panel ->
+                when (panel) {
+                    ActivePanel.None -> Unit
+                    is ActivePanel.TabSwitcher -> {
+                        TabSwitcherScreen(
+                            cluster = cluster,
+                            initialPrivate = activeTab?.isPrivate == true,
+                            onSelectTab = { viewModel.switchToTab(it) },
+                            onNewTab = { priv -> viewModel.openExplicitNewBlankTab(priv) },
+                            onCloseTab = { viewModel.closeTab(it) },
+                            onCloseOthers = { viewModel.closeOtherTabs(it) },
+                            onDuplicateTab = { viewModel.duplicateTab(it) },
+                            onTogglePin = { viewModel.togglePinTab(it) },
+                            onToggleGroupCollapse = { viewModel.toggleGroupCollapsed(it) },
+                            onEditGroup = { editingGroup = it },
+                            onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) },
+                            onDismiss = { viewModel.setActivePanel(ActivePanel.None) }
+                        )
                     }
-                    AddonsScreen(
-                        addons = addons,
-                        onInstallUrl = { url ->
-                            GeckoEngineManager.installExtensionFromUrl(context, settings, url) { _, msg ->
-                                scope.launch { snackbarHostState.showSnackbar(msg) }
-                            }
-                        },
-                        onInstallUblock = {
-                            GeckoEngineManager.installExtensionFromUrl(
-                                context,
-                                settings,
-                                GeckoEngineManager.UBLOCK_ORIGIN_XPI_URL
-                            ) { _, msg ->
-                                scope.launch { snackbarHostState.showSnackbar(msg) }
-                            }
-                        },
-                        onToggleAddon = { info, enable ->
-                            GeckoEngineManager.setExtensionEnabled(info, enable) { }
-                        },
-                        onUninstallAddon = { info ->
-                            GeckoEngineManager.uninstallExtension(info) { }
-                        },
-                        onOpenOptions = { optUrl ->
-                            viewModel.setActivePanel(ActivePanel.None)
-                            viewModel.openLinkInNewTab(optUrl, isPrivate = false, switchTo = true)
-                        },
-                        onBack = { viewModel.setActivePanel(ActivePanel.Settings) }
-                    )
-                }
-                ActivePanel.QrScanner -> {
-                    QrScannerScreen(
-                        onCodeScanned = { code ->
-                            viewModel.setActivePanel(ActivePanel.None)
-                            viewModel.openUrlInActiveTab(code)
-                        },
-                        onBack = { viewModel.setActivePanel(ActivePanel.None) }
-                    )
-                }
-                ActivePanel.About -> {
-                    AboutScreen(onBack = { viewModel.setActivePanel(ActivePanel.Settings) })
+                    ActivePanel.Bookmarks -> {
+                        BookmarksScreen(
+                            bookmarks = bookmarks,
+                            onOpenUrl = {
+                                viewModel.setActivePanel(ActivePanel.None)
+                                viewModel.openUrlInActiveTab(it)
+                            },
+                            onDelete = { id ->
+                                scope.launch { (context.applicationContext as LumaApplication).repository.deleteBookmark(id) }
+                            },
+                            onBack = { viewModel.setActivePanel(ActivePanel.None) }
+                        )
+                    }
+                    ActivePanel.History -> {
+                        HistoryScreen(
+                            history = history,
+                            onOpenUrl = {
+                                viewModel.setActivePanel(ActivePanel.None)
+                                viewModel.openUrlInActiveTab(it)
+                            },
+                            onDelete = { id ->
+                                scope.launch { (context.applicationContext as LumaApplication).repository.deleteHistoryItem(id) }
+                            },
+                            onClearAll = {
+                                scope.launch { (context.applicationContext as LumaApplication).repository.clearHistory() }
+                            },
+                            onBack = { viewModel.setActivePanel(ActivePanel.None) }
+                        )
+                    }
+                    ActivePanel.Downloads -> {
+                        DownloadsScreen(
+                            downloads = downloads,
+                            onOpenDownload = { item ->
+                                DownloadStreamer.openDownloadedFile(context, item.localUri, item.mimeType) { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            },
+                            onDelete = { id ->
+                                scope.launch { (context.applicationContext as LumaApplication).repository.deleteDownload(id) }
+                            },
+                            onClearAll = {
+                                scope.launch { (context.applicationContext as LumaApplication).repository.clearDownloads() }
+                            },
+                            onBack = { viewModel.setActivePanel(ActivePanel.None) }
+                        )
+                    }
+                    ActivePanel.Settings -> {
+                        SettingsScreen(
+                            settings = settings,
+                            onSelectSearchEngine = { viewModel.setSearchEngine(it) },
+                            onSelectPrivacyLevel = { viewModel.setPrivacyLevel(it) },
+                            onSetWebRtc = { viewModel.setWebRtcEnabled(it) },
+                            onSelectDoh = { provider, custom -> viewModel.setDohProvider(provider, custom) },
+                            onSetHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
+                            onSelectTheme = { viewModel.setThemeMode(it) },
+                            onSetTextZoom = { viewModel.setTextZoom(it) },
+                            onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
+                            onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
+                            onOpenAbout = { viewModel.setActivePanel(ActivePanel.About) },
+                            onBack = { viewModel.setActivePanel(ActivePanel.None) }
+                        )
+                    }
+                    ActivePanel.Addons -> {
+                        LaunchedEffect(Unit) {
+                            GeckoEngineManager.refreshExtensions()
+                        }
+                        AddonsScreen(
+                            addons = addons,
+                            onInstallUrl = { url ->
+                                GeckoEngineManager.installExtensionFromUrl(context, settings, url) { _, msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            },
+                            onInstallUblock = {
+                                GeckoEngineManager.installExtensionFromUrl(
+                                    context,
+                                    settings,
+                                    GeckoEngineManager.UBLOCK_ORIGIN_XPI_URL
+                                ) { _, msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            },
+                            onToggleAddon = { info, enable ->
+                                GeckoEngineManager.setExtensionEnabled(info, enable) { }
+                            },
+                            onUninstallAddon = { info ->
+                                GeckoEngineManager.uninstallExtension(info) { }
+                            },
+                            onOpenOptions = { optUrl ->
+                                viewModel.setActivePanel(ActivePanel.None)
+                                viewModel.openLinkInNewTab(optUrl, isPrivate = false, switchTo = true)
+                            },
+                            onBack = { viewModel.setActivePanel(ActivePanel.Settings) }
+                        )
+                    }
+                    ActivePanel.QrScanner -> {
+                        QrScannerScreen(
+                            onCodeScanned = { code ->
+                                viewModel.setActivePanel(ActivePanel.None)
+                                viewModel.openUrlInActiveTab(code)
+                            },
+                            onBack = { viewModel.setActivePanel(ActivePanel.None) }
+                        )
+                    }
+                    ActivePanel.About -> {
+                        AboutScreen(onBack = { viewModel.setActivePanel(ActivePanel.Settings) })
+                    }
                 }
             }
         }
     }
 
     // Sheets & Dialogs
+    if (showShieldDialog) {
+        SiteShieldDialog(
+            tab = activeTab,
+            settings = settings,
+            onDismiss = { showShieldDialog = false },
+            onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
+        )
+    }
+
     if (showMenuSheet) {
         BrowserMenuSheet(
             tab = activeTab,

@@ -85,12 +85,12 @@ object GeckoEngineManager {
             lastAppliedSettings = settings
             val configPath = writeRuntimeConfigYaml(context, settings)
             val contentBlocking = buildContentBlockingSettings(settings)
-            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(75, 160)) / 100f
+            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(70, 170)) / 100f
             val builder = GeckoRuntimeSettings.Builder()
                 .javaScriptEnabled(true)
                 .webManifest(true)
                 .globalPrivacyControlEnabled(true)
-                .automaticFontSizeAdjustment(settings.defaultTextZoomPercent == 100)
+                .automaticFontSizeAdjustment(false)
                 .fontSizeFactor(zoomFactor)
                 .enterpriseRootsEnabled(true)
                 .contentBlocking(contentBlocking)
@@ -116,10 +116,10 @@ object GeckoEngineManager {
             _engineStatus.value = EngineStatus.Ready(getGeckoVersion())
             created
         } catch (t: Throwable) {
+            runtime = null
             SafeUtils.safeLog(TAG, "Failed to create GeckoRuntime", t)
-            _engineStatus.value = EngineStatus.Failed(
-                t.message ?: "Mozilla GeckoView engine could not start."
-            )
+            val detail = "${t::class.java.simpleName}: ${t.message ?: "Mozilla GeckoView engine could not start."}"
+            _engineStatus.value = EngineStatus.Failed(detail)
             null
         }
     }
@@ -137,8 +137,8 @@ object GeckoEngineManager {
         val rt = runtime ?: return
         SafeUtils.safeRun(TAG) {
             val s = rt.settings
-            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(75, 160)) / 100f
-            s.setAutomaticFontSizeAdjustment(settings.defaultTextZoomPercent == 100)
+            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(70, 170)) / 100f
+            s.setAutomaticFontSizeAdjustment(false)
             s.setFontSizeFactor(zoomFactor)
             s.setPreferredColorScheme(resolveColorScheme(settings.themeMode))
             s.setAllowInsecureConnections(

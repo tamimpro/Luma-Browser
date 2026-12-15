@@ -1,8 +1,13 @@
 package com.example.ui.dialogs
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,13 +16,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
@@ -35,10 +43,13 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -56,7 +67,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +77,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
 import com.example.core.GroupColor
 import com.example.core.TabGroup
@@ -80,6 +95,10 @@ import com.example.engine.ContextMenuRequest
 import com.example.engine.PendingAddonInstall
 import com.example.engine.SitePermissionRequest
 import com.example.engine.WebPromptRequest
+import com.example.ui.components.LumaMotion
+import com.example.ui.components.pressScale
+import com.example.ui.components.rememberReducedMotion
+import com.example.ui.theme.LumaSpace
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,106 +126,417 @@ fun BrowserMenuSheet(
     onOpenSettings: () -> Unit
 ) {
     val onWebPage = tab != null && !tab.isHomepage
+    val reducedMotion = rememberReducedMotion()
+    var revealed by remember { mutableStateOf(reducedMotion) }
+    LaunchedEffect(Unit) { revealed = true }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.xs)
         ) {
-            if (onWebPage) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    QuickActionIcon(
+            // Compact page & scanner utilities strip at the top so the 10 primary items below keep strict order
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm)
+            ) {
+                if (onWebPage) {
+                    QuickActionChip(
                         icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                         label = if (isBookmarked) "Saved" else "Bookmark",
                         onClick = { onDismiss(); onToggleBookmark() }
                     )
-                    QuickActionIcon(
-                        icon = Icons.Rounded.Share,
-                        label = "Share",
-                        onClick = { onDismiss(); onShare() }
-                    )
-                    QuickActionIcon(
-                        icon = Icons.Rounded.ContentCopy,
-                        label = "Copy",
-                        onClick = { onDismiss(); onCopyLink() }
-                    )
-                    QuickActionIcon(
+                    QuickActionChip(
                         icon = Icons.Rounded.Home,
                         label = "Home",
                         onClick = { onDismiss(); onGoHome() }
                     )
+                    QuickActionChip(
+                        icon = Icons.Rounded.ContentCopy,
+                        label = "Copy link",
+                        onClick = { onDismiss(); onCopyLink() }
+                    )
+                    QuickActionChip(
+                        icon = Icons.Rounded.ChromeReaderMode,
+                        label = "Reader",
+                        onClick = { onDismiss(); onToggleReaderMode() }
+                    )
+                    QuickActionChip(
+                        icon = Icons.Rounded.Translate,
+                        label = "Translate",
+                        onClick = { onDismiss(); onTranslatePage() }
+                    )
+                    QuickActionChip(
+                        icon = Icons.Rounded.PictureAsPdf,
+                        label = "Save PDF",
+                        onClick = { onDismiss(); onSaveAsPdf() }
+                    )
+                    QuickActionChip(
+                        icon = Icons.Rounded.AddToHomeScreen,
+                        label = "Pin site",
+                        onClick = { onDismiss(); onPinToHomeScreen() }
+                    )
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                QuickActionChip(
+                    icon = Icons.Rounded.QrCodeScanner,
+                    label = "Scan QR",
+                    onClick = { onDismiss(); onOpenQr() }
+                )
             }
 
-            MenuRow(Icons.Rounded.Add, "New Tab") { onDismiss(); onNewTab() }
-            MenuRow(Icons.Rounded.VisibilityOff, "New Private Tab") { onDismiss(); onNewPrivateTab() }
-            MenuRow(Icons.Rounded.Bookmark, "Bookmarks") { onDismiss(); onOpenBookmarks() }
-            MenuRow(Icons.Rounded.History, "History") { onDismiss(); onOpenHistory() }
-            MenuRow(Icons.Rounded.Download, "Downloads") { onDismiss(); onOpenDownloads() }
-            MenuRow(Icons.Rounded.Extension, "Add-ons") { onDismiss(); onOpenAddons() }
-            MenuRow(Icons.Rounded.QrCodeScanner, "Scan QR Code") { onDismiss(); onOpenQr() }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = LumaSpace.md),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+            )
 
-            if (onWebPage) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                MenuRow(Icons.Rounded.FindInPage, "Find in Page") { onDismiss(); onFindInPage() }
-                MenuRow(Icons.Rounded.ChromeReaderMode, "Reader Mode") { onDismiss(); onToggleReaderMode() }
-                MenuRow(Icons.Rounded.Translate, "Translate Page") { onDismiss(); onTranslatePage() }
-                MenuRow(Icons.Rounded.PictureAsPdf, "Save Page as PDF") { onDismiss(); onSaveAsPdf() }
-                MenuRow(Icons.Rounded.AddToHomeScreen, "Add to Home Screen") { onDismiss(); onPinToHomeScreen() }
+            // Primary menu items in strict, predictable order:
+            // 1. New tab, 2. New private tab, 3. Bookmarks, 4. History, 5. Downloads,
+            // 6. Add-ons, 7. Desktop mode, 8. Find in page, 9. Share, 10. Settings (always last)
+            AnimatedMenuEntry(visible = revealed, index = 0, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.Add,
+                    label = "New tab",
+                    tag = "menu_new_tab",
+                    onClick = { onDismiss(); onNewTab() }
+                )
+            }
+            AnimatedMenuEntry(visible = revealed, index = 1, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    label = "New private tab",
+                    tag = "menu_new_private_tab",
+                    onClick = { onDismiss(); onNewPrivateTab() }
+                )
+            }
+            AnimatedMenuEntry(visible = revealed, index = 2, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.Bookmark,
+                    label = "Bookmarks",
+                    tag = "menu_bookmarks",
+                    onClick = { onDismiss(); onOpenBookmarks() }
+                )
+            }
+            AnimatedMenuEntry(visible = revealed, index = 3, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.History,
+                    label = "History",
+                    tag = "menu_history",
+                    onClick = { onDismiss(); onOpenHistory() }
+                )
+            }
+            AnimatedMenuEntry(visible = revealed, index = 4, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.Download,
+                    label = "Downloads",
+                    tag = "menu_downloads",
+                    onClick = { onDismiss(); onOpenDownloads() }
+                )
+            }
+            AnimatedMenuEntry(visible = revealed, index = 5, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.Extension,
+                    label = "Add-ons",
+                    tag = "menu_addons",
+                    onClick = { onDismiss(); onOpenAddons() }
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = LumaSpace.sm),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+            )
+
+            AnimatedMenuEntry(visible = revealed, index = 6, reducedMotion = reducedMotion) {
+                val interaction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onDismiss(); onToggleDesktopMode() }
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                        .heightIn(min = 48.dp)
+                        .pressScale(interaction, 0.985f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = androidx.compose.material3.ripple()
+                        ) {
+                            onDismiss()
+                            onToggleDesktopMode()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("menu_desktop_mode"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.DesktopWindows, contentDescription = null)
+                    Icon(
+                        imageVector = Icons.Rounded.DesktopWindows,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Spacer(modifier = Modifier.width(14.dp))
-                    Text("Desktop site", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Switch(checked = tab?.desktopMode == true, onCheckedChange = { onDismiss(); onToggleDesktopMode() })
+                    Text(
+                        text = "Desktop mode",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = tab?.desktopMode == true,
+                        onCheckedChange = {
+                            onDismiss()
+                            onToggleDesktopMode()
+                        }
+                    )
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-            MenuRow(Icons.Rounded.Settings, "Settings") { onDismiss(); onOpenSettings() }
-            Spacer(modifier = Modifier.height(16.dp))
+            AnimatedMenuEntry(visible = revealed, index = 7, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.FindInPage,
+                    label = "Find in page",
+                    enabled = onWebPage,
+                    tag = "menu_find_in_page",
+                    onClick = { onDismiss(); onFindInPage() }
+                )
+            }
+            AnimatedMenuEntry(visible = revealed, index = 8, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.Share,
+                    label = "Share",
+                    enabled = onWebPage,
+                    tag = "menu_share",
+                    onClick = { onDismiss(); onShare() }
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = LumaSpace.sm),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+            )
+
+            AnimatedMenuEntry(visible = revealed, index = 9, reducedMotion = reducedMotion) {
+                MenuRow(
+                    icon = Icons.Rounded.Settings,
+                    label = "Settings",
+                    tint = MaterialTheme.colorScheme.primary,
+                    tag = "menu_settings_item",
+                    onClick = { onDismiss(); onOpenSettings() }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(LumaSpace.md))
         }
     }
 }
 
 @Composable
-private fun QuickActionIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary)
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall)
+private fun AnimatedMenuEntry(
+    visible: Boolean,
+    index: Int,
+    reducedMotion: Boolean,
+    content: @Composable () -> Unit
+) {
+    if (reducedMotion) {
+        content()
+    } else {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(
+                animationSpec = LumaMotion.spec(
+                    reducedMotion = false,
+                    durationMillis = 180,
+                    delayMillis = (index * 16).coerceAtMost(140)
+                )
+            ) + slideInVertically(
+                animationSpec = LumaMotion.spec(
+                    reducedMotion = false,
+                    durationMillis = 200,
+                    delayMillis = (index * 16).coerceAtMost(140)
+                ),
+                initialOffsetY = { it / 4 }
+            )
+        ) {
+            content()
+        }
     }
 }
 
 @Composable
-private fun MenuRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun QuickActionChip(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .pressScale(interaction)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuRow(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    tag: String? = null,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .alpha(if (enabled) 1f else 0.42f)
+            .pressScale(interaction, 0.985f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(icon, contentDescription = null, tint = tint)
         Spacer(modifier = Modifier.width(14.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+fun SiteShieldDialog(
+    tab: BrowserTab?,
+    settings: BrowserSettings,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val onPage = tab != null && !tab.isHomepage
+    val isHttps = onPage && tab?.isSecure == true
+    val host = if (onPage) tab?.host.orEmpty() else "LumaBrowser Home"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = if (isHttps || !onPage) Icons.Rounded.Shield else Icons.Rounded.LockOpen,
+                contentDescription = null,
+                tint = if (!onPage || isHttps) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = host,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (!onPage || isHttps) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = if (!onPage || isHttps) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = when {
+                            !onPage -> "Local start page"
+                            isHttps -> "Encrypted HTTPS connection"
+                            else -> "Connection is not encrypted"
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                ShieldStatRow("Tracking protection", settings.privacyLevel.title)
+                ShieldStatRow("Trackers blocked (tab)", "${tab?.blockedTrackersCount ?: 0}")
+                ShieldStatRow("HTTPS-Only mode", if (settings.httpsOnlyEnabled) "On" else "Off")
+                ShieldStatRow("DNS-over-HTTPS", settings.dohProvider.displayName)
+                ShieldStatRow("WebRTC", if (settings.webRtcEnabled) "Enabled" else "Blocked")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onOpenSettings()
+                },
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Privacy settings")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ShieldStatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -229,11 +559,17 @@ fun ContextMenuSheet(
     val isImageOnly = request.linkUrl.isNullOrBlank() && !request.imageUrl.isNullOrBlank()
     val noun = if (isImageOnly) "image" else "link"
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.sm)
         ) {
             Text(
                 text = request.title?.takeIf { it.isNotBlank() } ?: targetUrl,
@@ -241,6 +577,7 @@ fun ContextMenuSheet(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = targetUrl,
                 style = MaterialTheme.typography.bodySmall,
@@ -248,7 +585,10 @@ fun ContextMenuSheet(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = LumaSpace.md),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+            )
 
             if (pickGroupMode) {
                 Text("Choose a tab group", style = MaterialTheme.typography.labelLarge)
@@ -257,12 +597,13 @@ fun ContextMenuSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 onDismiss()
                                 onOpenInSpecificGroup(group.id, targetUrl)
                             }
-                            .padding(12.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -275,7 +616,12 @@ fun ContextMenuSheet(
                         Text(group.name, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
-                TextButton(onClick = { pickGroupMode = false }) { Text("Back") }
+                TextButton(
+                    onClick = { pickGroupMode = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Back")
+                }
             } else {
                 ContextOption("Open $noun in new tab") { onDismiss(); onOpenNewTab(targetUrl) }
                 ContextOption("Open $noun in new tab in group") { onDismiss(); onOpenInGroup(targetUrl) }
@@ -287,19 +633,26 @@ fun ContextMenuSheet(
                 ContextOption("Share $noun") { onDismiss(); onShare(targetUrl) }
                 ContextOption("Download $noun") { onDismiss(); onDownload(targetUrl) }
             }
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(LumaSpace.md))
         }
     }
 }
 
 @Composable
 private fun ContextOption(label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .pressScale(interaction, 0.985f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 13.dp),
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+            .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -315,13 +668,14 @@ fun FindInPageBar(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        tonalElevation = 8.dp,
+        tonalElevation = 6.dp,
         shadowElevation = 8.dp,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -334,13 +688,22 @@ fun FindInPageBar(
                 singleLine = true,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { onNext(false) }) {
+            IconButton(
+                onClick = { onNext(false) },
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous match")
             }
-            IconButton(onClick = { onNext(true) }) {
+            IconButton(
+                onClick = { onNext(true) },
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next match")
             }
-            IconButton(onClick = onClose) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close find")
             }
         }
@@ -454,6 +817,7 @@ fun WebPromptDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable(enabled = !opt.disabled && !opt.isHeader) {
                                         if (prompt.multiple) {
                                             if (isSelected) selectedIds.remove(opt.id) else selectedIds.add(opt.id)
@@ -494,7 +858,7 @@ fun WebPromptDialog(
             )
         }
         is WebPromptRequest.ColorPick -> {
-            val presets = listOf("#7B8BFF", "#5EEAD4", "#FFB74D", "#FF7A90", "#C084FC", "#FFFFFF", "#111833", "#000000")
+            val presets = listOf("#7C9BFF", "#5EEAD4", "#FFB74D", "#FF7A90", "#C084FC", "#FFFFFF", "#111833", "#000000")
             var hex by remember { mutableStateOf(prompt.defaultColorHex) }
             AlertDialog(
                 onDismissRequest = { onDismiss(); prompt.onResult(null) },
@@ -507,7 +871,7 @@ fun WebPromptDialog(
                                     .getOrDefault(Color.Gray)
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(32.dp)
                                         .clip(CircleShape)
                                         .background(parsed)
                                         .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
@@ -604,7 +968,7 @@ fun AddonInstallPromptDialog(
                     Text("No extra host permissions requested.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     items.forEach { perm ->
-                        Text("• $perm", style = MaterialTheme.typography.bodySmall)
+                        Text("- $perm", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -648,7 +1012,7 @@ fun GroupEditorDialog(
                     GroupColor.entries.forEach { color ->
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(30.dp)
                                 .clip(CircleShape)
                                 .background(Color(color.argb))
                                 .border(
@@ -674,7 +1038,8 @@ fun GroupEditorDialog(
                     }
                 }
                 TextButton(
-                    onClick = { onUngroup(); onDismiss() }
+                    onClick = { onUngroup(); onDismiss() },
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Text("Ungroup tabs", color = MaterialTheme.colorScheme.error)
                 }
@@ -722,7 +1087,10 @@ fun ShortcutEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (onDelete != null) {
-                    TextButton(onClick = { onDelete(); onDismiss() }) {
+                    TextButton(
+                        onClick = { onDelete(); onDismiss() },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
                         Text("Delete shortcut", color = MaterialTheme.colorScheme.error)
                     }
                 }

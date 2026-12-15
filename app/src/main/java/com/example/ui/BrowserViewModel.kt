@@ -236,6 +236,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun retryEngineAndReload() {
         val tab = activeTab() ?: return
+        sessionManager.closeSession(tab.id)
         val rt = GeckoEngineManager.retryInitialization(app, settings.value)
         if (rt != null && tab.url.isNotBlank()) {
             sessionManager.loadUrl(tab, tab.url)
@@ -479,17 +480,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             sessionManager.getExistingSession(_clusterState.value.activeTabId.orEmpty())?.exitFullScreen()
             return true
         }
-        if (_activePanel.value != ActivePanel.None) {
-            _activePanel.value = ActivePanel.None
-            return true
-        }
         if (_showFindBar.value) {
             closeFindBar()
             return true
         }
+        if (_addressBar.value.isEditing) {
+            dismissAddressEditing()
+            return true
+        }
+        when (_activePanel.value) {
+            ActivePanel.None -> Unit
+            ActivePanel.Addons, ActivePanel.About -> {
+                _activePanel.value = ActivePanel.Settings
+                return true
+            }
+            else -> {
+                _activePanel.value = ActivePanel.None
+                return true
+            }
+        }
         val tab = activeTab() ?: return false
-        if (tab.canGoBack && !tab.isHomepage) {
-            sessionManager.goBack(tab.id)
+        if (!tab.isHomepage) {
+            if (tab.canGoBack) {
+                sessionManager.goBack(tab.id)
+            } else {
+                openHomepageInActiveTab()
+            }
             return true
         }
         return false

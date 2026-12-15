@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +44,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +68,8 @@ import com.example.core.PrivacyLevel
 import com.example.core.SearchEngine
 import com.example.engine.AddonInfo
 import com.example.engine.GeckoEngineManager
+import com.example.ui.components.pressScale
+import com.example.ui.theme.LumaSpace
 import kotlin.math.roundToInt
 
 @Composable
@@ -87,11 +93,10 @@ fun SettingsScreen(
 
     LibraryScaffold(title = "Settings", onBack = onBack) {
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(LumaSpace.lg),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Search Engine
             item {
                 SettingsSectionCard(
                     title = "Search Engine",
@@ -101,8 +106,10 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSelectSearchEngine(engine) }
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
@@ -116,7 +123,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Privacy Level
             item {
                 SettingsSectionCard(
                     title = "Privacy Level",
@@ -126,10 +132,14 @@ fun SettingsScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSelectPrivacyLevel(level) }
                                 .padding(vertical = 6.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.heightIn(min = 44.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 RadioButton(
                                     selected = settings.privacyLevel == level,
                                     onClick = { onSelectPrivacyLevel(level) }
@@ -155,6 +165,7 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -166,6 +177,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = settings.httpsOnlyEnabled,
                             onCheckedChange = onSetHttpsOnly
@@ -174,24 +186,26 @@ fun SettingsScreen(
                 }
             }
 
-            // WebRTC Toggle
             item {
                 SettingsSectionCard(
                     title = "WebRTC (video calls)",
                     icon = Icons.Rounded.Videocam
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Enable WebRTC", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Off by default because peer connections can reveal your IP address to websites. Changes apply live, open pages may need reload.",
+                                text = "Off by default because peer connections can reveal your IP address to websites. Changes apply live; open pages may need reload.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = settings.webRtcEnabled,
                             onCheckedChange = { wantEnable ->
@@ -203,7 +217,6 @@ fun SettingsScreen(
                 }
             }
 
-            // DNS-over-HTTPS
             item {
                 SettingsSectionCard(
                     title = "DNS-over-HTTPS & ECH",
@@ -219,6 +232,8 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     if (provider == DohProvider.CUSTOM) {
                                         showCustomDohDialog = true
@@ -254,7 +269,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Appearance & Zoom
             item {
                 SettingsSectionCard(
                     title = "Theme & Text Size",
@@ -264,8 +278,10 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSelectTheme(mode) }
-                                .padding(vertical = 5.dp),
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
@@ -290,45 +306,29 @@ fun SettingsScreen(
                 }
             }
 
-            // Add-ons, Data & About
             item {
                 SettingsSectionCard(
                     title = "Add-ons, Data & Engine",
                     icon = Icons.Rounded.Security
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenAddons() }
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text("Firefox Add-ons", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showClearDataDialog = true }
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text("Clear browsing data", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenAbout() }
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text("About LumaBrowser", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    }
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Extension,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Firefox Add-ons",
+                        onClick = onOpenAddons
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Delete,
+                        iconTint = MaterialTheme.colorScheme.error,
+                        title = "Clear browsing data",
+                        onClick = { showClearDataDialog = true }
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Rounded.Info,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "About LumaBrowser",
+                        onClick = onOpenAbout
+                    )
                 }
             }
         }
@@ -410,10 +410,39 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: androidx.compose.ui.graphics.Color,
+    title: String,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .pressScale(interaction, 0.985f)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = iconTint)
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
 private fun CheckRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable { onCheckedChange(!checked) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -431,11 +460,12 @@ private fun SettingsSectionCard(
     content: @Composable () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(LumaSpace.lg)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.width(10.dp))
@@ -461,16 +491,17 @@ fun AddonsScreen(
 
     LibraryScaffold(title = "Firefox Add-ons", onBack = onBack) {
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(LumaSpace.lg),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             item {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(modifier = Modifier.padding(LumaSpace.lg)) {
                         Text("Recommended Ad & Tracker Blocker", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -481,7 +512,9 @@ fun AddonsScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = onInstallUblock,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Install uBlock Origin")
                         }
@@ -491,10 +524,11 @@ fun AddonsScreen(
 
             item {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(modifier = Modifier.padding(LumaSpace.lg)) {
                         Text("Install from .xpi URL", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
@@ -513,7 +547,9 @@ fun AddonsScreen(
                                 }
                             },
                             enabled = xpiUrl.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Install Add-on")
                         }
@@ -532,7 +568,8 @@ fun AddonsScreen(
             items(addons, key = { it.id }) { ext ->
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -563,12 +600,18 @@ fun AddonsScreen(
                             horizontalArrangement = Arrangement.End
                         ) {
                             if (!ext.optionsPageUrl.isNullOrBlank()) {
-                                TextButton(onClick = { onOpenOptions(ext.optionsPageUrl) }) {
+                                TextButton(
+                                    onClick = { onOpenOptions(ext.optionsPageUrl) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
                                     Text("Options")
                                 }
                             }
                             if (!ext.isBuiltIn) {
-                                IconButton(onClick = { onUninstallAddon(ext) }) {
+                                IconButton(
+                                    onClick = { onUninstallAddon(ext) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Uninstall add-on")
                                 }
                             }
@@ -587,12 +630,13 @@ fun AboutScreen(onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
+                .padding(LumaSpace.lg),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Card(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -603,7 +647,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(52.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(14.dp))
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column {
@@ -611,7 +655,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             Text(
                                 text = "Engine: $geckoVersion",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.secondary
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
