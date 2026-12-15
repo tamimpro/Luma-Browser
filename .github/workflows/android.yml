@@ -25,16 +25,17 @@ jobs:
           "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0" || true
       - name: Restore fixed debug keystore from secret
         env:
-          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          KEYSTORE_PASSPHRASE: ${{ secrets.KEYSTORE_PASSPHRASE }}
         run: |
-          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            echo "$DEBUG_KEYSTORE_B64" | base64 -d > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            echo "No fixed keystore found. Refusing to generate a new one, that would break in-place updates."
+          if [ -z "$KEYSTORE_PASSPHRASE" ] || [ ! -f debug.keystore.enc ]; then
+            echo "Encrypted keystore or KEYSTORE_PASSPHRASE secret missing. Refusing to generate a new keystore."
             exit 1
           fi
+          printf '%s' "$KEYSTORE_PASSPHRASE" > /tmp/keystore.pass
+          openssl enc -d -aes-256-cbc -pbkdf2 -in debug.keystore.enc -out debug.keystore -pass file:/tmp/keystore.pass
+          rm -f /tmp/keystore.pass
           keytool -list -keystore debug.keystore -storepass android > /dev/null
-          echo "Fixed debug keystore restored."
+          echo "Fixed debug keystore restored from encrypted file."
       - uses: gradle/actions/setup-gradle@v4
       - name: Limit native libraries to arm64-v8a
         run: |
