@@ -2,8 +2,9 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -52,19 +53,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import androidx.compose.ui.unit.sp
 import com.example.core.AstronomySnapshot
 import com.example.core.LumaThemeMode
 import com.example.data.ShortcutEntity
 import com.example.ui.components.LumaMotion
 import com.example.ui.components.MoonPhaseCanvas
+import com.example.ui.components.SiteFavicon
 import com.example.ui.components.StarfieldBackdrop
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberReducedMotion
@@ -79,6 +78,7 @@ fun HomepageScreen(
     shortcuts: List<ShortcutEntity>,
     onTapSearch: () -> Unit,
     onQrScan: () -> Unit,
+    onOpenMenu: () -> Unit,
     onRequestLocation: () -> Unit,
     onOpenShortcut: (ShortcutEntity) -> Unit,
     onLongPressShortcut: (ShortcutEntity) -> Unit,
@@ -86,8 +86,8 @@ fun HomepageScreen(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
-    var cardVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { cardVisible = true }
+    var revealed by remember { mutableStateOf(reducedMotion) }
+    LaunchedEffect(Unit) { revealed = true }
 
     Box(modifier = modifier.fillMaxSize()) {
         StarfieldBackdrop(themeMode = themeMode, isPrivateMode = isPrivate)
@@ -99,8 +99,8 @@ fun HomepageScreen(
             contentPadding = PaddingValues(
                 start = LumaSpace.lg,
                 end = LumaSpace.lg,
-                top = LumaSpace.xl,
-                bottom = 116.dp
+                top = LumaSpace.md,
+                bottom = LumaSpace.xl
             ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -110,46 +110,14 @@ fun HomepageScreen(
                         .widthIn(max = 580.dp)
                         .fillMaxWidth()
                 ) {
-                    // Clean Header
+                    // Minimal top utility strip: private badge when private, clear Menu button on right (no logo/engine header)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f, fill = false)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_luma_emblem_1797307442693),
-                                contentDescription = "LumaBrowser logo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline,
-                                        RoundedCornerShape(10.dp)
-                                    )
-                            )
-                            Spacer(modifier = Modifier.width(LumaSpace.md))
-                            Column {
-                                Text(
-                                    text = "LumaBrowser",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (isPrivate) "Private session" else "Mozilla GeckoView",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isPrivate) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                         if (isPrivate) {
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -161,29 +129,44 @@ fun HomepageScreen(
                                 )
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.VisibilityOff,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Private",
+                                        text = "Private Browsing",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
                             }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+
+                        IconButton(
+                            onClick = onOpenMenu,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("homepage_menu_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Menu",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(LumaSpace.xl))
+                    Spacer(modifier = Modifier.height(LumaSpace.md))
 
-                    // Clean Search Field
+                    // Search Field
                     val searchInteraction = remember { MutableInteractionSource() }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -267,7 +250,7 @@ fun HomepageScreen(
 
                     Spacer(modifier = Modifier.height(LumaSpace.sm))
 
-                    // Even 4-column shortcut grid
+                    // Even 4-column shortcut grid with real favicons and 2-line readable labels
                     val rows = shortcuts.chunked(4)
                     if (rows.isEmpty()) {
                         Surface(
@@ -288,19 +271,43 @@ fun HomepageScreen(
                             )
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(LumaSpace.md)) {
-                            rows.forEach { rowItems ->
+                        Column(verticalArrangement = Arrangement.spacedBy(LumaSpace.sm)) {
+                            rows.forEachIndexed { rowIdx, rowItems ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(LumaSpace.md)
+                                    horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm)
                                 ) {
-                                    rowItems.forEach { item ->
-                                        ShortcutTile(
-                                            shortcut = item,
-                                            onClick = { onOpenShortcut(item) },
-                                            onLongClick = { onLongPressShortcut(item) },
+                                    rowItems.forEachIndexed { colIdx, item ->
+                                        val globalIdx = rowIdx * 4 + colIdx
+                                        AnimatedVisibility(
+                                            visible = revealed,
+                                            enter = if (reducedMotion) {
+                                                fadeIn(LumaMotion.spec(true))
+                                            } else {
+                                                fadeIn(
+                                                    LumaMotion.spec(
+                                                        reducedMotion = false,
+                                                        durationMillis = 220,
+                                                        delayMillis = (globalIdx * 18).coerceAtMost(180)
+                                                    )
+                                                ) + scaleIn(
+                                                    initialScale = 0.9f,
+                                                    animationSpec = LumaMotion.spec(
+                                                        reducedMotion = false,
+                                                        durationMillis = 220,
+                                                        delayMillis = (globalIdx * 18).coerceAtMost(180)
+                                                    )
+                                                )
+                                            },
                                             modifier = Modifier.weight(1f)
-                                        )
+                                        ) {
+                                            ShortcutTile(
+                                                shortcut = item,
+                                                onClick = { onOpenShortcut(item) },
+                                                onLongClick = { onLongPressShortcut(item) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
                                     }
                                     repeat(4 - rowItems.size) {
                                         Spacer(modifier = Modifier.weight(1f))
@@ -312,10 +319,14 @@ fun HomepageScreen(
 
                     Spacer(modifier = Modifier.height(LumaSpace.xl))
 
-                    // Premium Astronomy Widget Card
+                    // Live Astronomy Widget Card with fade + gentle rise entrance
                     AnimatedVisibility(
-                        visible = cardVisible,
-                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 280))
+                        visible = revealed,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 280, delayMillis = 60)) +
+                            slideInVertically(
+                                initialOffsetY = { it / 8 },
+                                animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 300, delayMillis = 60)
+                            )
                     ) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -418,7 +429,7 @@ fun HomepageScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     TextButton(
@@ -462,17 +473,14 @@ private fun ShortcutTile(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(vertical = LumaSpace.sm, horizontal = LumaSpace.xs),
+            .padding(vertical = LumaSpace.sm, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
+                .size(48.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(
-                    if (shortcut.isAstronomy) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant
-                )
+                .background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(
                     1.dp,
                     MaterialTheme.colorScheme.outline,
@@ -480,29 +488,23 @@ private fun ShortcutTile(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            val letter = shortcut.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-            if (shortcut.isAstronomy) {
-                Icon(
-                    imageVector = Icons.Rounded.NightsStay,
-                    contentDescription = shortcut.title,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else {
-                Text(
-                    text = letter,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            SiteFavicon(
+                url = shortcut.url,
+                title = shortcut.title,
+                faviconUrlOverride = shortcut.faviconUrl,
+                size = 28.dp,
+                cornerRadius = 7.dp
+            )
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = shortcut.title,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                lineHeight = 13.sp
+            ),
             color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )

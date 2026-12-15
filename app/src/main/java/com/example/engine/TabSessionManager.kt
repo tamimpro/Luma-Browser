@@ -7,11 +7,12 @@ import com.example.core.BrowserTab
 import com.example.core.SafeUtils
 import com.example.core.UrlUtils
 import com.example.data.BrowserRepository
-import com.example.media.ActiveMediaInfo
+import com.example.data.SitePermissionType
 import com.example.media.MediaPlaybackBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
@@ -19,9 +20,11 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 interface SessionHostCallbacks {
     fun currentSettings(): BrowserSettings
@@ -55,6 +58,12 @@ class TabSessionManager(
     private val sessions = mutableMapOf<String, GeckoSession>()
     private val mediaSessions = mutableMapOf<String, MediaSession>()
     private val allowHttpOnceHosts = mutableSetOf<String>()
+    private val lastCapturedUrlByTab = mutableMapOf<String, String>()
+    private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
+
+    fun clearPrivatePermissions() {
+        privateSessionPermissions.clear()
+    }
 
     fun getExistingSession(tabId: String): GeckoSession? = sessions[tabId]
 
@@ -197,13 +206,16 @@ class TabSessionManager(
 
     fun captureThumbnailIfAllowed(tab: BrowserTab, geckoView: GeckoView?) {
         if (tab.isPrivate || tab.isHomepage || geckoView == null) return
+        if (lastCapturedUrlByTab[tab.id] == tab.url && !tab.thumbnailPath.isNullOrBlank()) return
         SafeUtils.safeRun("TabSessionManager") {
             geckoView.capturePixels().accept(
                 { bitmap ->
                     if (bitmap != null) {
+                        val capturedUrl = tab.url
                         scope.launch(Dispatchers.IO) {
                             val path = saveBitmapThumbnail(tab.id, bitmap)
                             if (path != null) {
+                                lastCapturedUrlByTab[tab.id] = capturedUrl
                                 callbacks.onTabMetaUpdated(tab.id) { it.copy(thumbnailPath = path) }
                             }
                         }
@@ -217,6 +229,7 @@ class TabSessionManager(
     fun closeSession(tabId: String) {
         val session = sessions.remove(tabId)
         mediaSessions.remove(tabId)
+        lastCapturedUrlByTab.remove(tabId)
         SafeUtils.safeRun("TabSessionManager") {
             session?.close()
         }
@@ -353,20 +366,17 @@ class TabSessionManager(
             override fun onLoadError(
                 session: GeckoSession,
                 uri: String?,
-                error: org.mozilla.geckoview.WebRequestError
+                error: WebRequestError
             ): GeckoResult<String> {
                 return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue("")) {
                     val safeUri = uri ?: ""
-                    val isHttpsError =
-                        error.code == org.mozilla.geckoview.WebRequestError.ERROR_HTTPS_ONLY ||
-                            error.category == org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_SECURITY ||
-                            error.category == org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_NETWORK
+                    val isHttpsOnly = error.code == WebRequestError.ERROR_HTTPS_ONLY
                     val httpFallback = when {
                         safeUri.startsWith("https://") -> "luma-allow-http://" + safeUri.removePrefix("https://")
                         safeUri.startsWith("http://") -> "luma-allow-http://" + safeUri.removePrefix("http://")
                         else -> ""
                     }
-                    val html = buildErrorDataUri(safeUri, error.code, isHttpsError, httpFallback)
+                    val html = buildErrorDataUri(safeUri, error, isHttpsOnly, httpFallback)
                     GeckoResult.fromValue(html)
                 }
             }
@@ -375,8 +385,15 @@ class TabSessionManager(
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    lastCapturedUrlByTab.remove(tabId)
                     callbacks.onTabMetaUpdated(tabId) {
-                        it.copy(isLoading = true, progress = 12, hasCrashed = false, blockedTrackersCount = 0)
+                        it.copy(
+                            isLoading = true,
+                            progress = 12,
+                            hasCrashed = false,
+                            hasFirstPaint = false,
+                            blockedTrackersCount = 0
+                        )
                     }
                 }
             }
@@ -389,7 +406,9 @@ class TabSessionManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 SafeUtils.safeRun("TabSessionManager") {
-                    callbacks.onTabMetaUpdated(tabId) { it.copy(isLoading = false, progress = 100) }
+                    callbacks.onTabMetaUpdated(tabId) {
+                        it.copy(isLoading = false, progress = 100, hasFirstPaint = true)
+                    }
                     GeckoEngineManager.setTemporaryHttpsOnlyBypass(false)
                 }
             }
@@ -411,6 +430,18 @@ class TabSessionManager(
                     if (!clean.isNullOrBlank()) {
                         callbacks.onTabMetaUpdated(tabId) { it.copy(title = clean) }
                     }
+                }
+            }
+
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(hasFirstPaint = true) }
+                }
+            }
+
+            override fun onFirstComposite(session: GeckoSession) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.onTabMetaUpdated(tabId) { it.copy(hasFirstPaint = true) }
                 }
             }
 
@@ -531,32 +562,34 @@ class TabSessionManager(
                             result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
                         }
                         GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> {
-                            callbacks.onShowSitePermission(
-                                SitePermissionRequest(
-                                    title = "Location access",
-                                    host = UrlUtils.extractHost(perm.uri),
-                                    permissionLabel = "share your location"
-                                ) { allow ->
-                                    result.complete(
-                                        if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
-                                        else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
-                                    )
-                                }
-                            )
+                            val host = UrlUtils.extractHost(perm.uri)
+                            resolveOrPromptPermission(
+                                host = host,
+                                type = SitePermissionType.LOCATION,
+                                title = "Location access",
+                                permissionLabel = "share your location",
+                                isPrivate = isPrivate
+                            ) { allow ->
+                                result.complete(
+                                    if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                    else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                                )
+                            }
                         }
                         GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> {
-                            callbacks.onShowSitePermission(
-                                SitePermissionRequest(
-                                    title = "Notifications",
-                                    host = UrlUtils.extractHost(perm.uri),
-                                    permissionLabel = "send notifications"
-                                ) { allow ->
-                                    result.complete(
-                                        if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
-                                        else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
-                                    )
-                                }
-                            )
+                            val host = UrlUtils.extractHost(perm.uri)
+                            resolveOrPromptPermission(
+                                host = host,
+                                type = SitePermissionType.NOTIFICATIONS,
+                                title = "Notifications",
+                                permissionLabel = "send notifications",
+                                isPrivate = isPrivate
+                            ) { allow ->
+                                result.complete(
+                                    if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                    else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                                )
+                            }
                         }
                         else -> {
                             result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
@@ -579,25 +612,56 @@ class TabSessionManager(
                         callback.reject()
                         return@safeRun
                     }
+                    val host = UrlUtils.extractHost(uri)
+                    val wantsVideo = !video.isNullOrEmpty()
+                    val wantsAudio = !audio.isNullOrEmpty()
+                    val primaryType = if (wantsVideo) SitePermissionType.CAMERA else SitePermissionType.MICROPHONE
                     val needs = buildList {
-                        if (!video.isNullOrEmpty()) add("camera")
-                        if (!audio.isNullOrEmpty()) add("microphone")
+                        if (wantsVideo) add("camera")
+                        if (wantsAudio) add("microphone")
                     }.joinToString(" and ")
-                    callbacks.onShowSitePermission(
-                        SitePermissionRequest(
-                            title = "Media devices",
-                            host = UrlUtils.extractHost(uri),
-                            permissionLabel = "use your $needs"
-                        ) { allow ->
+
+                    scope.launch {
+                        val savedPrimary = lookupPermissionDecision(host, primaryType, isPrivate)
+                        val savedSecondary = if (wantsVideo && wantsAudio) {
+                            lookupPermissionDecision(host, SitePermissionType.MICROPHONE, isPrivate)
+                        } else {
+                            savedPrimary
+                        }
+                        if (savedPrimary != null && savedSecondary != null) {
                             SafeUtils.safeRun("TabSessionManager") {
-                                if (allow) {
+                                if (savedPrimary && savedSecondary) {
                                     callback.grant(video?.firstOrNull(), audio?.firstOrNull())
                                 } else {
                                     callback.reject()
                                 }
                             }
+                            return@launch
                         }
-                    )
+
+                        callbacks.onShowSitePermission(
+                            SitePermissionRequest(
+                                title = "Media devices",
+                                host = host,
+                                permissionLabel = "use your $needs",
+                                isPrivate = isPrivate
+                            ) { allow, rememberChoice ->
+                                if (rememberChoice) {
+                                    scope.launch {
+                                        if (wantsVideo) storePermissionDecision(host, SitePermissionType.CAMERA, allow, isPrivate)
+                                        if (wantsAudio) storePermissionDecision(host, SitePermissionType.MICROPHONE, allow, isPrivate)
+                                    }
+                                }
+                                SafeUtils.safeRun("TabSessionManager") {
+                                    if (allow) {
+                                        callback.grant(video?.firstOrNull(), audio?.firstOrNull())
+                                    } else {
+                                        callback.reject()
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -901,29 +965,136 @@ class TabSessionManager(
         }
     }
 
+    private suspend fun lookupPermissionDecision(
+        host: String,
+        type: SitePermissionType,
+        isPrivate: Boolean
+    ): Boolean? {
+        if (host.isBlank()) return null
+        return if (isPrivate) {
+            privateSessionPermissions[host.lowercase() to type]
+        } else {
+            withContext(Dispatchers.IO) { repository.getSitePermission(host, type) }
+        }
+    }
+
+    private suspend fun storePermissionDecision(
+        host: String,
+        type: SitePermissionType,
+        granted: Boolean,
+        isPrivate: Boolean
+    ) {
+        if (host.isBlank()) return
+        if (isPrivate) {
+            privateSessionPermissions[host.lowercase() to type] = granted
+        } else {
+            withContext(Dispatchers.IO) {
+                repository.setSitePermission(host, type, granted, isPrivate = false)
+            }
+        }
+    }
+
+    private fun resolveOrPromptPermission(
+        host: String,
+        type: SitePermissionType,
+        title: String,
+        permissionLabel: String,
+        isPrivate: Boolean,
+        onResolved: (Boolean) -> Unit
+    ) {
+        scope.launch {
+            val saved = lookupPermissionDecision(host, type, isPrivate)
+            if (saved != null) {
+                SafeUtils.safeRun("TabSessionManager") { onResolved(saved) }
+                return@launch
+            }
+            callbacks.onShowSitePermission(
+                SitePermissionRequest(
+                    title = title,
+                    host = host,
+                    permissionLabel = permissionLabel,
+                    isPrivate = isPrivate
+                ) { allow, rememberChoice ->
+                    if (rememberChoice) {
+                        scope.launch { storePermissionDecision(host, type, allow, isPrivate) }
+                    }
+                    SafeUtils.safeRun("TabSessionManager") { onResolved(allow) }
+                }
+            )
+        }
+    }
+
     private fun buildErrorDataUri(
         url: String,
-        errorCode: Int,
-        isHttpsError: Boolean,
+        error: WebRequestError,
+        isHttpsOnly: Boolean,
         httpFallbackUrl: String
     ): String {
-        val safeUrl = url.replace("<", "&lt;").replace(">", "&gt;")
-        val fallbackButton = if (isHttpsError && httpFallbackUrl.isNotBlank()) {
-            "<a href=\"$httpFallbackUrl\" style=\"display:inline-block;margin-top:16px;padding:10px 18px;border-radius:12px;background:#26325C;color:#E8EEFF;text-decoration:none;font-weight:600;\">Continue over HTTP once</a>"
+        val host = UrlUtils.extractHost(url).ifBlank { url }
+        val safeHost = host.replace("<", "&lt;").replace(">", "&gt;")
+        val safeUrl = url.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val (heading, explanation) = when {
+            error.code == WebRequestError.ERROR_OFFLINE -> {
+                "You are offline" to
+                    "Your device has no active internet connection. Check Wi-Fi or mobile data and try again."
+            }
+            error.code == WebRequestError.ERROR_UNKNOWN_HOST -> {
+                "Website could not be found" to
+                    "LumaBrowser could not resolve $safeHost using your DNS settings. Check the address for typos or try again."
+            }
+            error.code == WebRequestError.ERROR_HTTPS_ONLY -> {
+                "Encrypted connection unavailable" to
+                    "HTTPS-Only Mode paused loading $safeHost because it did not respond over an encrypted HTTPS connection."
+            }
+            error.code == WebRequestError.ERROR_SECURITY_SSL ||
+                error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
+                error.code == WebRequestError.ERROR_BAD_HSTS_CERT ||
+                error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> {
+                "Security certificate check failed" to
+                    "The encrypted identity of $safeHost could not be verified safely, so the page was not opened."
+            }
+            error.code == WebRequestError.ERROR_NET_TIMEOUT ||
+                error.code == WebRequestError.ERROR_CONNECTION_REFUSED ||
+                error.code == WebRequestError.ERROR_NET_RESET ||
+                error.code == WebRequestError.ERROR_NET_INTERRUPT -> {
+                "Connection interrupted" to
+                    "$safeHost took too long to respond or closed the connection unexpectedly."
+            }
+            else -> {
+                "Could not open page" to
+                    "LumaBrowser was unable to finish loading $safeHost right now."
+            }
+        }
+
+        val retryButton = if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+            "<a href=\"$safeUrl\" class=\"btn primary\">Try again</a>"
+        } else {
+            ""
+        }
+        val fallbackButton = if (isHttpsOnly && httpFallbackUrl.isNotBlank()) {
+            "<a href=\"$httpFallbackUrl\" class=\"btn secondary\">Continue over HTTP once</a>"
         } else {
             ""
         }
         val html = """
             <!DOCTYPE html>
             <html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
-            <style>body{background:#070B1A;color:#E6ECFF;font-family:sans-serif;padding:32px 24px;margin:0;}
-            .card{max-width:520px;margin:40px auto;background:#101733;border-radius:18px;padding:24px;border:1px solid #26315B;}
-            h2{margin:0 0 10px;color:#A8C7FA;}p{color:#B3C0E0;line-height:1.5;word-break:break-word;}</style></head>
+            <style>
+            body{background:#070B16;color:#EDF1FC;font-family:sans-serif;padding:28px 20px;margin:0;}
+            .card{max-width:480px;margin:36px auto;background:#0F1526;border-radius:18px;padding:24px;border:1px solid #24304E;}
+            h2{margin:0 0 10px;color:#7C9BFF;font-size:20px;}
+            .url{color:#8F9DC2;font-size:13px;word-break:break-word;margin:0 0 12px;}
+            p{color:#D4DCF2;line-height:1.55;margin:0 0 16px;font-size:15px;}
+            .actions{display:flex;flex-wrap:wrap;gap:10px;}
+            .btn{display:inline-block;padding:11px 18px;border-radius:12px;text-decoration:none;font-weight:600;font-size:14px;}
+            .primary{background:#7C9BFF;color:#070B16;}
+            .secondary{background:#172038;color:#EDF1FC;border:1px solid #24304E;}
+            </style></head>
             <body><div class="card">
-            <h2>Could not load page</h2>
-            <p>$safeUrl</p>
-            <p>GeckoView reported network or security error code $errorCode. HTTPS-Only mode blocks unencrypted connections unless you explicitly allow one.</p>
-            $fallbackButton
+            <h2>$heading</h2>
+            <p class="url">$safeHost</p>
+            <p>$explanation</p>
+            <div class="actions">$retryButton$fallbackButton</div>
             </div></body></html>
         """.trimIndent()
         return "data:text/html;charset=utf-8," + android.net.Uri.encode(html)

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +55,7 @@ import com.example.data.DownloadStatus
 import com.example.data.HistoryEntity
 import com.example.ui.components.AstronomyEmptyState
 import com.example.ui.components.EmptyIllustrationKind
+import com.example.ui.components.SiteFavicon
 import com.example.ui.components.pressScale
 import com.example.ui.theme.LumaSpace
 import java.text.DateFormat
@@ -107,10 +109,11 @@ fun BookmarksScreen(
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Bookmark,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                            SiteFavicon(
+                                url = item.url,
+                                title = item.title,
+                                size = 28.dp,
+                                cornerRadius = 7.dp
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -202,10 +205,11 @@ fun HistoryScreen(
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.History,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                            SiteFavicon(
+                                url = item.url,
+                                title = item.title,
+                                size = 28.dp,
+                                cornerRadius = 7.dp
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -242,6 +246,7 @@ fun HistoryScreen(
 fun DownloadsScreen(
     downloads: List<DownloadEntity>,
     onOpenDownload: (DownloadEntity) -> Unit,
+    onShareDownload: (DownloadEntity) -> Unit,
     onDelete: (Long) -> Unit,
     onClearAll: () -> Unit,
     onBack: () -> Unit
@@ -326,6 +331,14 @@ fun DownloadsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                                if (status == DownloadStatus.COMPLETED) {
+                                    IconButton(
+                                        onClick = { onShareDownload(item) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Rounded.Share, contentDescription = "Share downloaded file")
+                                    }
                                 }
                                 IconButton(
                                     onClick = { onDelete(item.id) },

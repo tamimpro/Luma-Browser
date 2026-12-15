@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,6 +67,8 @@ import com.example.core.DohProvider
 import com.example.core.LumaThemeMode
 import com.example.core.PrivacyLevel
 import com.example.core.SearchEngine
+import com.example.data.SitePermissionEntity
+import com.example.data.SitePermissionType
 import com.example.engine.AddonInfo
 import com.example.engine.GeckoEngineManager
 import com.example.ui.components.pressScale
@@ -75,6 +78,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: BrowserSettings,
+    sitePermissions: List<SitePermissionEntity>,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onSelectPrivacyLevel: (PrivacyLevel) -> Unit,
     onSetWebRtc: (Boolean) -> Unit,
@@ -82,6 +86,9 @@ fun SettingsScreen(
     onSetHttpsOnly: (Boolean) -> Unit,
     onSelectTheme: (LumaThemeMode) -> Unit,
     onSetTextZoom: (Int) -> Unit,
+    onToggleSitePermission: (host: String, typeName: String, granted: Boolean) -> Unit,
+    onDeleteSitePermission: (host: String, typeName: String) -> Unit,
+    onClearSitePermissions: () -> Unit,
     onClearData: (history: Boolean, cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
     onOpenAddons: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -90,6 +97,7 @@ fun SettingsScreen(
     var showWebRtcWarning by remember { mutableStateOf(false) }
     var showCustomDohDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
+    var showSitePermissionsDialog by remember { mutableStateOf(false) }
 
     LibraryScaffold(title = "Settings", onBack = onBack) {
         LazyColumn(
@@ -312,6 +320,12 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Security
                 ) {
                     SettingsActionRow(
+                        icon = Icons.Rounded.VerifiedUser,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Site permissions (${sitePermissions.size})",
+                        onClick = { showSitePermissionsDialog = true }
+                    )
+                    SettingsActionRow(
                         icon = Icons.Rounded.Extension,
                         iconTint = MaterialTheme.colorScheme.primary,
                         title = "Firefox Add-ons",
@@ -404,6 +418,70 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showSitePermissionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSitePermissionsDialog = false },
+            title = { Text("Remembered Site Permissions") },
+            text = {
+                if (sitePermissions.isEmpty()) {
+                    Text(
+                        text = "No site permissions saved yet. Permissions allowed or blocked in normal tabs appear here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(sitePermissions, key = { "${it.host}_${it.permissionType}" }) { perm ->
+                            val typeLabel = runCatching {
+                                SitePermissionType.valueOf(perm.permissionType).label
+                            }.getOrDefault(perm.permissionType)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = perm.host,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = typeLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = perm.granted,
+                                    onCheckedChange = { granted ->
+                                        onToggleSitePermission(perm.host, perm.permissionType, granted)
+                                    }
+                                )
+                                IconButton(
+                                    onClick = { onDeleteSitePermission(perm.host, perm.permissionType) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Remove permission")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showSitePermissionsDialog = false }) { Text("Done") }
+            },
+            dismissButton = {
+                if (sitePermissions.isNotEmpty()) {
+                    TextButton(onClick = onClearSitePermissions) { Text("Clear all") }
+                }
             }
         )
     }

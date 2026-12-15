@@ -57,4 +57,14 @@ class UrlUtilsTest {
         assertTrue(UrlUtils.isExternalScheme("tel:+15550100"))
         assertFalse(UrlUtils.isExternalScheme("https://nasa.gov"))
     }
+
+    @Test
+    fun `builds favicon lookup url only for web hosts`() {
+        assertEquals(
+            "https://www.google.com/s2/favicons?domain=www.heavens-above.com&sz=128",
+            UrlUtils.buildFaviconUrl("https://www.heavens-above.com/main.aspx")
+        )
+        assertEquals("", UrlUtils.buildFaviconUrl(""))
+        assertEquals("", UrlUtils.buildFaviconUrl("about:blank"))
+    }
 }

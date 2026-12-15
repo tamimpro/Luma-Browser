@@ -8,8 +8,11 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.location.Geocoder
+import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.util.Rational
@@ -23,17 +26,33 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +62,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -65,12 +86,16 @@ import com.example.ui.BrowserViewModel
 import com.example.ui.components.FloatingAddressBar
 import com.example.ui.components.GeckoSurfaceContainer
 import com.example.ui.components.LumaMotion
+import com.example.ui.components.MenuChromeButton
+import com.example.ui.components.TabCountPillButton
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.dialogs.AddonInstallPromptDialog
 import com.example.ui.dialogs.BrowserMenuSheet
 import com.example.ui.dialogs.ContextMenuSheet
 import com.example.ui.dialogs.FindInPageBar
 import com.example.ui.dialogs.GroupEditorDialog
+import com.example.ui.dialogs.MoveToGroupDialog
+import com.example.ui.dialogs.ShortcutActionsDialog
 import com.example.ui.dialogs.ShortcutEditorDialog
 import com.example.ui.dialogs.SitePermissionDialog
 import com.example.ui.dialogs.SiteShieldDialog
@@ -85,9 +110,11 @@ import com.example.ui.screens.QrScannerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherScreen
 import com.example.ui.theme.LumaBrowserTheme
-import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
@@ -261,12 +288,48 @@ class MainActivity : ComponentActivity() {
             }.maxByOrNull { it.time }
 
             if (best != null) {
-                viewModel.refreshAstronomy(
-                    latitude = best.latitude,
-                    longitude = best.longitude,
-                    locationName = String.format(Locale.US, "Device sky (%.2f, %.2f)", best.latitude, best.longitude)
-                )
+                applyLocationToAstronomy(best)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val activeProvider = providers.firstOrNull { p ->
+                    SafeUtils.safeCall("AstronomyLocation", false) { lm.isProviderEnabled(p) }
+                } ?: LocationManager.GPS_PROVIDER
+                SafeUtils.safeRun("AstronomyLocation") {
+                    lm.getCurrentLocation(activeProvider, null, ContextCompat.getMainExecutor(this)) { loc ->
+                        if (loc != null) {
+                            applyLocationToAstronomy(loc)
+                        } else {
+                            viewModel.onShowToast("Location unavailable right now. Using timezone sky estimate.")
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyLocationToAstronomy(location: Location) {
+        lifecycleScope.launch {
+            val placeName = withContext(Dispatchers.IO) {
+                SafeUtils.safeCall("AstronomyLocation", "") {
+                    val geocoder = Geocoder(this@MainActivity, Locale.getDefault())
+                    val list = geocoder.getFromLocation(location.latitude, location.longitude, 1)
+                    val addr = list?.firstOrNull()
+                    listOfNotNull(
+                        addr?.locality ?: addr?.subAdminArea,
+                        addr?.adminArea ?: addr?.countryName
+                    ).distinct().joinToString(", ")
+                }
+            }
+            val label = if (placeName.isNotBlank()) {
+                placeName
+            } else {
+                String.format(Locale.US, "GPS (%.2f, %.2f)", location.latitude, location.longitude)
+            }
+            viewModel.refreshAstronomy(
+                latitude = location.latitude,
+                longitude = location.longitude,
+                locationName = label
+            )
         }
     }
 
@@ -313,11 +376,14 @@ private fun LumaBrowserRoot(
     val findQuery by viewModel.findQuery.collectAsStateWithLifecycle()
     val engineStatus by viewModel.engineStatus.collectAsStateWithLifecycle()
     val astronomy by viewModel.astronomy.collectAsStateWithLifecycle()
+    val tabSwitchDirection by viewModel.tabSwitchDirection.collectAsStateWithLifecycle()
+    val isScrollAtTop by viewModel.isScrollAtTop.collectAsStateWithLifecycle()
 
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
+    val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
     val addons by viewModel.addons.collectAsStateWithLifecycle()
     val pendingAddonInstall by viewModel.pendingAddonInstall.collectAsStateWithLifecycle()
 
@@ -329,6 +395,8 @@ private fun LumaBrowserRoot(
     var showMenuSheet by remember { mutableStateOf(false) }
     var showShieldDialog by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<com.example.core.TabGroup?>(null) }
+    var movingTabId by remember { mutableStateOf<String?>(null) }
+    var shortcutActionsTarget by remember { mutableStateOf<ShortcutEntity?>(null) }
     var showShortcutDialog by remember { mutableStateOf(false) }
     var editingShortcut by remember { mutableStateOf<ShortcutEntity?>(null) }
     var pendingFileRequest by remember { mutableStateOf<FileUploadRequest?>(null) }
@@ -336,7 +404,14 @@ private fun LumaBrowserRoot(
 
     val activeTab = cluster.tabs.firstOrNull { it.id == cluster.activeTabId } ?: cluster.tabs.firstOrNull()
     val activeGroup = activeTab?.groupId?.let { gid -> cluster.groups.firstOrNull { it.id == gid } }
-    val groupTabCount = activeGroup?.let { g -> cluster.tabs.count { it.groupId == g.id } } ?: 0
+    val groupTabs = remember(cluster.tabs, activeGroup?.id, activeTab?.isPrivate) {
+        if (activeGroup == null) emptyList()
+        else cluster.tabs.filter { it.groupId == activeGroup.id && it.isPrivate == activeGroup.isPrivate }
+    }
+    val otherGroups = remember(cluster.groups, activeGroup?.id, activeTab?.isPrivate) {
+        val isPriv = activeTab?.isPrivate == true
+        cluster.groups.filter { it.isPrivate == isPriv && it.id != activeGroup?.id }
+    }
     val tabCountInMode = cluster.tabs.count { it.isPrivate == (activeTab?.isPrivate == true) }
     val isCurrentBookmarked = activeTab != null && !activeTab.isHomepage &&
         bookmarks.any { it.url == activeTab.url }
@@ -388,7 +463,7 @@ private fun LumaBrowserRoot(
         if (granted) {
             onQueryLocation()
         } else {
-            scope.launch { snackbarHostState.showSnackbar("Location permission declined. Using default sky coordinates.") }
+            scope.launch { snackbarHostState.showSnackbar("Location permission declined. Using timezone sky estimate.") }
         }
     }
 
@@ -419,6 +494,8 @@ private fun LumaBrowserRoot(
             showShieldDialog ||
             contextMenuRequest != null ||
             editingGroup != null ||
+            movingTabId != null ||
+            shortcutActionsTarget != null ||
             showShortcutDialog ||
             showFindBar ||
             addressBar.isEditing ||
@@ -431,137 +508,235 @@ private fun LumaBrowserRoot(
             showShieldDialog -> showShieldDialog = false
             contextMenuRequest != null -> viewModel.dismissContextMenu()
             editingGroup != null -> editingGroup = null
+            movingTabId != null -> movingTabId = null
+            shortcutActionsTarget != null -> shortcutActionsTarget = null
             showShortcutDialog -> showShortcutDialog = false
             else -> viewModel.goBack()
         }
     }
 
+    val showBottomChrome = !fullscreenState.isFullscreen &&
+        !isInPipMode &&
+        activePanel == ActivePanel.None &&
+        (addressBarVisible || addressBar.isEditing || (activeTab?.isHomepage == true))
+
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { _ ->
         Box(modifier = Modifier.fillMaxSize()) {
-            // Main Browser Viewport or Homepage
-            if (activeTab == null || activeTab.isHomepage) {
-                HomepageScreen(
-                    isPrivate = activeTab?.isPrivate == true,
-                    themeMode = settings.themeMode,
-                    astronomy = astronomy,
-                    shortcuts = shortcuts,
-                    onTapSearch = { viewModel.onTapAddressBar() },
-                    onQrScan = { viewModel.setActivePanel(ActivePanel.QrScanner) },
-                    onRequestLocation = {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) onQueryLocation()
-                        else locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                    },
-                    onOpenShortcut = { viewModel.openUrlInActiveTab(it.url) },
-                    onLongPressShortcut = {
-                        editingShortcut = it
-                        showShortcutDialog = true
-                    },
-                    onAddShortcut = {
-                        editingShortcut = null
-                        showShortcutDialog = true
-                    }
-                )
-            } else {
-                GeckoSurfaceContainer(
-                    activeTab = activeTab,
-                    engineStatus = engineStatus,
-                    isFullscreen = fullscreenState.isFullscreen,
-                    isInPip = isInPipMode,
-                    sessionManager = viewModel.sessionManager,
-                    onAttachGeckoView = { viewModel.attachGeckoView(it) },
-                    onRetryEngine = { viewModel.retryEngineAndReload() },
-                    onGoHome = { viewModel.openHomepageInActiveTab() },
-                    onReloadTab = { viewModel.reloadOrStop() },
-                    onExitFullscreen = { viewModel.requestExitFullscreen() }
-                )
-            }
-
-            AnimatedVisibility(
-                visible = showFindBar && !fullscreenState.isFullscreen && !isInPipMode,
-                enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
-                    slideInVertically(LumaMotion.spec(reducedMotion, 200)) { -it / 2 },
-                exit = fadeOut(LumaMotion.spec(reducedMotion, 150)) +
-                    slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { -it / 2 },
+            // Real layout Column: web viewport shrinks smoothly above chrome and keyboard
+            Column(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .imePadding()
             ) {
-                FindInPageBar(
-                    query = findQuery,
-                    onQueryChange = { viewModel.updateFindQuery(it) },
-                    onNext = { forward -> viewModel.findNext(forward) },
-                    onClose = { viewModel.closeFindBar() }
-                )
-            }
-
-            // Bottom Floating Address Bar (hidden only in fullscreen, PiP, or secondary panels;
-            // when scrolled down, FloatingAddressBar itself keeps the Tab + Menu pill visible).
-            AnimatedVisibility(
-                visible = !fullscreenState.isFullscreen && !isInPipMode && activePanel == ActivePanel.None,
-                enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
-                    slideInVertically(LumaMotion.spec(reducedMotion, 200)) { it / 2 },
-                exit = fadeOut(LumaMotion.spec(reducedMotion, 150)) +
-                    slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { it / 2 },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                FloatingAddressBar(
-                    tab = activeTab,
-                    activeGroup = activeGroup,
-                    groupTabCount = groupTabCount,
-                    tabCountInMode = tabCountInMode,
-                    addressBarState = addressBar,
-                    suggestions = suggestions,
-                    visible = addressBarVisible || (activeTab?.isHomepage == true),
-                    voiceAvailable = voiceAvailable,
-                    onTapBar = { viewModel.onTapAddressBar() },
-                    onSelectionApplied = { viewModel.onAddressSelectionApplied() },
-                    onTextChange = { viewModel.onAddressTextChanged(it) },
-                    onSubmitUrl = { viewModel.openUrlInActiveTab(it) },
-                    onDismissEditing = { viewModel.dismissAddressEditing() },
-                    onVoiceSearch = {
-                        SafeUtils.safeRun("VoiceSearch") {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(
-                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                    RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH
-                                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    if (activeTab == null || activeTab.isHomepage) {
+                        HomepageScreen(
+                            isPrivate = activeTab?.isPrivate == true,
+                            themeMode = settings.themeMode,
+                            astronomy = astronomy,
+                            shortcuts = shortcuts,
+                            onTapSearch = { viewModel.onTapAddressBar() },
+                            onQrScan = { viewModel.setActivePanel(ActivePanel.QrScanner) },
+                            onOpenMenu = { showMenuSheet = true },
+                            onRequestLocation = {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) onQueryLocation()
+                                else locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                            },
+                            onOpenShortcut = { viewModel.openUrlInActiveTab(it.url) },
+                            onLongPressShortcut = { shortcutActionsTarget = it },
+                            onAddShortcut = {
+                                editingShortcut = null
+                                showShortcutDialog = true
                             }
-                            voiceLauncher.launch(intent)
+                        )
+                    } else {
+                        GeckoSurfaceContainer(
+                            activeTab = activeTab,
+                            tabSwitchDirection = tabSwitchDirection,
+                            isScrollAtTop = isScrollAtTop,
+                            engineStatus = engineStatus,
+                            isFullscreen = fullscreenState.isFullscreen,
+                            isInPip = isInPipMode,
+                            sessionManager = viewModel.sessionManager,
+                            onAttachGeckoView = { viewModel.attachGeckoView(it) },
+                            onRetryEngine = { viewModel.retryEngineAndReload() },
+                            onGoHome = { viewModel.openHomepageInActiveTab() },
+                            onReloadTab = { viewModel.reloadOrStop() },
+                            onGoBack = { viewModel.goBack() },
+                            onGoForward = { viewModel.goForward() },
+                            onExitFullscreen = { viewModel.requestExitFullscreen() }
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showFindBar && !fullscreenState.isFullscreen && !isInPipMode,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
+                            slideInVertically(LumaMotion.spec(reducedMotion, 200)) { -it / 2 },
+                        exit = fadeOut(LumaMotion.spec(reducedMotion, 150)) +
+                            slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { -it / 2 },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                    ) {
+                        FindInPageBar(
+                            query = findQuery,
+                            onQueryChange = { viewModel.updateFindQuery(it) },
+                            onNext = { forward -> viewModel.findNext(forward) },
+                            onClose = { viewModel.closeFindBar() }
+                        )
+                    }
+
+                    // Keep Tab Switcher & Menu reachable in <= 2 taps even while bottom chrome is hidden on scroll
+                    val showCollapsedUtility = !showBottomChrome &&
+                        !fullscreenState.isFullscreen &&
+                        !isInPipMode &&
+                        activePanel == ActivePanel.None &&
+                        activeTab != null &&
+                        !activeTab.isHomepage
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showCollapsedUtility,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
+                            scaleIn(initialScale = 0.88f, animationSpec = LumaMotion.spec(reducedMotion, 180)),
+                        exit = fadeOut(LumaMotion.spec(reducedMotion, 140)) +
+                            scaleOut(targetScale = 0.88f, animationSpec = LumaMotion.spec(reducedMotion, 140)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 12.dp, bottom = 12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            tonalElevation = 6.dp,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
+                                CircleShape
+                            )
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TabCountPillButton(
+                                    count = tabCountInMode,
+                                    onClick = { viewModel.setActivePanel(ActivePanel.TabSwitcher()) }
+                                )
+                                MenuChromeButton(onClick = { showMenuSheet = true })
+                            }
                         }
-                    },
-                    onQrScan = { viewModel.setActivePanel(ActivePanel.QrScanner) },
-                    onBack = { viewModel.goBack() },
-                    onForward = { viewModel.goForward() },
-                    onReloadOrStop = { viewModel.reloadOrStop() },
-                    onTapShield = { showShieldDialog = true },
-                    onOpenTabSwitcher = {
-                        viewModel.setActivePanel(ActivePanel.TabSwitcher())
-                    },
-                    onOpenMenu = { showMenuSheet = true },
-                    onTapGroupChip = { gid ->
-                        viewModel.setActivePanel(ActivePanel.TabSwitcher(focusGroupId = gid))
-                    },
-                    onLongPressGroupChip = { group -> editingGroup = group },
-                    onCycleGroupTab = { viewModel.cycleCurrentGroupTab() }
-                )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showBottomChrome,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Bottom,
+                        animationSpec = LumaMotion.springSnappy(reducedMotion)
+                    ) + fadeIn(LumaMotion.spec(reducedMotion, 180)),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Bottom,
+                        animationSpec = LumaMotion.springSnappy(reducedMotion)
+                    ) + fadeOut(LumaMotion.spec(reducedMotion, 150))
+                ) {
+                    FloatingAddressBar(
+                        tab = activeTab,
+                        activeGroup = activeGroup,
+                        groupTabs = groupTabs,
+                        otherGroups = otherGroups,
+                        tabCountInMode = tabCountInMode,
+                        addressBarState = addressBar,
+                        suggestions = suggestions,
+                        voiceAvailable = voiceAvailable,
+                        onTapBar = { viewModel.onTapAddressBar() },
+                        onSelectionApplied = { viewModel.onAddressSelectionApplied() },
+                        onTextChange = { viewModel.onAddressTextChanged(it) },
+                        onSubmitUrl = { viewModel.openUrlInActiveTab(it) },
+                        onDismissEditing = { viewModel.dismissAddressEditing() },
+                        onVoiceSearch = {
+                            SafeUtils.safeRun("VoiceSearch") {
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(
+                                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                        RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH
+                                    )
+                                }
+                                voiceLauncher.launch(intent)
+                            }
+                        },
+                        onQrScan = { viewModel.setActivePanel(ActivePanel.QrScanner) },
+                        onGoHome = { viewModel.openHomepageInActiveTab() },
+                        onOpenHomeInNewTab = { viewModel.openHomeInNewTab() },
+                        onReloadOrStop = { viewModel.reloadOrStop() },
+                        onTapShield = { showShieldDialog = true },
+                        onOpenTabSwitcher = {
+                            viewModel.setActivePanel(ActivePanel.TabSwitcher())
+                        },
+                        onOpenMenu = { showMenuSheet = true },
+                        onTapGroupChip = { gid ->
+                            viewModel.setActivePanel(ActivePanel.TabSwitcher(focusGroupId = gid))
+                        },
+                        onLongPressGroupChip = { group -> editingGroup = group },
+                        onSelectGroupTab = { tid, dir ->
+                            viewModel.switchToTab(tid, directionHint = dir)
+                        },
+                        onSwipeGroupTab = { delta -> viewModel.swipeGroupTab(delta) },
+                        onNewBlankTabInGroup = { gid -> viewModel.openNewBlankTabInGroup(gid) },
+                        onCloseTabFromStrip = { tid -> viewModel.closeTab(tid) },
+                        onRemoveTabFromGroup = { tid -> viewModel.removeTabFromGroup(tid) },
+                        onMoveTabToGroup = { tid -> movingTabId = tid },
+                        onDuplicateTabFromStrip = { tid -> viewModel.duplicateTab(tid) },
+                        onReorderGroupTab = { gid, fromId, toId ->
+                            viewModel.reorderGroupTab(gid, fromId, toId)
+                        }
+                    )
+                }
             }
 
-            // Secondary Full-Screen Panels with smooth fade + vertical motion
+            // Secondary Full-Screen Panels (TabSwitcher originates from tab button)
             AnimatedContent(
                 targetState = activePanel,
                 transitionSpec = {
-                    (fadeIn(LumaMotion.spec(reducedMotion, 210)) +
-                        slideInVertically(LumaMotion.spec(reducedMotion, 220)) { it / 14 })
-                        .togetherWith(
-                            fadeOut(LumaMotion.spec(reducedMotion, 160)) +
-                                slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { it / 18 }
-                        )
+                    val tabSwitcherIn = targetState is ActivePanel.TabSwitcher
+                    val tabSwitcherOut = initialState is ActivePanel.TabSwitcher
+                    when {
+                        tabSwitcherIn -> {
+                            (scaleIn(
+                                initialScale = 0.92f,
+                                transformOrigin = TransformOrigin(0.84f, 0.93f),
+                                animationSpec = LumaMotion.spec(reducedMotion, 230)
+                            ) + fadeIn(LumaMotion.spec(reducedMotion, 200)))
+                                .togetherWith(fadeOut(LumaMotion.spec(reducedMotion, 150)))
+                        }
+                        tabSwitcherOut -> {
+                            fadeIn(LumaMotion.spec(reducedMotion, 180))
+                                .togetherWith(
+                                    scaleOut(
+                                        targetScale = 0.92f,
+                                        transformOrigin = TransformOrigin(0.84f, 0.93f),
+                                        animationSpec = LumaMotion.spec(reducedMotion, 190)
+                                    ) + fadeOut(LumaMotion.spec(reducedMotion, 160))
+                                )
+                        }
+                        else -> {
+                            (fadeIn(LumaMotion.spec(reducedMotion, 210)) +
+                                slideInVertically(LumaMotion.spec(reducedMotion, 220)) { it / 14 })
+                                .togetherWith(
+                                    fadeOut(LumaMotion.spec(reducedMotion, 160)) +
+                                        slideOutVertically(LumaMotion.spec(reducedMotion, 160)) { it / 18 }
+                                )
+                        }
+                    }
                 },
                 label = "activePanel"
             ) { panel ->
@@ -571,12 +746,14 @@ private fun LumaBrowserRoot(
                         TabSwitcherScreen(
                             cluster = cluster,
                             initialPrivate = activeTab?.isPrivate == true,
+                            focusGroupId = panel.focusGroupId,
                             onSelectTab = { viewModel.switchToTab(it) },
                             onNewTab = { priv -> viewModel.openExplicitNewBlankTab(priv) },
                             onCloseTab = { viewModel.closeTab(it) },
                             onCloseOthers = { viewModel.closeOtherTabs(it) },
                             onDuplicateTab = { viewModel.duplicateTab(it) },
                             onTogglePin = { viewModel.togglePinTab(it) },
+                            onMoveTabToGroup = { tid -> movingTabId = tid },
                             onToggleGroupCollapse = { viewModel.toggleGroupCollapsed(it) },
                             onEditGroup = { editingGroup = it },
                             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) },
@@ -620,6 +797,16 @@ private fun LumaBrowserRoot(
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                 }
                             },
+                            onShareDownload = { item ->
+                                DownloadStreamer.shareDownloadedFile(
+                                    context = context,
+                                    localUri = item.localUri,
+                                    mimeType = item.mimeType,
+                                    fileName = item.fileName
+                                ) { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            },
                             onDelete = { id ->
                                 scope.launch { (context.applicationContext as LumaApplication).repository.deleteDownload(id) }
                             },
@@ -632,6 +819,7 @@ private fun LumaBrowserRoot(
                     ActivePanel.Settings -> {
                         SettingsScreen(
                             settings = settings,
+                            sitePermissions = sitePermissions,
                             onSelectSearchEngine = { viewModel.setSearchEngine(it) },
                             onSelectPrivacyLevel = { viewModel.setPrivacyLevel(it) },
                             onSetWebRtc = { viewModel.setWebRtcEnabled(it) },
@@ -639,6 +827,13 @@ private fun LumaBrowserRoot(
                             onSetHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
                             onSelectTheme = { viewModel.setThemeMode(it) },
                             onSetTextZoom = { viewModel.setTextZoom(it) },
+                            onToggleSitePermission = { host, type, granted ->
+                                viewModel.setRememberedSitePermission(host, type, granted)
+                            },
+                            onDeleteSitePermission = { host, type ->
+                                viewModel.deleteRememberedSitePermission(host, type)
+                            },
+                            onClearSitePermissions = { viewModel.clearAllRememberedSitePermissions() },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
                             onOpenAbout = { viewModel.setActivePanel(ActivePanel.About) },
@@ -710,6 +905,9 @@ private fun LumaBrowserRoot(
             tab = activeTab,
             isBookmarked = isCurrentBookmarked,
             onDismiss = { showMenuSheet = false },
+            onBack = { viewModel.goBack() },
+            onForward = { viewModel.goForward() },
+            onReloadOrStop = { viewModel.reloadOrStop() },
             onNewTab = { viewModel.openExplicitNewBlankTab(false) },
             onNewPrivateTab = { viewModel.openExplicitNewBlankTab(true) },
             onGoHome = { viewModel.openHomepageInActiveTab() },
@@ -745,12 +943,12 @@ private fun LumaBrowserRoot(
 
     contextMenuRequest?.let { req ->
         val isPriv = activeTab?.isPrivate == true
-        val otherGroups = cluster.groups.filter {
+        val ctxOtherGroups = cluster.groups.filter {
             it.isPrivate == isPriv && it.id != activeTab?.groupId
         }
         ContextMenuSheet(
             request = req,
-            availableGroups = otherGroups,
+            availableGroups = ctxOtherGroups,
             onDismiss = { viewModel.dismissContextMenu() },
             onOpenNewTab = { url -> viewModel.openLinkInNewTab(url, isPrivate = isPriv, switchTo = false) },
             onOpenInGroup = { url -> viewModel.openLinkInGroup(url) },
@@ -784,6 +982,45 @@ private fun LumaBrowserRoot(
             onRename = { newName -> viewModel.renameGroup(group.id, newName) },
             onRecolor = { color -> viewModel.recolorGroup(group.id, color) },
             onUngroup = { viewModel.ungroup(group.id) }
+        )
+    }
+
+    movingTabId?.let { targetTabId ->
+        val targetTab = cluster.tabs.firstOrNull { it.id == targetTabId }
+        val candidateGroups = cluster.groups.filter {
+            it.isPrivate == (targetTab?.isPrivate == true) && it.id != targetTab?.groupId
+        }
+        if (candidateGroups.isNotEmpty()) {
+            MoveToGroupDialog(
+                groups = candidateGroups,
+                onDismiss = { movingTabId = null },
+                onSelectGroup = { destGroupId ->
+                    viewModel.moveTabToGroup(targetTabId, destGroupId)
+                    movingTabId = null
+                }
+            )
+        } else {
+            movingTabId = null
+        }
+    }
+
+    shortcutActionsTarget?.let { target ->
+        ShortcutActionsDialog(
+            shortcut = target,
+            onDismiss = { shortcutActionsTarget = null },
+            onOpenPrivateTab = {
+                viewModel.openLinkInNewTab(target.url, isPrivate = true, switchTo = true)
+            },
+            onOpenGroupTab = {
+                viewModel.openLinkInGroup(target.url)
+            },
+            onEdit = {
+                editingShortcut = target
+                showShortcutDialog = true
+            },
+            onDelete = {
+                viewModel.deleteShortcut(target.id)
+            }
         )
     }
 

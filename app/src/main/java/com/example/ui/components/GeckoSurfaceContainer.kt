@@ -1,11 +1,24 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +36,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Home
@@ -38,13 +53,21 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -56,13 +79,17 @@ import com.example.engine.TabSessionManager
 import com.example.ui.theme.LumaSpace
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import kotlin.math.abs
 
 /**
- * Keeps a single GeckoView instance mounted across web-tab switches and animates tab transitions smoothly.
+ * Keeps a single GeckoView instance mounted across web-tab switches with directional
+ * switch transitions, smooth first-paint fade, pull-to-refresh, and edge navigation gestures.
  */
 @Composable
 fun GeckoSurfaceContainer(
     activeTab: BrowserTab,
+    tabSwitchDirection: Int,
+    isScrollAtTop: Boolean,
     engineStatus: EngineStatus,
     isFullscreen: Boolean,
     isInPip: Boolean,
@@ -71,36 +98,47 @@ fun GeckoSurfaceContainer(
     onRetryEngine: () -> Unit,
     onGoHome: () -> Unit,
     onReloadTab: () -> Unit,
+    onGoBack: () -> Unit,
+    onGoForward: () -> Unit,
     onExitFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
-    var pulseKey by remember { mutableStateOf(activeTab.id) }
-    var transitionTrigger by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    var previousTabId by remember { mutableStateOf(activeTab.id) }
+    val slideOffsetPx = remember { Animatable(0f) }
+    val scaleAnim = remember { Animatable(1f) }
+    val alphaAnim = remember { Animatable(1f) }
+
+    var pullProgress by remember(activeTab.id) { mutableFloatStateOf(0f) }
+    var edgeDir by remember(activeTab.id) { mutableIntStateOf(0) }
+    var edgeProgress by remember(activeTab.id) { mutableFloatStateOf(0f) }
 
     LaunchedEffect(activeTab.id) {
-        if (pulseKey != activeTab.id) {
-            pulseKey = activeTab.id
-            transitionTrigger = true
-        }
-    }
-    LaunchedEffect(transitionTrigger) {
-        if (transitionTrigger) {
-            kotlinx.coroutines.delay(if (reducedMotion) 0 else 130)
-            transitionTrigger = false
+        if (previousTabId != activeTab.id) {
+            previousTabId = activeTab.id
+            if (!reducedMotion) {
+                val startOffset = when {
+                    tabSwitchDirection > 0 -> 96f
+                    tabSwitchDirection < 0 -> -96f
+                    else -> 0f
+                }
+                slideOffsetPx.snapTo(startOffset)
+                scaleAnim.snapTo(0.965f)
+                alphaAnim.snapTo(0.8f)
+                slideOffsetPx.animateTo(0f, LumaMotion.spec(false, 220))
+                scaleAnim.animateTo(1f, LumaMotion.spec(false, 210))
+                alphaAnim.animateTo(1f, LumaMotion.spec(false, 190))
+            }
         }
     }
 
-    val scale by animateFloatAsState(
-        targetValue = if (transitionTrigger) 0.97f else 1f,
-        animationSpec = LumaMotion.spec(reducedMotion, 180),
-        label = "tabScale"
+    val firstPaintCoverAlpha by animateFloatAsState(
+        targetValue = if (!activeTab.hasFirstPaint && activeTab.isLoading && activeTab.progress < 35) 0.55f else 0f,
+        animationSpec = LumaMotion.spec(reducedMotion, 200),
+        label = "firstPaintFade"
     )
-    val alpha by animateFloatAsState(
-        targetValue = if (transitionTrigger) 0.78f else 1f,
-        animationSpec = LumaMotion.spec(reducedMotion, 180),
-        label = "tabAlpha"
-    )
+    val bgArgb = MaterialTheme.colorScheme.background.toArgb()
 
     Box(
         modifier = modifier
@@ -174,16 +212,48 @@ fun GeckoSurfaceContainer(
 
             AndroidView(
                 factory = { ctx ->
-                    GeckoView(ctx).apply {
-                        coverUntilFirstPaint(android.graphics.Color.BLACK)
-                        onAttachGeckoView(this)
+                    val host = LumaGeckoTouchHost(ctx)
+                    val gv = GeckoView(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        coverUntilFirstPaint(bgArgb)
+                        setDynamicToolbarMaxHeight(0)
                     }
+                    host.addView(gv)
+                    onAttachGeckoView(gv)
+                    host
                 },
-                update = { geckoView ->
+                update = { host ->
+                    val gv = host.getChildAt(0) as? GeckoView
                     SafeUtils.safeRun("GeckoSurface") {
-                        onAttachGeckoView(geckoView)
-                        if (session != null && geckoView.session !== session) {
-                            geckoView.setSession(session)
+                        host.canPullToRefresh = isScrollAtTop && !isFullscreen && !activeTab.isLoading
+                        host.canEdgeBack = !isFullscreen && activeTab.canGoBack
+                        host.canEdgeForward = !isFullscreen && activeTab.canGoForward
+                        host.onPullProgress = { p ->
+                            if (p >= 1f && pullProgress < 1f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            pullProgress = p
+                        }
+                        host.onTriggerRefresh = onReloadTab
+                        host.onEdgeProgress = { dir, p ->
+                            if (p >= 1f && edgeProgress < 1f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            edgeDir = dir
+                            edgeProgress = p
+                        }
+                        host.onTriggerEdgeNav = { dir ->
+                            if (dir < 0) onGoBack() else if (dir > 0) onGoForward()
+                        }
+                        if (gv != null) {
+                            gv.setDynamicToolbarMaxHeight(0)
+                            onAttachGeckoView(gv)
+                            if (session != null && gv.session !== session) {
+                                gv.setSession(session)
+                            }
                         }
                     }
                 },
@@ -191,11 +261,74 @@ fun GeckoSurfaceContainer(
                     .fillMaxSize()
                     .let { if (!isFullscreen && !isInPip) it.statusBarsPadding() else it }
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        this.alpha = alpha
+                        translationX = slideOffsetPx.value
+                        scaleX = scaleAnim.value
+                        scaleY = scaleAnim.value
+                        alpha = alphaAnim.value
                     }
             )
+
+            // Soft theme-matched transition veil until GeckoView delivers first paint on page load
+            if (firstPaintCoverAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = firstPaintCoverAlpha))
+                )
+            }
+
+            // Custom orbital pull-to-refresh indicator
+            if (pullProgress > 0.05f || (activeTab.isLoading && isScrollAtTop && !isFullscreen)) {
+                val displayPull = if (activeTab.isLoading && pullProgress == 0f) 0.85f else pullProgress
+                val offsetDp = if (activeTab.isLoading && pullProgress == 0f) 0f else (displayPull * 54f)
+                if (pullProgress > 0.05f) {
+                    OrbitalPullIndicator(
+                        progress = displayPull,
+                        reducedMotion = reducedMotion,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .graphicsLayer {
+                                translationY = offsetDp
+                                alpha = (displayPull * 1.4f).coerceIn(0f, 1f)
+                            }
+                    )
+                }
+            }
+
+            // Edge back / forward gesture bubble
+            if (edgeProgress > 0.08f && edgeDir != 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (edgeProgress >= 1f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(if (edgeDir < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(horizontal = 12.dp)
+                        .graphicsLayer {
+                            translationX = edgeDir * -1f * ((1f - edgeProgress.coerceAtMost(1f)) * 36f)
+                            scaleX = 0.85f + edgeProgress.coerceAtMost(1f) * 0.25f
+                            scaleY = 0.85f + edgeProgress.coerceAtMost(1f) * 0.25f
+                        }
+                ) {
+                    Icon(
+                        imageVector = if (edgeDir < 0) {
+                            Icons.AutoMirrored.Rounded.ArrowBack
+                        } else {
+                            Icons.AutoMirrored.Rounded.ArrowForward
+                        },
+                        contentDescription = if (edgeDir < 0) "Back" else "Forward",
+                        tint = if (edgeProgress >= 1f) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier
+                            .padding(10.dp)
+                            .size(22.dp)
+                    )
+                }
+            }
 
             AnimatedVisibility(
                 visible = activeTab.hasCrashed,
@@ -269,5 +402,173 @@ fun GeckoSurfaceContainer(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OrbitalPullIndicator(
+    progress: Float,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val spin = if (reducedMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "pullOrbit")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "pullSpin"
+        )
+        value
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .size(42.dp)
+            .border(
+                width = 1.dp,
+                color = if (progress >= 1f) accent else MaterialTheme.colorScheme.outline,
+                shape = CircleShape
+            )
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+            val sweep = (progress.coerceIn(0.15f, 1f) * 280f)
+            val start = spin + (progress * 140f)
+            drawArc(
+                color = accent,
+                startAngle = start,
+                sweepAngle = sweep,
+                useCenter = false,
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+            )
+            if (progress >= 0.7f) {
+                drawCircle(
+                    color = secondary,
+                    radius = 2.4.dp.toPx(),
+                    center = Offset(size.width / 2f, size.height / 2f)
+                )
+            }
+        }
+    }
+}
+
+private class LumaGeckoTouchHost(context: Context) : FrameLayout(context) {
+    var canPullToRefresh: Boolean = false
+    var canEdgeBack: Boolean = false
+    var canEdgeForward: Boolean = false
+    var onPullProgress: (Float) -> Unit = {}
+    var onTriggerRefresh: () -> Unit = {}
+    var onEdgeProgress: (Int, Float) -> Unit = { _, _ -> }
+    var onTriggerEdgeNav: (Int) -> Unit = {}
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val density = context.resources.displayMetrics.density
+    private val edgeZonePx = 18f * density
+    private val pullThresholdPx = 76f * density
+    private val edgeThresholdPx = 64f * density
+
+    private var downX = 0f
+    private var downY = 0f
+    private var mode = MODE_NONE
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                mode = MODE_NONE
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (ev.pointerCount > 1) return false
+                val dx = ev.x - downX
+                val dy = ev.y - downY
+                if (downX <= edgeZonePx && canEdgeBack && dx > touchSlop && dx > abs(dy) * 1.6f) {
+                    mode = MODE_EDGE_BACK
+                    return true
+                }
+                if (width > 0 && downX >= width - edgeZonePx && canEdgeForward && -dx > touchSlop && -dx > abs(dy) * 1.6f) {
+                    mode = MODE_EDGE_FORWARD
+                    return true
+                }
+                if (canPullToRefresh && dy > touchSlop && dy > abs(dx) * 1.5f) {
+                    mode = MODE_PULL
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                mode = MODE_NONE
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                when (mode) {
+                    MODE_PULL -> {
+                        val p = ((ev.y - downY) / pullThresholdPx).coerceIn(0f, 1.4f)
+                        onPullProgress(p)
+                        return true
+                    }
+                    MODE_EDGE_BACK -> {
+                        val p = ((ev.x - downX) / edgeThresholdPx).coerceIn(0f, 1.3f)
+                        onEdgeProgress(-1, p)
+                        return true
+                    }
+                    MODE_EDGE_FORWARD -> {
+                        val p = ((downX - ev.x) / edgeThresholdPx).coerceIn(0f, 1.3f)
+                        onEdgeProgress(1, p)
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                when (mode) {
+                    MODE_PULL -> {
+                        val p = (ev.y - downY) / pullThresholdPx
+                        onPullProgress(0f)
+                        if (p >= 1f) onTriggerRefresh()
+                    }
+                    MODE_EDGE_BACK -> {
+                        val p = (ev.x - downX) / edgeThresholdPx
+                        onEdgeProgress(0, 0f)
+                        if (p >= 1f) onTriggerEdgeNav(-1)
+                    }
+                    MODE_EDGE_FORWARD -> {
+                        val p = (downX - ev.x) / edgeThresholdPx
+                        onEdgeProgress(0, 0f)
+                        if (p >= 1f) onTriggerEdgeNav(1)
+                    }
+                }
+                mode = MODE_NONE
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                onPullProgress(0f)
+                onEdgeProgress(0, 0f)
+                mode = MODE_NONE
+                return true
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
+    companion object {
+        private const val MODE_NONE = 0
+        private const val MODE_PULL = 1
+        private const val MODE_EDGE_BACK = 2
+        private const val MODE_EDGE_FORWARD = 3
     }
 }

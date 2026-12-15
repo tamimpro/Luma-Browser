@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -13,16 +14,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,26 +32,28 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
@@ -60,10 +61,12 @@ import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.TabUnselected
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,18 +74,27 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -97,17 +109,23 @@ import com.example.core.BrowserTab
 import com.example.core.TabGroup
 import com.example.data.UrlSuggestion
 import com.example.ui.theme.LumaSpace
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
+/**
+ * Bottom one-row thumb-reachable chrome + full Chrome-style Tab Group Strip above it.
+ * Placed in a root Column below the web viewport so page content ends cleanly above the bar.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FloatingAddressBar(
     tab: BrowserTab?,
     activeGroup: TabGroup?,
-    groupTabCount: Int,
+    groupTabs: List<BrowserTab>,
+    otherGroups: List<TabGroup>,
     tabCountInMode: Int,
     addressBarState: AddressBarState,
     suggestions: List<UrlSuggestion>,
-    visible: Boolean,
     voiceAvailable: Boolean,
     onTapBar: () -> Unit,
     onSelectionApplied: () -> Unit,
@@ -116,20 +134,30 @@ fun FloatingAddressBar(
     onDismissEditing: () -> Unit,
     onVoiceSearch: () -> Unit,
     onQrScan: () -> Unit,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
+    onGoHome: () -> Unit,
+    onOpenHomeInNewTab: () -> Unit,
     onReloadOrStop: () -> Unit,
     onTapShield: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
     onOpenMenu: () -> Unit,
     onTapGroupChip: (String) -> Unit,
     onLongPressGroupChip: (TabGroup) -> Unit,
-    onCycleGroupTab: () -> Unit,
+    onSelectGroupTab: (tabId: String, directionHint: Int) -> Unit,
+    onSwipeGroupTab: (delta: Int) -> Boolean,
+    onNewBlankTabInGroup: (groupId: String) -> Unit,
+    onCloseTabFromStrip: (tabId: String) -> Unit,
+    onRemoveTabFromGroup: (tabId: String) -> Unit,
+    onMoveTabToGroup: (tabId: String) -> Unit,
+    onDuplicateTabFromStrip: (tabId: String) -> Unit,
+    onReorderGroupTab: (groupId: String, fromTabId: String, toTabId: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     var fieldValue by remember {
         mutableStateOf(TextFieldValue(addressBarState.editingText))
@@ -155,7 +183,7 @@ fun FloatingAddressBar(
         label = "pageLoadProgress"
     )
 
-    // Keep TextFieldValue synced with policy without resetting cursor during active typing.
+    // Keep TextFieldValue synced with policy (tapping bar selects all URL text)
     LaunchedEffect(
         addressBarState.isEditing,
         addressBarState.editingText,
@@ -188,9 +216,8 @@ fun FloatingAddressBar(
         }
     }
 
-    val barExpanded = visible || addressBarState.isEditing
     val focusHorizontalInset by animateDpAsState(
-        targetValue = if (addressBarState.isEditing) 0.dp else 4.dp,
+        targetValue = if (addressBarState.isEditing) 0.dp else 2.dp,
         animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
         label = "barFocusInset"
     )
@@ -204,444 +231,314 @@ fun FloatingAddressBar(
         label = "barBorderColor"
     )
 
-    Box(
+    // Address bar swipe state for group tab switching with boundary bounce
+    val barSwipeOffset = remember { Animatable(0f) }
+    val swipeThresholdPx = with(density) { 58.dp.toPx() }
+    var previewNeighborIndex by remember { mutableIntStateOf(-1) }
+    val activeIdxInGroup = remember(tab?.id, groupTabs) {
+        groupTabs.indexOfFirst { it.id == tab?.id }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = LumaSpace.md, vertical = LumaSpace.sm)
     ) {
-        // Scroll-collapsed persistent compact pill so Tab Switcher + Main Menu are ALWAYS reachable
-        AnimatedVisibility(
-            visible = !barExpanded,
-            enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
-                scaleIn(initialScale = 0.92f, animationSpec = LumaMotion.spec(reducedMotion, 180)),
-            exit = fadeOut(LumaMotion.spec(reducedMotion, 130)) +
-                scaleOut(targetScale = 0.92f, animationSpec = LumaMotion.spec(reducedMotion, 130)),
-            modifier = Modifier.align(Alignment.BottomEnd)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LumaSpace.sm, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                tonalElevation = 8.dp,
-                shadowElevation = 10.dp,
-                modifier = Modifier.border(1.dp, capsuleBorderColor, RoundedCornerShape(26.dp))
+            // Suggestions list above the address bar when editing
+            AnimatedVisibility(
+                visible = addressBarState.isEditing && suggestions.isNotEmpty(),
+                enter = expandVertically(LumaMotion.spec(reducedMotion, 200)) +
+                    fadeIn(LumaMotion.spec(reducedMotion, 180)),
+                exit = shrinkVertically(LumaMotion.spec(reducedMotion, 150)) +
+                    fadeOut(LumaMotion.spec(reducedMotion, 120))
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TabCountPillButton(
-                        count = tabCountInMode,
-                        onClick = onOpenTabSwitcher
-                    )
-                    MenuChromeButton(onClick = onOpenMenu)
-                }
-            }
-        }
-
-        // Full Address Bar + Suggestions + Group Chip
-        AnimatedVisibility(
-            visible = barExpanded,
-            enter = slideInVertically(
-                initialOffsetY = { it / 2 },
-                animationSpec = LumaMotion.spec(reducedMotion, 220)
-            ) + fadeIn(LumaMotion.spec(reducedMotion, 200)),
-            exit = slideOutVertically(
-                targetOffsetY = { it / 2 },
-                animationSpec = LumaMotion.spec(reducedMotion, 170)
-            ) + fadeOut(LumaMotion.spec(reducedMotion, 150)),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Suggestions list above the address bar when editing
-                AnimatedVisibility(
-                    visible = addressBarState.isEditing && suggestions.isNotEmpty(),
-                    enter = expandVertically(LumaMotion.spec(reducedMotion, 200)) +
-                        fadeIn(LumaMotion.spec(reducedMotion, 180)),
-                    exit = shrinkVertically(LumaMotion.spec(reducedMotion, 150)) +
-                        fadeOut(LumaMotion.spec(reducedMotion, 120))
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                        tonalElevation = 8.dp,
-                        shadowElevation = 10.dp,
-                        modifier = Modifier
-                            .widthIn(max = 600.dp)
-                            .fillMaxWidth()
-                            .padding(bottom = LumaSpace.sm)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-                    ) {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 220.dp)
-                        ) {
-                            items(suggestions, key = { it.url }) { item ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .clickable { onSubmitUrl(item.url) }
-                                        .padding(horizontal = LumaSpace.lg, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (item.isBookmark) Icons.Rounded.Bookmark else Icons.Rounded.History,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(LumaSpace.md))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = item.url,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Group chip above address bar when active tab belongs to a group
-                AnimatedVisibility(
-                    visible = !addressBarState.isEditing && activeGroup != null,
-                    enter = fadeIn(LumaMotion.spec(reducedMotion, 180)),
-                    exit = fadeOut(LumaMotion.spec(reducedMotion, 130))
-                ) {
-                    activeGroup?.let { group ->
-                        val groupColor = Color(group.color.argb)
-                        Row(
-                            modifier = Modifier
-                                .padding(bottom = 6.dp)
-                                .defaultMinSize(minHeight = 34.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.surface)
-                                .border(1.dp, groupColor.copy(alpha = 0.75f), RoundedCornerShape(50))
-                                .combinedClickable(
-                                    onClick = { onTapGroupChip(group.id) },
-                                    onLongClick = { onLongPressGroupChip(group) }
-                                )
-                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(groupColor)
-                            )
-                            Spacer(modifier = Modifier.width(7.dp))
-                            Text(
-                                text = group.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(groupColor.copy(alpha = 0.22f))
-                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                            ) {
-                                Text(
-                                    text = groupTabCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = groupColor,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onCycleGroupTab() }
-                                    .testTag("cycle_group_tab_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = "Cycle group tab",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Main floating address capsule
                 Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-                    tonalElevation = 8.dp,
-                    shadowElevation = 12.dp,
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
                         .widthIn(max = 620.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = focusHorizontalInset)
-                        .border(1.dp, capsuleBorderColor, RoundedCornerShape(28.dp))
+                        .padding(bottom = LumaSpace.sm)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                 ) {
-                    Column {
-                        if (tab?.isLoading == true && !addressBarState.isEditing) {
-                            LinearProgressIndicator(
-                                progress = { animatedProgress.coerceAtLeast(0.05f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = Color.Transparent
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 56.dp)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (!addressBarState.isEditing && tab != null && !tab.isHomepage) {
-                                IconButton(
-                                    onClick = onBack,
-                                    enabled = tab.canGoBack,
-                                    modifier = Modifier
-                                        .size(width = 40.dp, height = 48.dp)
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = "Back",
-                                        tint = if (tab.canGoBack) MaterialTheme.colorScheme.onSurface
-                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            } else if (!addressBarState.isEditing && tab?.isPrivate == true) {
-                                Box(
-                                    modifier = Modifier.padding(start = 8.dp, end = 2.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.VisibilityOff,
-                                        contentDescription = "Private tab",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
-                            // Shield / Security icon (48dp touch height) when on web page
-                            if (!addressBarState.isEditing && tab != null && !tab.isHomepage) {
-                                val shieldTint = if (tab.isSecure) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 36.dp, minHeight = 48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(onClick = onTapShield)
-                                        .padding(horizontal = 6.dp)
-                                        .testTag("shield_button"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = if (tab.isSecure) Icons.Rounded.Lock else Icons.Rounded.Shield,
-                                            contentDescription = "Site privacy shield",
-                                            tint = shieldTint,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        if (tab.blockedTrackersCount > 0) {
-                                            Spacer(modifier = Modifier.width(3.dp))
-                                            Text(
-                                                text = tab.blockedTrackersCount.coerceAtMost(99).toString(),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Address text field or tappable URL pill
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 220.dp)
+                    ) {
+                        itemsIndexed(suggestions, key = { _, item -> item.url }) { _, item ->
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .widthIn(min = 72.dp)
-                                    .defaultMinSize(minHeight = 42.dp)
-                                    .clip(RoundedCornerShape(21.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
-                                    .clickable(enabled = !addressBarState.isEditing) { onTapBar() }
-                                    .padding(horizontal = 12.dp),
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { onSubmitUrl(item.url) }
+                                    .padding(horizontal = LumaSpace.lg, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (!addressBarState.isEditing) {
-                                    if (tab == null || tab.isHomepage) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                    }
+                                Icon(
+                                    imageVector = if (item.isBookmark) Icons.Rounded.Bookmark else Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(LumaSpace.md))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (tab == null || tab.isHomepage) {
-                                            "Search or enter address"
-                                        } else {
-                                            tab.host.ifBlank { tab.url }
-                                        },
+                                        text = item.title,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (tab == null || tab.isHomepage) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                } else {
-                                    BasicTextField(
-                                        value = fieldValue,
-                                        onValueChange = { updated ->
-                                            fieldValue = updated
-                                            onTextChange(updated.text)
-                                        },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.Uri,
-                                            imeAction = ImeAction.Go
-                                        ),
-                                        keyboardActions = KeyboardActions(
-                                            onGo = { onSubmitUrl(fieldValue.text) }
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .focusRequester(focusRequester)
-                                            .testTag("address_bar_input"),
-                                        decorationBox = { innerTextField ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .defaultMinSize(minHeight = 36.dp),
-                                                contentAlignment = Alignment.CenterStart
-                                            ) {
-                                                if (fieldValue.text.isEmpty()) {
-                                                    Text(
-                                                        text = "Search or enter URL",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                innerTextField()
-                                            }
-                                        }
+                                    Text(
+                                        text = item.url,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    if (fieldValue.text.isNotEmpty()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    fieldValue = TextFieldValue("")
-                                                    onTextChange("")
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Clear address",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
                                 }
                             }
+                        }
+                    }
+                }
+            }
 
-                            if (addressBarState.isEditing) {
-                                if (voiceAvailable) {
-                                    IconButton(
-                                        onClick = onVoiceSearch,
-                                        modifier = Modifier
-                                            .size(width = 42.dp, height = 48.dp)
-                                            .minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Mic,
-                                            contentDescription = "Voice search",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = onQrScan,
-                                    modifier = Modifier
-                                        .size(width = 42.dp, height = 48.dp)
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.QrCodeScanner,
-                                        contentDescription = "Scan QR code",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = onDismissEditing,
-                                    modifier = Modifier
-                                        .size(width = 42.dp, height = 48.dp)
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Close address input",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            } else {
-                                if (tab != null && !tab.isHomepage) {
-                                    if (tab.canGoForward) {
-                                        IconButton(
-                                            onClick = onForward,
-                                            modifier = Modifier
-                                                .size(width = 38.dp, height = 48.dp)
-                                                .minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                                contentDescription = "Forward",
-                                                modifier = Modifier.size(20.dp)
+            // Full Chrome-style Tab Group Strip above address bar when active tab belongs to a group
+            AnimatedVisibility(
+                visible = !addressBarState.isEditing && activeGroup != null && groupTabs.isNotEmpty(),
+                enter = expandVertically(LumaMotion.spec(reducedMotion, 200)) +
+                    fadeIn(LumaMotion.spec(reducedMotion, 180)),
+                exit = shrinkVertically(LumaMotion.spec(reducedMotion, 160)) +
+                    fadeOut(LumaMotion.spec(reducedMotion, 140))
+            ) {
+                if (activeGroup != null) {
+                    TabGroupStrip(
+                        group = activeGroup,
+                        groupTabs = groupTabs,
+                        activeTabId = tab?.id,
+                        previewIndex = previewNeighborIndex,
+                        hasOtherGroups = otherGroups.isNotEmpty(),
+                        reducedMotion = reducedMotion,
+                        onTapGroupChip = { onTapGroupChip(activeGroup.id) },
+                        onLongPressGroupChip = { onLongPressGroupChip(activeGroup) },
+                        onSelectTab = { targetId ->
+                            val targetIdx = groupTabs.indexOfFirst { it.id == targetId }
+                            val dir = when {
+                                activeIdxInGroup >= 0 && targetIdx > activeIdxInGroup -> 1
+                                activeIdxInGroup >= 0 && targetIdx < activeIdxInGroup -> -1
+                                else -> 0
+                            }
+                            onSelectGroupTab(targetId, dir)
+                        },
+                        onAddTabInGroup = { onNewBlankTabInGroup(activeGroup.id) },
+                        onCloseTab = onCloseTabFromStrip,
+                        onRemoveFromGroup = onRemoveTabFromGroup,
+                        onMoveToGroup = onMoveTabToGroup,
+                        onDuplicateTab = onDuplicateTabFromStrip,
+                        onReorderTab = { fromId, toId ->
+                            onReorderGroupTab(activeGroup.id, fromId, toId)
+                        },
+                        modifier = Modifier
+                            .widthIn(max = 620.dp)
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                    )
+                }
+            }
+
+            // One-Row Floating Address Capsule:
+            // [Home] [Shield + Address Field + Reload/Stop] [Tab Count] [Menu]
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = focusHorizontalInset)
+                    .graphicsLayer {
+                        translationX = barSwipeOffset.value
+                    }
+                    .then(
+                        if (!addressBarState.isEditing && groupTabs.size > 1) {
+                            Modifier.pointerInput(tab?.id, groupTabs.size) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        val delta = barSwipeOffset.value
+                                        scope.launch {
+                                            if (delta <= -swipeThresholdPx && activeIdxInGroup < groupTabs.lastIndex) {
+                                                onSwipeGroupTab(1)
+                                            } else if (delta >= swipeThresholdPx && activeIdxInGroup > 0) {
+                                                onSwipeGroupTab(-1)
+                                            }
+                                            previewNeighborIndex = -1
+                                            barSwipeOffset.animateTo(
+                                                0f,
+                                                animationSpec = LumaMotion.springCard(reducedMotion)
                                             )
                                         }
+                                    },
+                                    onDragCancel = {
+                                        previewNeighborIndex = -1
+                                        scope.launch {
+                                            barSwipeOffset.animateTo(0f, animationSpec = LumaMotion.springCard(reducedMotion))
+                                        }
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        val nextOffset = barSwipeOffset.value + dragAmount
+                                        val draggingNext = nextOffset < 0f
+                                        val canMove = if (draggingNext) {
+                                            activeIdxInGroup in 0 until groupTabs.lastIndex
+                                        } else {
+                                            activeIdxInGroup > 0
+                                        }
+                                        val damped = if (canMove) {
+                                            nextOffset.coerceIn(-swipeThresholdPx * 1.4f, swipeThresholdPx * 1.4f)
+                                        } else {
+                                            // Soft rubber-band resistance at ends
+                                            (barSwipeOffset.value + dragAmount * 0.22f)
+                                                .coerceIn(-swipeThresholdPx * 0.4f, swipeThresholdPx * 0.4f)
+                                        }
+                                        previewNeighborIndex = when {
+                                            !canMove -> -1
+                                            damped <= -swipeThresholdPx * 0.55f -> activeIdxInGroup + 1
+                                            damped >= swipeThresholdPx * 0.55f -> activeIdxInGroup - 1
+                                            else -> -1
+                                        }
+                                        scope.launch { barSwipeOffset.snapTo(damped) }
                                     }
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .border(1.dp, capsuleBorderColor, RoundedCornerShape(28.dp))
+            ) {
+                Column {
+                    if (tab?.isLoading == true && !addressBarState.isEditing) {
+                        ShimmerProgressBar(
+                            progress = animatedProgress.coerceAtLeast(0.06f),
+                            reducedMotion = reducedMotion
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!addressBarState.isEditing && tab != null && !tab.isHomepage) {
+                            // Equal 48dp Home button (tap = homepage in current tab, longPress = homepage in new tab)
+                            HomeChromeButton(
+                                onClick = onGoHome,
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onOpenHomeInNewTab()
+                                }
+                            )
+                        } else if (!addressBarState.isEditing && tab?.isPrivate == true) {
+                            Box(
+                                modifier = Modifier.size(48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VisibilityOff,
+                                    contentDescription = "Private tab",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        // Central Address Field Pill (Shield + Host/Input + Reload/Stop inside pill)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(min = 84.dp)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                                .clickable(enabled = !addressBarState.isEditing) { onTapBar() }
+                                .padding(
+                                    start = if (!addressBarState.isEditing && tab != null && !tab.isHomepage) 2.dp else 12.dp,
+                                    end = if (!addressBarState.isEditing && tab != null && !tab.isHomepage) 2.dp else 6.dp
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!addressBarState.isEditing) {
+                                if (tab != null && !tab.isHomepage) {
+                                    val shieldTint = if (tab.isSecure) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 36.dp, minHeight = 44.dp)
+                                            .clip(CircleShape)
+                                            .clickable(onClick = onTapShield)
+                                            .padding(horizontal = 6.dp)
+                                            .testTag("shield_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = if (tab.isSecure) Icons.Rounded.Lock else Icons.Rounded.Shield,
+                                                contentDescription = "Site privacy shield",
+                                                tint = shieldTint,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            if (tab.blockedTrackersCount > 0) {
+                                                Spacer(modifier = Modifier.width(2.dp))
+                                                Text(
+                                                    text = tab.blockedTrackersCount.coerceAtMost(99).toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+
+                                Text(
+                                    text = if (tab == null || tab.isHomepage) {
+                                        "Search or enter address"
+                                    } else {
+                                        tab.host.ifBlank { tab.url }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (tab == null || tab.isHomepage) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                if (tab != null && !tab.isHomepage) {
                                     ReloadChromeButton(
                                         isLoading = tab.isLoading,
                                         reducedMotion = reducedMotion,
@@ -650,30 +547,513 @@ fun FloatingAddressBar(
                                 } else if (voiceAvailable) {
                                     IconButton(
                                         onClick = onVoiceSearch,
-                                        modifier = Modifier
-                                            .size(width = 40.dp, height = 48.dp)
-                                            .minimumInteractiveComponentSize()
+                                        modifier = Modifier.size(40.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Mic,
                                             contentDescription = "Voice search",
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
                                 }
-
-                                TabCountPillButton(
-                                    count = tabCountInMode,
-                                    onClick = onOpenTabSwitcher
+                            } else {
+                                BasicTextField(
+                                    value = fieldValue,
+                                    onValueChange = { updated ->
+                                        fieldValue = updated
+                                        onTextChange(updated.text)
+                                    },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Uri,
+                                        imeAction = ImeAction.Go
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onGo = { onSubmitUrl(fieldValue.text) }
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(focusRequester)
+                                        .testTag("address_bar_input"),
+                                    decorationBox = { innerTextField ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 36.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (fieldValue.text.isEmpty()) {
+                                                Text(
+                                                    text = "Search or enter URL",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    }
                                 )
-                                MenuChromeButton(onClick = onOpenMenu)
+                                if (fieldValue.text.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                fieldValue = TextFieldValue("")
+                                                onTextChange("")
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear address",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
+                        }
+
+                        if (addressBarState.isEditing) {
+                            if (voiceAvailable) {
+                                IconButton(
+                                    onClick = onVoiceSearch,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = "Voice search",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onQrScan,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = "Scan QR code",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onDismissEditing,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close address input",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } else {
+                            TabCountPillButton(
+                                count = tabCountInMode,
+                                onClick = onOpenTabSwitcher
+                            )
+                            MenuChromeButton(onClick = onOpenMenu)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TabGroupStrip(
+    group: TabGroup,
+    groupTabs: List<BrowserTab>,
+    activeTabId: String?,
+    previewIndex: Int,
+    hasOtherGroups: Boolean,
+    reducedMotion: Boolean,
+    onTapGroupChip: () -> Unit,
+    onLongPressGroupChip: () -> Unit,
+    onSelectTab: (String) -> Unit,
+    onAddTabInGroup: () -> Unit,
+    onCloseTab: (String) -> Unit,
+    onRemoveFromGroup: (String) -> Unit,
+    onMoveToGroup: (String) -> Unit,
+    onDuplicateTab: (String) -> Unit,
+    onReorderTab: (fromTabId: String, toTabId: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val groupColor = Color(group.color.argb)
+    val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val slotStepPx = with(density) { 108.dp.toPx() }
+
+    // Brief subtle scale pulse when tab count or color changes
+    val chipPulse = remember { Animatable(1f) }
+    LaunchedEffect(groupTabs.size, group.color) {
+        if (!reducedMotion) {
+            chipPulse.animateTo(1.07f, tween(110))
+            chipPulse.animateTo(1f, LumaMotion.springCard(false))
+        }
+    }
+
+    // Auto-scroll strip to keep active tab visible
+    LaunchedEffect(activeTabId, groupTabs.size) {
+        val activeIdx = groupTabs.indexOfFirst { it.id == activeTabId }
+        if (activeIdx >= 0) {
+            try {
+                listState.animateScrollToItem(activeIdx)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    var draggingTabId by remember { mutableStateOf<String?>(null) }
+    var dragAccumulatedPx by remember { mutableFloatStateOf(0f) }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+        modifier = modifier.border(
+            1.dp,
+            groupColor.copy(alpha = 0.45f),
+            RoundedCornerShape(22.dp)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Colored group chip (tap = Tab Switcher focused on group, long-press = edit/ungroup)
+            Row(
+                modifier = Modifier
+                    .graphicsLayer {
+                        scaleX = chipPulse.value
+                        scaleY = chipPulse.value
+                    }
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(groupColor.copy(alpha = 0.16f))
+                    .border(1.dp, groupColor.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .combinedClickable(
+                        onClick = onTapGroupChip,
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPressGroupChip()
+                        }
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("group_strip_chip"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(groupColor)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = group.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 84.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(groupColor)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    val onGroupColor = if (groupColor.luminance() > 0.45f) Color(0xFF070B16) else Color.White
+                    Text(
+                        text = groupTabs.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onGroupColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Horizontal scrollable group tab pills
+            LazyRow(
+                state = listState,
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(groupTabs, key = { _, item -> item.id }) { idx, pillTab ->
+                    val isActive = pillTab.id == activeTabId
+                    val isPreview = idx == previewIndex && !isActive
+                    val isDragging = draggingTabId == pillTab.id
+                    var menuOpen by remember(pillTab.id) { mutableStateOf(false) }
+
+                    val bgColor by animateColorAsState(
+                        targetValue = when {
+                            isActive -> groupColor
+                            isPreview -> groupColor.copy(alpha = 0.28f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                        },
+                        animationSpec = LumaMotion.spec(reducedMotion, 160),
+                        label = "pillBg"
+                    )
+                    val fgColor = if (isActive) {
+                        if (groupColor.luminance() > 0.45f) Color(0xFF070B16) else Color.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    val liftScale by animateFloatAsState(
+                        targetValue = if (isDragging) 1.07f else 1f,
+                        animationSpec = LumaMotion.springCard(reducedMotion),
+                        label = "pillLift"
+                    )
+
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .animateItem(placementSpec = LumaMotion.springSnappy(reducedMotion))
+                                .graphicsLayer {
+                                    scaleX = liftScale
+                                    scaleY = liftScale
+                                }
+                                .defaultMinSize(minHeight = 36.dp)
+                                .widthIn(max = 140.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bgColor)
+                                .border(
+                                    width = if (isActive || isDragging) 1.5.dp else 1.dp,
+                                    color = if (isActive || isDragging) groupColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSelectTab(pillTab.id) }
+                                .pointerInput(pillTab.id, groupTabs) {
+                                    var totalMoved = 0f
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggingTabId = pillTab.id
+                                            dragAccumulatedPx = 0f
+                                            totalMoved = 0f
+                                        },
+                                        onDragEnd = {
+                                            val moved = abs(totalMoved)
+                                            draggingTabId = null
+                                            dragAccumulatedPx = 0f
+                                            if (moved < with(density) { 10.dp.toPx() }) {
+                                                menuOpen = true
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            draggingTabId = null
+                                            dragAccumulatedPx = 0f
+                                        },
+                                        onDrag = { _, dragAmount ->
+                                            dragAccumulatedPx += dragAmount.x
+                                            totalMoved += abs(dragAmount.x)
+                                            val curIdx = groupTabs.indexOfFirst { it.id == pillTab.id }
+                                            if (curIdx >= 0) {
+                                                if (dragAccumulatedPx > slotStepPx * 0.55f && curIdx < groupTabs.lastIndex) {
+                                                    val neighbor = groupTabs[curIdx + 1]
+                                                    onReorderTab(pillTab.id, neighbor.id)
+                                                    dragAccumulatedPx = 0f
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                } else if (dragAccumulatedPx < -slotStepPx * 0.55f && curIdx > 0) {
+                                                    val neighbor = groupTabs[curIdx - 1]
+                                                    onReorderTab(pillTab.id, neighbor.id)
+                                                    dragAccumulatedPx = 0f
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .testTag("group_strip_pill_${pillTab.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SiteFavicon(
+                                url = pillTab.url,
+                                title = pillTab.title,
+                                size = 16.dp,
+                                cornerRadius = 4.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val label = if (pillTab.isHomepage) {
+                                "Home"
+                            } else {
+                                pillTab.title.ifBlank { pillTab.host }
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                color = fgColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Close tab") },
+                                leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onCloseTab(pillTab.id)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Remove from group") },
+                                leadingIcon = { Icon(Icons.Rounded.TabUnselected, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onRemoveFromGroup(pillTab.id)
+                                }
+                            )
+                            if (hasOtherGroups) {
+                                DropdownMenuItem(
+                                    text = { Text("Move to another group") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onMoveToGroup(pillTab.id)
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Duplicate") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDuplicateTab(pillTab.id)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(4.dp))
+
+            // '+' button opens blank tab inside the group without popping keyboard
+            IconButton(
+                onClick = onAddTabInGroup,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("group_strip_add_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "New tab in group",
+                    tint = groupColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShimmerProgressBar(
+    progress: Float,
+    reducedMotion: Boolean
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val highlight = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.55f)
+    val shimmerOffset = if (reducedMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "progressShimmer")
+        val value by transition.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "progressShimmerX"
+        )
+        value
+    }
+
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+    ) {
+        val fillW = size.width * progress.coerceIn(0.05f, 1f)
+        drawRect(
+            color = primary,
+            size = androidx.compose.ui.geometry.Size(fillW, size.height)
+        )
+        if (!reducedMotion && fillW > 12f) {
+            val sweepCenter = fillW * shimmerOffset
+            val sweepW = (fillW * 0.35f).coerceAtLeast(24f)
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, highlight, Color.Transparent),
+                    start = Offset(sweepCenter - sweepW, 0f),
+                    end = Offset(sweepCenter + sweepW, 0f)
+                ),
+                size = androidx.compose.ui.geometry.Size(fillW, size.height)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeChromeButton(
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .pressScale(interaction, pressedScale = 0.92f)
+            .clip(CircleShape)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(bounded = false, radius = 24.dp),
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .testTag("home_chrome_button"),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Home,
+            contentDescription = "Home (hold for new tab)",
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(21.dp)
+        )
     }
 }
 
@@ -701,36 +1081,34 @@ private fun ReloadChromeButton(
 
     IconButton(
         onClick = onClick,
-        modifier = Modifier
-            .size(width = 40.dp, height = 48.dp)
-            .minimumInteractiveComponentSize()
+        modifier = Modifier.size(width = 40.dp, height = 44.dp)
     ) {
         Icon(
             imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
             contentDescription = if (isLoading) "Stop" else "Reload",
             modifier = Modifier
-                .size(20.dp)
+                .size(19.dp)
                 .graphicsLayer {
-                    if (!isLoading) rotationZ = rotation
+                    if (isLoading && !reducedMotion) rotationZ = rotation
                 }
         )
     }
 }
 
 @Composable
-private fun TabCountPillButton(
+fun TabCountPillButton(
     count: Int,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(width = 44.dp, height = 48.dp)
+            .size(48.dp)
             .pressScale(interaction, pressedScale = 0.92f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(CircleShape)
             .clickable(
                 interactionSource = interaction,
-                indication = androidx.compose.material3.ripple(bounded = false, radius = 22.dp),
+                indication = androidx.compose.material3.ripple(bounded = false, radius = 24.dp),
                 onClick = onClick
             )
             .testTag("tab_switcher_button"),
@@ -740,7 +1118,7 @@ private fun TabCountPillButton(
             modifier = Modifier
                 .size(24.dp)
                 .border(
-                    1.6.dp,
+                    1.7.dp,
                     MaterialTheme.colorScheme.onSurface,
                     RoundedCornerShape(7.dp)
                 ),
@@ -756,7 +1134,7 @@ private fun TabCountPillButton(
 }
 
 @Composable
-private fun MenuChromeButton(onClick: () -> Unit) {
+fun MenuChromeButton(onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     IconButton(
         onClick = onClick,
@@ -769,7 +1147,7 @@ private fun MenuChromeButton(onClick: () -> Unit) {
         Icon(
             imageVector = Icons.Rounded.MoreVert,
             contentDescription = "Browser menu",
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(21.dp)
         )
     }
 }

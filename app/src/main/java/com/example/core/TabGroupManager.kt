@@ -44,6 +44,7 @@ data class BrowserTab(
     val blockedTrackersCount: Int = 0,
     val thumbnailPath: String? = null,
     val hasCrashed: Boolean = false,
+    val hasFirstPaint: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val isHomepage: Boolean get() = url.isBlank()
@@ -76,6 +77,32 @@ object TabGroupManager {
         return state.copy(
             tabs = state.tabs + tab,
             activeTabId = tab.id
+        )
+    }
+
+    fun openBlankTabInGroup(
+        state: TabClusterState,
+        groupId: String,
+        newTabId: String = UUID.randomUUID().toString()
+    ): TabClusterState {
+        val group = state.groups.firstOrNull { it.id == groupId } ?: return state
+        val lastIdx = state.tabs.indexOfLast { it.groupId == groupId }
+        val newTab = BrowserTab(
+            id = newTabId,
+            url = "",
+            title = if (group.isPrivate) "Private Tab" else "New Tab",
+            isPrivate = group.isPrivate,
+            groupId = groupId
+        )
+        val mutable = state.tabs.toMutableList()
+        if (lastIdx >= 0) mutable.add(lastIdx + 1, newTab) else mutable.add(newTab)
+        val updatedGroups = state.groups.map {
+            if (it.id == groupId && it.isCollapsed) it.copy(isCollapsed = false) else it
+        }
+        return state.copy(
+            tabs = mutable,
+            groups = updatedGroups,
+            activeTabId = newTab.id
         )
     }
 
@@ -139,7 +166,9 @@ object TabGroupManager {
             }
         } else {
             targetGroupId = newGroupId
-            val hostName = UrlUtils.extractHost(sourceTab.url).ifBlank { "Group" }
+            val hostName = UrlUtils.extractHost(sourceTab.url)
+                .ifBlank { UrlUtils.extractHost(url) }
+                .ifBlank { "Group" }
             val color = GroupColor.cyclingAt(colorCursor)
             colorCursor += 1
             val createdGroup = TabGroup(
@@ -206,6 +235,48 @@ object TabGroupManager {
         return state.copy(activeTabId = next.id)
     }
 
+    fun removeTabFromGroup(state: TabClusterState, tabId: String): TabClusterState {
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return state
+        if (tab.groupId == null) return state
+        val updatedTabs = state.tabs.map { if (it.id == tabId) it.copy(groupId = null) else it }
+        val remainingGroupIds = updatedTabs.mapNotNull { it.groupId }.toSet()
+        return state.copy(
+            tabs = updatedTabs,
+            groups = state.groups.filter { it.id in remainingGroupIds }
+        )
+    }
+
+    fun moveTabToGroup(state: TabClusterState, tabId: String, targetGroupId: String): TabClusterState {
+        val targetGroup = state.groups.firstOrNull { it.id == targetGroupId } ?: return state
+        val moving = state.tabs.firstOrNull { it.id == tabId } ?: return state
+        if (moving.isPrivate != targetGroup.isPrivate || moving.groupId == targetGroupId) return state
+        val without = state.tabs.filterNot { it.id == tabId }.toMutableList()
+        val insertIdx = without.indexOfLast { it.groupId == targetGroupId }
+        val updatedTab = moving.copy(groupId = targetGroupId)
+        if (insertIdx >= 0) without.add(insertIdx + 1, updatedTab) else without.add(updatedTab)
+        val remainingGroupIds = without.mapNotNull { it.groupId }.toSet()
+        return state.copy(
+            tabs = without,
+            groups = state.groups.filter { it.id in remainingGroupIds }
+        )
+    }
+
+    fun reorderTabInGroup(
+        state: TabClusterState,
+        groupId: String,
+        fromTabId: String,
+        toTabId: String
+    ): TabClusterState {
+        if (fromTabId == toTabId) return state
+        val fromIdx = state.tabs.indexOfFirst { it.id == fromTabId && it.groupId == groupId }
+        val toIdx = state.tabs.indexOfFirst { it.id == toTabId && it.groupId == groupId }
+        if (fromIdx < 0 || toIdx < 0) return state
+        val mutable = state.tabs.toMutableList()
+        val item = mutable.removeAt(fromIdx)
+        mutable.add(toIdx, item)
+        return state.copy(tabs = mutable)
+    }
+
     fun renameGroup(state: TabClusterState, groupId: String, newName: String): TabClusterState {
         val clean = newName.trim().ifBlank { return state }.take(40)
         return state.copy(
@@ -235,15 +306,27 @@ object TabGroupManager {
     fun closeTab(state: TabClusterState, tabId: String): TabClusterState {
         val idx = state.tabs.indexOfFirst { it.id == tabId }
         if (idx < 0) return state
+        val closedTab = state.tabs[idx]
+        val closedGroupId = closedTab.groupId
         val remaining = state.tabs.filterNot { it.id == tabId }
         val remainingGroupIds = remaining.mapNotNull { it.groupId }.toSet()
         val prunedGroups = state.groups.filter { it.id in remainingGroupIds }
 
         val nextActiveId = if (state.activeTabId == tabId) {
-            when {
-                remaining.isEmpty() -> null
-                idx < remaining.size -> remaining[idx].id
-                else -> remaining.last().id
+            if (remaining.isEmpty()) {
+                null
+            } else if (closedGroupId != null) {
+                val oldMembers = state.tabs.filter { it.groupId == closedGroupId }
+                val posInGroup = oldMembers.indexOfFirst { it.id == tabId }
+                val remainingMembers = oldMembers.filterNot { it.id == tabId }
+                if (remainingMembers.isNotEmpty()) {
+                    val nearestIdx = posInGroup.coerceIn(0, remainingMembers.lastIndex)
+                    remainingMembers[nearestIdx].id
+                } else {
+                    if (idx < remaining.size) remaining[idx].id else remaining.last().id
+                }
+            } else {
+                if (idx < remaining.size) remaining[idx].id else remaining.last().id
             }
         } else {
             state.activeTabId
@@ -279,6 +362,7 @@ object TabGroupManager {
         val copy = source.copy(
             id = newTabId,
             isPinned = false,
+            hasFirstPaint = false,
             createdAt = System.currentTimeMillis()
         )
         val mutable = state.tabs.toMutableList()

@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Bookmark
@@ -35,8 +37,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChromeReaderMode
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.History
@@ -47,9 +51,11 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -106,6 +112,9 @@ fun BrowserMenuSheet(
     tab: BrowserTab?,
     isBookmarked: Boolean,
     onDismiss: () -> Unit,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onReloadOrStop: () -> Unit,
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
     onGoHome: () -> Unit,
@@ -142,7 +151,7 @@ fun BrowserMenuSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.xs)
         ) {
-            // Compact page & scanner utilities strip at the top so the 10 primary items below keep strict order
+            // Compact navigation + page utilities strip at the top so the 10 primary items keep strict order
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -150,6 +159,23 @@ fun BrowserMenuSheet(
                 horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm)
             ) {
                 if (onWebPage) {
+                    QuickActionChip(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        label = "Back",
+                        enabled = true,
+                        onClick = { onDismiss(); onBack() }
+                    )
+                    QuickActionChip(
+                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        label = "Forward",
+                        enabled = tab.canGoForward,
+                        onClick = { onDismiss(); onForward() }
+                    )
+                    QuickActionChip(
+                        icon = if (tab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                        label = if (tab.isLoading) "Stop" else "Reload",
+                        onClick = { onDismiss(); onReloadOrStop() }
+                    )
                     QuickActionChip(
                         icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                         label = if (isBookmarked) "Saved" else "Bookmark",
@@ -370,6 +396,7 @@ private fun AnimatedMenuEntry(
 private fun QuickActionChip(
     icon: ImageVector,
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -378,9 +405,11 @@ private fun QuickActionChip(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
             .heightIn(min = 48.dp)
+            .alpha(if (enabled) 1f else 0.42f)
             .pressScale(interaction)
             .clip(RoundedCornerShape(14.dp))
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = androidx.compose.material3.ripple(),
                 onClick = onClick
@@ -452,8 +481,8 @@ fun SiteShieldDialog(
     onOpenSettings: () -> Unit
 ) {
     val onPage = tab != null && !tab.isHomepage
-    val isHttps = onPage && tab?.isSecure == true
-    val host = if (onPage) tab?.host.orEmpty() else "LumaBrowser Home"
+    val isHttps = onPage && tab.isSecure
+    val host = if (onPage) tab.host else "LumaBrowser Home"
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -939,15 +968,47 @@ fun SitePermissionDialog(
     request: SitePermissionRequest,
     onDismiss: () -> Unit
 ) {
+    var rememberChoice by remember(request) { mutableStateOf(true) }
     AlertDialog(
-        onDismissRequest = { onDismiss(); request.onDecision(false) },
+        onDismissRequest = { onDismiss(); request.onDecision(false, false) },
         title = { Text(request.title) },
-        text = { Text("${request.host} wants to ${request.permissionLabel}.") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${request.host} wants to ${request.permissionLabel}.")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { rememberChoice = !rememberChoice }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = rememberChoice,
+                        onCheckedChange = { rememberChoice = it }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (request.isPrivate) {
+                            "Remember for this private session"
+                        } else {
+                            "Remember decision for this site"
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
         confirmButton = {
-            Button(onClick = { onDismiss(); request.onDecision(true) }) { Text("Allow") }
+            Button(onClick = { onDismiss(); request.onDecision(true, rememberChoice) }) {
+                Text("Allow")
+            }
         },
         dismissButton = {
-            TextButton(onClick = { onDismiss(); request.onDecision(false) }) { Text("Block") }
+            TextButton(onClick = { onDismiss(); request.onDecision(false, rememberChoice) }) {
+                Text("Block")
+            }
         }
     )
 }
@@ -1108,6 +1169,129 @@ fun ShortcutEditorDialog(
                 modifier = Modifier.testTag("save_shortcut_button")
             ) { Text("Save") }
         },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun ShortcutActionsDialog(
+    shortcut: ShortcutEntity,
+    onDismiss: () -> Unit,
+    onOpenPrivateTab: () -> Unit,
+    onOpenGroupTab: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = shortcut.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = shortcut.url,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                ShortcutActionRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    label = "Open in private tab",
+                    onClick = { onDismiss(); onOpenPrivateTab() }
+                )
+                ShortcutActionRow(
+                    icon = Icons.Rounded.Tab,
+                    label = "Open in group tab",
+                    onClick = { onDismiss(); onOpenGroupTab() }
+                )
+                ShortcutActionRow(
+                    icon = Icons.Rounded.Edit,
+                    label = "Edit",
+                    onClick = { onDismiss(); onEdit() }
+                )
+                ShortcutActionRow(
+                    icon = Icons.Rounded.Delete,
+                    label = "Delete",
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = { onDismiss(); onDelete() }
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun ShortcutActionRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, color = tint)
+    }
+}
+
+@Composable
+fun MoveToGroupDialog(
+    groups: List<TabGroup>,
+    onDismiss: () -> Unit,
+    onSelectGroup: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Move to another group") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                groups.forEach { group ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                onSelectGroup(group.id)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(group.color.argb))
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(group.name, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }

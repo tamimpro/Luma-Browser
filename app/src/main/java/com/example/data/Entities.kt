@@ -44,7 +44,26 @@ data class ShortcutEntity(
     val title: String,
     val url: String,
     val sortOrder: Int = 0,
-    val isAstronomy: Boolean = false
+    val isAstronomy: Boolean = false,
+    val faviconUrl: String = ""
+)
+
+enum class SitePermissionType(val label: String) {
+    LOCATION("Location"),
+    CAMERA("Camera"),
+    MICROPHONE("Microphone"),
+    NOTIFICATIONS("Notifications")
+}
+
+@Entity(
+    tableName = "site_permissions",
+    primaryKeys = ["host", "permissionType"]
+)
+data class SitePermissionEntity(
+    val host: String,
+    val permissionType: String,
+    val granted: Boolean,
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "tab_groups")

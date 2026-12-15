@@ -5,9 +5,9 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.acos
-import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
@@ -30,7 +30,8 @@ data class AstronomySnapshot(
     val sunriseTime: String,
     val sunsetTime: String,
     val nextEvent: SkyEvent,
-    val locationLabel: String
+    val locationLabel: String,
+    val usingGpsLocation: Boolean = false
 )
 
 /**
@@ -43,9 +44,45 @@ object AstronomyCalculator {
     // Known New Moon epoch: 2000-01-06 18:14 UTC (JD 2451550.259722)
     private const val NEW_MOON_EPOCH_JD = 2451550.259722
 
-    // Default location used only when OS location permission is not granted (Greenwich Observatory).
-    const val DEFAULT_LAT = 51.4769
-    const val DEFAULT_LON = 0.0005
+    private data class TimezonePreset(val lat: Double, val lon: Double, val place: String)
+
+    private val timezonePresets: Map<String, TimezonePreset> = mapOf(
+        "Asia/Dhaka" to TimezonePreset(23.8103, 90.4125, "Dhaka"),
+        "Asia/Kolkata" to TimezonePreset(28.6139, 77.2090, "New Delhi"),
+        "Asia/Calcutta" to TimezonePreset(22.5726, 88.3639, "Kolkata"),
+        "Asia/Karachi" to TimezonePreset(24.8607, 67.0011, "Karachi"),
+        "Asia/Tokyo" to TimezonePreset(35.6762, 139.6503, "Tokyo"),
+        "Asia/Seoul" to TimezonePreset(37.5665, 126.9780, "Seoul"),
+        "Asia/Singapore" to TimezonePreset(1.3521, 103.8198, "Singapore"),
+        "Asia/Shanghai" to TimezonePreset(31.2304, 121.4737, "Shanghai"),
+        "Asia/Dubai" to TimezonePreset(25.2048, 55.2708, "Dubai"),
+        "Asia/Riyadh" to TimezonePreset(24.7136, 46.6753, "Riyadh"),
+        "Europe/London" to TimezonePreset(51.5074, -0.1278, "London"),
+        "Europe/Paris" to TimezonePreset(48.8566, 2.3522, "Paris"),
+        "Europe/Berlin" to TimezonePreset(52.5200, 13.4050, "Berlin"),
+        "Europe/Istanbul" to TimezonePreset(41.0082, 28.9784, "Istanbul"),
+        "America/New_York" to TimezonePreset(40.7128, -74.0060, "New York"),
+        "America/Chicago" to TimezonePreset(41.8781, -87.6298, "Chicago"),
+        "America/Denver" to TimezonePreset(39.7392, -104.9903, "Denver"),
+        "America/Los_Angeles" to TimezonePreset(34.0522, -118.2437, "Los Angeles"),
+        "America/Toronto" to TimezonePreset(43.6532, -79.3832, "Toronto"),
+        "America/Sao_Paulo" to TimezonePreset(-23.5505, -46.6333, "Sao Paulo"),
+        "Africa/Cairo" to TimezonePreset(30.0444, 31.2357, "Cairo"),
+        "Australia/Sydney" to TimezonePreset(-33.8688, 151.2093, "Sydney"),
+        "Pacific/Auckland" to TimezonePreset(-36.8485, 174.7633, "Auckland"),
+        "UTC" to TimezonePreset(51.4769, 0.0005, "Greenwich"),
+        "Etc/UTC" to TimezonePreset(51.4769, 0.0005, "Greenwich")
+    )
+
+    private fun estimateTimezoneLocation(now: ZonedDateTime): TimezonePreset {
+        timezonePresets[now.zone.id]?.let { return it }
+        val offsetHours = now.offset.totalSeconds / 3600.0
+        val estimatedLon = (offsetHours * 15.0).coerceIn(-180.0, 180.0)
+        val rawCity = now.zone.id.substringAfterLast('/').replace('_', ' ')
+            .takeIf { it.isNotBlank() && !it.startsWith("GMT") && !it.startsWith("UTC") }
+            ?: "Timezone horizon"
+        return TimezonePreset(lat = 25.0, lon = estimatedLon, place = rawCity)
+    }
 
     fun compute(
         now: ZonedDateTime = ZonedDateTime.now(),
@@ -53,13 +90,14 @@ object AstronomyCalculator {
         longitude: Double? = null,
         locationName: String? = null
     ): AstronomySnapshot {
-        val lat = latitude ?: DEFAULT_LAT
-        val lon = longitude ?: DEFAULT_LON
-        val usingDefault = latitude == null || longitude == null
+        val usingGps = latitude != null && longitude != null
+        val fallbackPreset = if (!usingGps) estimateTimezoneLocation(now) else null
+        val lat = latitude ?: fallbackPreset!!.lat
+        val lon = longitude ?: fallbackPreset!!.lon
         val label = when {
-            !usingDefault && !locationName.isNullOrBlank() -> locationName
-            !usingDefault -> String.format("%.2f, %.2f", lat, lon)
-            else -> "Using default sky coordinates (51.48, 0.00). Grant location for your horizon."
+            usingGps && !locationName.isNullOrBlank() -> locationName
+            usingGps -> String.format(Locale.US, "%.2f, %.2f", lat, lon)
+            else -> "${fallbackPreset!!.place} (timezone). Tap Update for GPS."
         }
 
         val jd = toJulianDate(now)
@@ -80,7 +118,8 @@ object AstronomyCalculator {
             sunriseTime = sunrise,
             sunsetTime = sunset,
             nextEvent = nextEvent,
-            locationLabel = label
+            locationLabel = label,
+            usingGpsLocation = usingGps
         )
     }
 
@@ -141,7 +180,7 @@ object AstronomyCalculator {
             0.002697 * cos(3 * gamma) +
             0.00148 * sin(3 * gamma)
 
-        val latRad = Math.toRadians(latitude)
+        val latRad = Math.toRadians(latitude.coerceIn(-89.9, 89.9))
         val zenithRad = Math.toRadians(90.833)
         val cosHa = (cos(zenithRad) / (cos(latRad) * cos(decl))) - tan(latRad) * tan(decl)
 
@@ -152,7 +191,8 @@ object AstronomyCalculator {
         val sunriseUtcMin = 720.0 - 4.0 * (longitude + haDeg) - eqTimeMinutes
         val sunsetUtcMin = 720.0 - 4.0 * (longitude - haDeg) - eqTimeMinutes
 
-        val offsetSeconds = date.atStartOfDay(zone).offset.totalSeconds
+        // Use solar noon offset so DST transitions on that calendar date remain accurate
+        val offsetSeconds = date.atTime(12, 0).atZone(zone).offset.totalSeconds
         val offsetMinutes = offsetSeconds / 60.0
 
         val riseLocalMin = ((sunriseUtcMin + offsetMinutes) % 1440.0 + 1440.0) % 1440.0
@@ -166,13 +206,12 @@ object AstronomyCalculator {
         val h = total / 60
         val m = total % 60
         val time = java.time.LocalTime.of(h, m)
-        return time.format(DateTimeFormatter.ofPattern("HH:mm"))
+        return time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
     }
 
     fun findNextNotableEvent(today: LocalDate, jdToday: Double): SkyEvent {
         val candidates = mutableListOf<SkyEvent>()
 
-        // 1. Annual major meteor showers and solstices/equinoxes across this year and next year.
         val fixedEvents = listOf(
             Triple(1, 4, "Quadrantids Meteor Shower Peak" to "Up to 80 meteors per hour before dawn"),
             Triple(3, 20, "March Equinox" to "Equal day and night across Earth"),
@@ -196,7 +235,6 @@ object AstronomyCalculator {
             }
         }
 
-        // 2. Next Full Moon & New Moon from synodic cycle.
         val age = normalizeSynodic(jdToday - NEW_MOON_EPOCH_JD)
         val daysToFull = if (age <= SYNODIC_MONTH / 2.0) (SYNODIC_MONTH / 2.0 - age) else (SYNODIC_MONTH * 1.5 - age)
         val fullDate = today.plusDays(daysToFull.roundToInt().toLong().coerceAtLeast(0L))
@@ -209,31 +247,36 @@ object AstronomyCalculator {
             )
         )
 
-        // 3. Real Moon-Planet close approaches over the next 30 days using simplified ecliptic longitudes.
         val planets = listOf(
             "Venus" to PlanetElements(181.9798, 1.6021303, 0.723332),
             "Mars" to PlanetElements(355.433, 0.5240207, 1.523679),
             "Jupiter" to PlanetElements(34.3515, 0.0830912, 5.20260),
             "Saturn" to PlanetElements(50.0774, 0.0334441, 9.55491)
         )
-        for (dayOffset in 0..30) {
-            val jd = jdToday + dayOffset
-            val moonLon = moonEclipticLongitudeDeg(jd)
-            for ((name, elem) in planets) {
+        // Find each planet's tightest conjunction within the next 30 days
+        for ((name, elem) in planets) {
+            var bestDay = -1
+            var bestSep = Double.MAX_VALUE
+            for (dayOffset in 0..30) {
+                val jd = jdToday + dayOffset
+                val moonLon = moonEclipticLongitudeDeg(jd)
                 val planetLon = geocentricPlanetLongitudeDeg(jd, elem)
                 val sep = angularSeparationDeg(moonLon, planetLon)
-                if (sep <= 5.5) {
-                    val eventDate = today.plusDays(dayOffset.toLong())
-                    candidates.add(
-                        SkyEvent(
-                            title = "Moon near $name",
-                            subtitle = String.format("Conjunction within %.1f degrees", sep),
-                            date = eventDate,
-                            daysAway = dayOffset.toLong()
-                        )
-                    )
-                    break
+                if (sep <= 6.0 && sep < bestSep) {
+                    bestSep = sep
+                    bestDay = dayOffset
                 }
+            }
+            if (bestDay >= 0) {
+                val eventDate = today.plusDays(bestDay.toLong())
+                candidates.add(
+                    SkyEvent(
+                        title = "Moon near $name",
+                        subtitle = String.format(Locale.US, "Conjunction within %.1f degrees", bestSep),
+                        date = eventDate,
+                        daysAway = bestDay.toLong()
+                    )
+                )
             }
         }
 

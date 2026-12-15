@@ -108,3 +108,21 @@ interface TabSessionDao {
     @Query("DELETE FROM saved_tabs")
     suspend fun clearTabs()
 }
+
+@Dao
+interface SitePermissionDao {
+    @Query("SELECT * FROM site_permissions ORDER BY host ASC, permissionType ASC")
+    fun observeAll(): Flow<List<SitePermissionEntity>>
+
+    @Query("SELECT * FROM site_permissions WHERE host = :host AND permissionType = :type LIMIT 1")
+    suspend fun find(host: String, type: String): SitePermissionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(permission: SitePermissionEntity)
+
+    @Query("DELETE FROM site_permissions WHERE host = :host AND permissionType = :type")
+    suspend fun delete(host: String, type: String)
+
+    @Query("DELETE FROM site_permissions")
+    suspend fun clearAll()
+}

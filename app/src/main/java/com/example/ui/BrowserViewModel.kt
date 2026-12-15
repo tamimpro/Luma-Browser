@@ -33,6 +33,8 @@ import com.example.data.BookmarkEntity
 import com.example.data.DownloadEntity
 import com.example.data.HistoryEntity
 import com.example.data.ShortcutEntity
+import com.example.data.SitePermissionEntity
+import com.example.data.SitePermissionType
 import com.example.data.UrlSuggestion
 import com.example.engine.AddonInfo
 import com.example.engine.AndroidPermRequest
@@ -95,6 +97,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val shortcuts: StateFlow<List<ShortcutEntity>> = repository.shortcutsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val sitePermissions: StateFlow<List<SitePermissionEntity>> = repository.sitePermissionsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val engineStatus: StateFlow<EngineStatus> = GeckoEngineManager.engineStatus
     val addons: StateFlow<List<AddonInfo>> = GeckoEngineManager.addons
     val pendingAddonInstall: StateFlow<PendingAddonInstall?> = GeckoEngineManager.pendingInstall
@@ -152,6 +157,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _astronomy = MutableStateFlow(AstronomyCalculator.compute())
     val astronomy: StateFlow<AstronomySnapshot> = _astronomy.asStateFlow()
+
+    private val _tabSwitchDirection = MutableStateFlow(0)
+    val tabSwitchDirection: StateFlow<Int> = _tabSwitchDirection.asStateFlow()
+
+    private val _isScrollAtTop = MutableStateFlow(true)
+    val isScrollAtTop: StateFlow<Boolean> = _isScrollAtTop.asStateFlow()
 
     private var geckoViewRef: WeakReference<GeckoView>? = null
     private var lastScrollY: Int = 0
@@ -220,6 +231,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             .let { AddressBarFocusPolicy.onProgrammaticUrlUpdate(it, prepared) }
         _suggestions.value = emptyList()
         _addressBarVisible.value = true
+        _isScrollAtTop.value = true
         updateTab(tab.id) {
             it.copy(
                 url = prepared,
@@ -255,11 +267,55 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 progress = 0,
                 canGoBack = false,
                 canGoForward = false,
+                hasFirstPaint = false,
                 blockedTrackersCount = 0
             )
         }
         _addressBar.value = AddressBarState()
         _addressBarVisible.value = true
+        _isScrollAtTop.value = true
+        persistNormalTabs()
+    }
+
+    fun openHomeInNewTab() {
+        captureActiveThumbnail()
+        val prevFsTabId = _fullscreenState.value.fullscreenTabId
+        exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
+        if (prevFsTabId != null) {
+            SafeUtils.safeRun("Fullscreen") {
+                sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
+            }
+        }
+        val isPrivate = activeTab()?.isPrivate == true
+        val newId = UUID.randomUUID().toString()
+        _tabSwitchDirection.value = 1
+        _clusterState.value = TabGroupManager.openBlankTab(_clusterState.value, isPrivate, newId)
+        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+            .let { AddressBarState(displayUrl = "", editingText = "") }
+        _addressBarVisible.value = true
+        _activePanel.value = ActivePanel.None
+        sessionManager.setActiveTab(newId)
+        persistNormalTabs()
+    }
+
+    fun openNewBlankTabInGroup(groupId: String) {
+        captureActiveThumbnail()
+        val prevFsTabId = _fullscreenState.value.fullscreenTabId
+        exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
+        if (prevFsTabId != null) {
+            SafeUtils.safeRun("Fullscreen") {
+                sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
+            }
+        }
+        val newId = UUID.randomUUID().toString()
+        _tabSwitchDirection.value = 1
+        _clusterState.value = TabGroupManager.openBlankTabInGroup(_clusterState.value, groupId, newId)
+        // Must NEVER popup keyboard or address bar when opening a tab in group strip
+        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+            .let { AddressBarState(displayUrl = "", editingText = "") }
+        _addressBarVisible.value = true
+        _activePanel.value = ActivePanel.None
+        sessionManager.setActiveTab(newId)
         persistNormalTabs()
     }
 
@@ -273,6 +329,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         val newId = UUID.randomUUID().toString()
+        _tabSwitchDirection.value = 1
         _clusterState.value = TabGroupManager.openBlankTab(_clusterState.value, isPrivate, newId)
         _addressBar.value = AddressBarFocusPolicy.onExplicitNewBlankTab(_addressBar.value)
         _addressBarVisible.value = true
@@ -281,12 +338,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         persistNormalTabs()
     }
 
-    fun switchToTab(tabId: String) {
+    fun switchToTab(tabId: String, directionHint: Int = 0) {
         if (tabId == _clusterState.value.activeTabId) {
             _activePanel.value = ActivePanel.None
             return
         }
         captureActiveThumbnail()
+        val currentIdx = _clusterState.value.tabs.indexOfFirst { it.id == _clusterState.value.activeTabId }
+        val nextIdx = _clusterState.value.tabs.indexOfFirst { it.id == tabId }
+        _tabSwitchDirection.value = when {
+            directionHint != 0 -> directionHint
+            currentIdx >= 0 && nextIdx >= 0 -> if (nextIdx > currentIdx) 1 else -1
+            else -> 0
+        }
         val prevFsTabId = _fullscreenState.value.fullscreenTabId
         exitFullscreen { FullscreenStateMachine.onTabSwitched(it, tabId) }
         if (prevFsTabId != null && prevFsTabId != tabId) {
@@ -301,6 +365,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             editingText = next?.url.orEmpty()
         )
         _addressBarVisible.value = true
+        _isScrollAtTop.value = true
         _activePanel.value = ActivePanel.None
         _showFindBar.value = false
         sessionManager.setActiveTab(tabId)
@@ -308,6 +373,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             sessionManager.loadUrl(next, next.url)
         }
         persistNormalTabs()
+    }
+
+    fun swipeGroupTab(delta: Int): Boolean {
+        val tab = activeTab() ?: return false
+        val gid = tab.groupId ?: return false
+        val members = _clusterState.value.tabs.filter { it.groupId == gid && it.isPrivate == tab.isPrivate }
+        if (members.size <= 1) return false
+        val curIdx = members.indexOfFirst { it.id == tab.id }
+        val targetIdx = curIdx + delta
+        if (targetIdx !in members.indices) return false
+        switchToTab(members[targetIdx].id, directionHint = if (delta > 0) 1 else -1)
+        return true
     }
 
     fun openLinkInNewTab(url: String, isPrivate: Boolean, switchTo: Boolean = false) {
@@ -379,8 +456,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val next = TabGroupManager.cycleGroupTab(_clusterState.value, currentId)
         val nextId = next.activeTabId
         if (nextId != null && nextId != currentId) {
-            switchToTab(nextId)
+            switchToTab(nextId, directionHint = 1)
         }
+    }
+
+    fun removeTabFromGroup(tabId: String) {
+        _clusterState.value = TabGroupManager.removeTabFromGroup(_clusterState.value, tabId)
+        persistNormalTabs()
+    }
+
+    fun moveTabToGroup(tabId: String, targetGroupId: String) {
+        _clusterState.value = TabGroupManager.moveTabToGroup(_clusterState.value, tabId, targetGroupId)
+        persistNormalTabs()
+    }
+
+    fun reorderGroupTab(groupId: String, fromTabId: String, toTabId: String) {
+        _clusterState.value = TabGroupManager.reorderTabInGroup(_clusterState.value, groupId, fromTabId, toTabId)
+        persistNormalTabs()
     }
 
     fun renameGroup(groupId: String, newName: String) {
@@ -410,6 +502,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         sessionManager.closeSession(tabId)
         var next = TabGroupManager.closeTab(_clusterState.value, tabId)
+        if (next.tabs.none { it.isPrivate }) {
+            sessionManager.clearPrivatePermissions()
+        }
         if (next.tabs.isEmpty()) {
             val fresh = BrowserTab(id = UUID.randomUUID().toString())
             next = next.copy(tabs = listOf(fresh), activeTabId = fresh.id)
@@ -421,6 +516,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             editingText = active?.url.orEmpty()
         )
         sessionManager.setActiveTab(next.activeTabId)
+        if (active != null && !active.isHomepage && sessionManager.getExistingSession(active.id) == null) {
+            sessionManager.loadUrl(active, active.url)
+        }
         persistNormalTabs()
     }
 
@@ -630,6 +728,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteShortcut(id: Long) {
         viewModelScope.launch { repository.deleteShortcut(id) }
+    }
+
+    fun setRememberedSitePermission(host: String, typeName: String, granted: Boolean) {
+        val type = runCatching { SitePermissionType.valueOf(typeName) }.getOrNull() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setSitePermission(host, type, granted, isPrivate = false)
+        }
+    }
+
+    fun deleteRememberedSitePermission(host: String, typeName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteSitePermission(host, typeName)
+        }
+    }
+
+    fun clearAllRememberedSitePermissions() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearAllSitePermissions()
+        }
     }
 
     // Settings updates
@@ -851,6 +968,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onScrollDelta(tabId: String, scrollY: Int) {
         if (_fullscreenState.value.isFullscreen) return
+        _isScrollAtTop.value = scrollY <= 4
         val delta = scrollY - lastScrollY
         lastScrollY = scrollY
         if (scrollY <= 12) {

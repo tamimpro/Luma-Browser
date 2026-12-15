@@ -237,4 +237,30 @@ object DownloadStreamer {
             }
         }
     }
+
+    fun shareDownloadedFile(
+        context: Context,
+        localUri: String,
+        mimeType: String,
+        fileName: String,
+        onMessage: (String) -> Unit
+    ) {
+        if (localUri.isBlank()) {
+            onMessage("File is not available on disk.")
+            return
+        }
+        SafeUtils.safeRun("DownloadStreamer") {
+            val uri = Uri.parse(localUri)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType.ifBlank { "*/*" }
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, fileName)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share $fileName").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        }
+    }
 }

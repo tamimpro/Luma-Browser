@@ -72,4 +72,40 @@ class TabGroupManagerTest {
         assertNull(ungrouped.tabs.first().groupId)
         assertNotNull(ungrouped.activeTabId)
     }
+
+    @Test
+    fun `group strip operations reorder move remove and close picks nearest member`() {
+        val state = TabClusterState(
+            tabs = listOf(
+                BrowserTab(id = "t1", url = "https://nasa.gov", groupId = "g1"),
+                BrowserTab(id = "t2", url = "https://nasa.gov/2", groupId = "g1"),
+                BrowserTab(id = "t3", url = "https://nasa.gov/3", groupId = "g1"),
+                BrowserTab(id = "t4", url = "https://wikipedia.org", groupId = "g2")
+            ),
+            groups = listOf(
+                TabGroup("g1", "nasa.gov", GroupColor.NEBULA_VIOLET, false),
+                TabGroup("g2", "wikipedia.org", GroupColor.LUNAR_CYAN, false)
+            ),
+            activeTabId = "t2"
+        )
+
+        val addedBlank = TabGroupManager.openBlankTabInGroup(state, "g1", newTabId = "t5")
+        assertEquals(listOf("t1", "t2", "t3", "t5", "t4"), addedBlank.tabs.map { it.id })
+        assertEquals("t5", addedBlank.activeTabId)
+        assertEquals("g1", addedBlank.tabs.first { it.id == "t5" }.groupId)
+
+        val reordered = TabGroupManager.reorderTabInGroup(addedBlank, "g1", "t5", "t1")
+        assertEquals(listOf("t5", "t1", "t2", "t3", "t4"), reordered.tabs.map { it.id })
+
+        val moved = TabGroupManager.moveTabToGroup(reordered, "t5", "g2")
+        assertEquals("g2", moved.tabs.first { it.id == "t5" }.groupId)
+
+        val removed = TabGroupManager.removeTabFromGroup(moved, "t4")
+        assertNull(removed.tabs.first { it.id == "t4" }.groupId)
+
+        // Close active t5 (only remaining member of g2) -> falls back safely; close t2 inside g1 -> nearest t3
+        val backToG1 = removed.copy(activeTabId = "t2")
+        val afterClose = TabGroupManager.closeTab(backToG1, "t2")
+        assertEquals("t3", afterClose.activeTabId)
+    }
 }

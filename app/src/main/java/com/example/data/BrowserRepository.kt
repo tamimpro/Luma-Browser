@@ -6,6 +6,7 @@ import com.example.core.GroupColor
 import com.example.core.SafeUtils
 import com.example.core.TabClusterState
 import com.example.core.TabGroup
+import com.example.core.UrlUtils
 import kotlinx.coroutines.flow.Flow
 
 data class UrlSuggestion(
@@ -22,22 +23,23 @@ class BrowserRepository(
     val historyFlow: Flow<List<HistoryEntity>> = db.historyDao().observeAll()
     val downloadsFlow: Flow<List<DownloadEntity>> = db.downloadDao().observeAll()
     val shortcutsFlow: Flow<List<ShortcutEntity>> = db.shortcutDao().observeAll()
+    val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = db.sitePermissionDao().observeAll()
 
     suspend fun seedDefaultShortcutsIfNeeded() = SafeUtils.safeRun("BrowserRepository") {
         if (settingsStore.isShortcutsSeeded()) return@safeRun
         if (db.shortcutDao().count() == 0) {
             val defaults = listOf(
-                ShortcutEntity(title = "YouTube", url = "https://m.youtube.com", sortOrder = 0, isAstronomy = false),
-                ShortcutEntity(title = "Google", url = "https://www.google.com", sortOrder = 1, isAstronomy = false),
-                ShortcutEntity(title = "Facebook", url = "https://www.facebook.com", sortOrder = 2, isAstronomy = false),
-                ShortcutEntity(title = "Messenger", url = "https://www.messenger.com", sortOrder = 3, isAstronomy = false),
-                ShortcutEntity(title = "Daraz", url = "https://www.daraz.com", sortOrder = 4, isAstronomy = false),
-                ShortcutEntity(title = "Wikipedia", url = "https://en.wikipedia.org", sortOrder = 5, isAstronomy = false),
-                ShortcutEntity(title = "Stellarium Web", url = "https://stellarium-web.org", sortOrder = 6, isAstronomy = true),
-                ShortcutEntity(title = "NASA", url = "https://www.nasa.gov", sortOrder = 7, isAstronomy = true),
-                ShortcutEntity(title = "Space.com", url = "https://www.space.com", sortOrder = 8, isAstronomy = true),
-                ShortcutEntity(title = "Time and Date", url = "https://www.timeanddate.com/astronomy/", sortOrder = 9, isAstronomy = true),
-                ShortcutEntity(title = "Heavens-Above", url = "https://www.heavens-above.com", sortOrder = 10, isAstronomy = true)
+                ShortcutEntity(title = "YouTube", url = "https://m.youtube.com", sortOrder = 0, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://m.youtube.com")),
+                ShortcutEntity(title = "Google", url = "https://www.google.com", sortOrder = 1, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.google.com")),
+                ShortcutEntity(title = "Facebook", url = "https://www.facebook.com", sortOrder = 2, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.facebook.com")),
+                ShortcutEntity(title = "Messenger", url = "https://www.messenger.com", sortOrder = 3, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.messenger.com")),
+                ShortcutEntity(title = "Daraz", url = "https://www.daraz.com", sortOrder = 4, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.daraz.com")),
+                ShortcutEntity(title = "Wikipedia", url = "https://en.wikipedia.org", sortOrder = 5, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://en.wikipedia.org")),
+                ShortcutEntity(title = "Stellarium Web", url = "https://stellarium-web.org", sortOrder = 6, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://stellarium-web.org")),
+                ShortcutEntity(title = "NASA", url = "https://www.nasa.gov", sortOrder = 7, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.nasa.gov")),
+                ShortcutEntity(title = "Space.com", url = "https://www.space.com", sortOrder = 8, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.space.com")),
+                ShortcutEntity(title = "Time and Date", url = "https://www.timeanddate.com/astronomy/", sortOrder = 9, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.timeanddate.com")),
+                ShortcutEntity(title = "Heavens-Above", url = "https://www.heavens-above.com", sortOrder = 10, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.heavens-above.com"))
             )
             db.shortcutDao().insertAll(defaults)
         }
@@ -46,13 +48,15 @@ class BrowserRepository(
 
     suspend fun addShortcut(title: String, url: String, isAstronomy: Boolean = false) {
         SafeUtils.safeRun("BrowserRepository") {
+            val cleanUrl = url.trim()
             val count = db.shortcutDao().count()
             db.shortcutDao().insert(
                 ShortcutEntity(
-                    title = title.trim().ifBlank { url },
-                    url = url.trim(),
+                    title = title.trim().ifBlank { cleanUrl },
+                    url = cleanUrl,
                     sortOrder = count,
-                    isAstronomy = isAstronomy
+                    isAstronomy = isAstronomy,
+                    faviconUrl = UrlUtils.buildFaviconUrl(cleanUrl)
                 )
             )
         }
@@ -60,13 +64,48 @@ class BrowserRepository(
 
     suspend fun updateShortcut(shortcut: ShortcutEntity) {
         SafeUtils.safeRun("BrowserRepository") {
-            db.shortcutDao().update(shortcut)
+            val refreshed = shortcut.copy(
+                faviconUrl = UrlUtils.buildFaviconUrl(shortcut.url)
+            )
+            db.shortcutDao().update(refreshed)
         }
     }
 
     suspend fun deleteShortcut(id: Long) {
         SafeUtils.safeRun("BrowserRepository") {
             db.shortcutDao().deleteById(id)
+        }
+    }
+
+    suspend fun getSitePermission(host: String, type: SitePermissionType): Boolean? {
+        if (host.isBlank()) return null
+        return SafeUtils.safeCall("BrowserRepository", null) {
+            db.sitePermissionDao().find(host.lowercase(), type.name)?.granted
+        }
+    }
+
+    suspend fun setSitePermission(host: String, type: SitePermissionType, granted: Boolean, isPrivate: Boolean) {
+        if (isPrivate || host.isBlank()) return
+        SafeUtils.safeRun("BrowserRepository") {
+            db.sitePermissionDao().upsert(
+                SitePermissionEntity(
+                    host = host.lowercase(),
+                    permissionType = type.name,
+                    granted = granted
+                )
+            )
+        }
+    }
+
+    suspend fun deleteSitePermission(host: String, typeName: String) {
+        SafeUtils.safeRun("BrowserRepository") {
+            db.sitePermissionDao().delete(host.lowercase(), typeName)
+        }
+    }
+
+    suspend fun clearAllSitePermissions() {
+        SafeUtils.safeRun("BrowserRepository") {
+            db.sitePermissionDao().clearAll()
         }
     }
 

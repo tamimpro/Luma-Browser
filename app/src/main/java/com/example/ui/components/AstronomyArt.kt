@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -120,6 +121,12 @@ fun MoonPhaseCanvas(
     phaseFraction: Double,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotion()
+    val animatedFraction by animateFloatAsState(
+        targetValue = phaseFraction.toFloat(),
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 360),
+        label = "moonPhaseFraction"
+    )
     val litColor = Color(0xFFF1F4FC)
     val darkColor = Color(0xFF172038)
     val rimColor = MaterialTheme.colorScheme.primary
@@ -130,7 +137,7 @@ fun MoonPhaseCanvas(
 
         drawCircle(color = darkColor, radius = r, center = center)
 
-        val p = ((phaseFraction % 1.0) + 1.0) % 1.0
+        val p = ((animatedFraction.toDouble() % 1.0) + 1.0) % 1.0
         val waxing = p <= 0.5
         val cosAngle = cos(p * 2.0 * PI).toFloat()
         val terminatorRx = r * cosAngle

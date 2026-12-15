@@ -1,0 +1,80 @@
+PROFESSIONAL FIX ROUND for LumaBrowser. The engine now loads pages (YouTube opens), so do not touch engine creation except where listed. This round fixes chrome layout, navigation, homepage, animation, optimization, and the professional gaps listed at the end. Do not rewrite the app, do not add demo or placeholder content, keep it building after every change.
+
+1. URL BAR OVERLAPS THE WEBSITE
+Screenshot proof: on YouTube the floating URL bar sits on top of the page content and covers YouTube's own bottom navigation (Home, Shorts, You). The page does not know the bar is there.
+- The web content must end above the browser chrome, or the page must receive bottom inset padding equal to the chrome height, so no website content or website navigation is ever hidden under the URL bar. Prefer a real layout: content area shrinks, chrome sits in its own space, with the floating pill look kept through margins and background.
+- When the chrome hides on scroll down, content smoothly expands to full height. When it returns on scroll up, content shrinks back. No jump, no overlap at any point in the animation.
+- Same rule for keyboard: when the keyboard opens, address bar and suggestions sit above it, page content is never covered.
+- Check on YouTube, a news site, and a site with its own bottom bar. In your audit, state how the inset is implemented.
+
+2. NO WAY HOME FROM A WEBSITE
+- Add a Home button in the browser chrome, always visible on web pages, that returns to the LumaBrowser homepage in the same tab. Long-press Home opens homepage in a new tab.
+- Chrome layout, one row, all reachable with one thumb: Home, address field, tab count, menu. Back and forward live in the menu and in swipe gestures if present. Every icon at least 48dp touch target, same size, aligned.
+- Homepage must also be reachable from the menu and from the tab switcher new tab action.
+
+3. SETTINGS UNREACHABLE FROM HOMEPAGE
+Screenshot proof: homepage has logo header, search, shortcuts, astronomy card, and a bottom URL bar with only mic, QR and close icons. No menu, no settings.
+- Remove the logo header block from the homepage entirely (app icon, "LumaBrowser", "Mozilla GeckoView" text). It wastes space and looks unfinished.
+- Homepage top area becomes: search field, and a clear menu button at the top right or in the bottom chrome. The menu always contains New tab, New private tab, Bookmarks, History, Downloads, Add-ons, Desktop mode, Find in page, Share, Settings last.
+- Settings must be reachable in at most two taps from every state: homepage, web page, private tab, tab switcher, after fullscreen exit. List the path for each state in your audit.
+
+4. HOMEPAGE SHORTCUTS NEED REAL PREVIEWS
+Screenshot proof: shortcuts are plain letter tiles (Y, G, F, M, D, W) and repeated moon icons for Stellarium, NASA, Space.com, Time and Date, Heavens-Above. Labels truncate ("Heavens-Abo...").
+- Each shortcut shows the site's real favicon, fetched and cached, with a clean letter tile only as fallback while loading or on failure. Astronomy shortcuts must not all share one icon.
+- Labels fit: smaller label text, two lines allowed, or shorter names (Heavens-Above stays full). No truncation with dots on a normal phone width.
+- Long-press shortcut: Edit, Delete, Open in private tab, Open in group tab. Add shortcut flow with name and URL, favicon fetched automatically.
+- Astronomy card: times must be correct for the user location and timezone. Screenshot shows Sunrise 13:59 and Sunset 21:51 with default London coordinates, which is wrong and confusing. Default location must be sensible, clearly labeled with place name, and tapping Update requests location permission and recomputes. Moon phase, illumination and next event must be computed, not hardcoded. "Moon near Saturn in 3 days" must come from real calculation.
+
+5. ANIMATION EVERYWHERE, NOTICEABLE AND UNIQUE
+Currently almost nothing animates. Add a distinct, noticeable animation to every interaction, smooth and playful, never slow:
+- Chrome hide and show on scroll: slide plus fade with spring, content inset animates with it.
+- Address bar focus: pill grows, border glows with accent, URL selects all, suggestions expand with staggered fade and slide, keyboard and bar move together.
+- Menu and bottom sheets: spring slide up, items stagger in, backdrop fades.
+- Tab switcher: open with scale and fade from the tab button, cards stagger in, close card swipes away with rotation, switch tab crossfades with slight scale, group collapse animates height.
+- Homepage: shortcuts pop in with stagger on first show, press gives scale bounce, astronomy card fades and rises, starfield twinkles very subtly, Moon icon phase transition animates.
+- Page load: progress bar smooth with accent shimmer, page fades in on first paint, pull to refresh has a custom playful indicator.
+- Buttons, toggles, chips: ripple plus scale press, toggle thumb springs, group chip color pulses once when group changes.
+- Fullscreen enter and exit: chrome fades and slides away and back, no hard cut.
+- Rules: 150 to 400 milliseconds, spring for sheets and cards, animation never blocks input or navigation, respects system animator scale and reduced motion, no jank during scroll. If it cannot be smooth, simplify it, do not ship stutter.
+
+6. OPTIMIZATION, THE BROWSER MUST FEEL FAST
+- Startup: homepage interactive immediately, engine created lazily on first page, no heavy work on the main thread at launch. Measure and report cold start approach in audit.
+- Tabs: inactive sessions throttled and suspended where GeckoView allows, thumbnails captured once and cached with a bounded cache, private tabs never captured. Closing tabs releases sessions.
+- Scrolling and animation must hold 60fps on a mid-range phone: no recomposition storms, remember and derivedStateOf where needed, stable lists with keys, no bitmap work on the main thread.
+- Memory: cap caches, release page resources on tab close, no leaked activities or sessions on rotation and backgrounding.
+- Network: DoH on, tracking protection on, ad blocking on, so pages load lighter. Report what is enabled by default in audit.
+
+7. PROFESSIONAL GAPS, FIX ALL OF THESE TOO
+- Fullscreen video on all sites: immersive bars, orientation follows video aspect, exit restores portrait and chrome, back exits fullscreen first, one state machine, aspect never rotates outside fullscreen.
+- Background play with media notification (play, pause, stop), picture-in-picture from fullscreen.
+- Long-press link menu: Open in new tab, Open in new tab in group, Open in another group, Open in private tab, Copy, Share, Download. Link opens never popup keyboard or address bar.
+- Chrome-style tab groups, built for fast switching, exactly like Chrome on Android:
+  - A group strip sits directly above the address bar whenever the active tab is in a group: one filled pill per group tab, showing favicon and short title, active tab pill filled with the group color, inactive pills muted. The strip scrolls horizontally when tabs overflow, and auto-scrolls to keep the active tab visible.
+  - Tapping a pill switches to that tab instantly, with a smooth slide and fade transition in the direction of the switch. No tab switcher needed for in-group switching.
+  - Swipe left or right on the address bar switches to the previous or next tab in the group, with the pill highlight following the gesture. At group ends, swipe stops with a subtle bounce, it does not jump to another group.
+  - Long-press a pill: Close tab, Remove from group, Move to another group, Duplicate. Drag a pill to reorder tabs inside the group, with lift animation and haptic tick.
+  - The group chip at the start of the strip shows group color dot, name and count. Tap opens the tab switcher scrolled to that group. Long-press edits name and color, or ungroups all tabs. A plus button at the end of the strip opens a new tab inside the same group, quietly, no keyboard popup.
+  - Closing the active group tab moves to the nearest remaining tab in the same group, never to a random tab. Closing the last tab of a group removes the group and strip with a collapse animation.
+  - In the tab switcher, groups are colored sections with header pill, count badge, collapse and expand animation, member cards carry group color strip and border, active group marked clearly.
+  - Open in new tab in group from long-press link adds the tab right after the current one in the same group and shows it in the strip immediately. Groups, order and active tab persist across app restarts.
+- Address bar tap selects whole URL, second tap places cursor, typing never resets.
+- Private tabs fully isolated, no history, no thumbnails, distinct theme, screenshot protection.
+- WebRTC off by default with Settings toggle and warning. Privacy level Balanced and Strict. DoH provider selectable. Shield shows blocked tracker count per tab.
+- Downloads with progress, open and share actions, cookie-aware. File upload picker works. External links (tel, mailto, intent) open the right app.
+- Find in page, desktop mode, text zoom, reader mode, translate, QR scan, voice search, share, copy link: every menu item must work for real or be removed.
+- Error pages: offline, DNS failure, HTTPS failure, each with retry and plain explanation, never a raw exception as the main text.
+- Permissions: location, camera, microphone, notifications asked in context with site name, remembered per site, manageable in Settings.
+- Add-ons: real Firefox add-on list, enable, disable, uninstall, one-tap uBlock Origin. No fake extension UI.
+- Settings: every row works and persists, search engine choice, theme choice (Deep Space, Nebula, Lunar Light, AMOLED, dynamic color), clear browsing data with real effect, about shows real GeckoView version.
+- Accessibility and polish: content descriptions on icons, text scales with system font size, touch targets 48dp, no clipped text at large font, dark and light themes both finished.
+- No em dash anywhere. No emoji as UI decoration. No demo data, sample bookmarks, or placeholder text anywhere.
+
+FINAL AUDIT, REQUIRED
+Re-read changed files, then report in short lines, PASS only where code proves it, UNVERIFIED where only a phone can prove it:
+1. URL bar inset method, and how YouTube bottom navigation stays visible.
+2. Home button location and behavior, Settings path from all five states.
+3. Shortcut favicon loading and caching, astronomy card location and calculation source.
+4. Animation list actually implemented, with durations.
+5. Optimization measures and default privacy settings.
+6. Each item in section 7: PASS, FAIL or UNVERIFIED with file names.
+7. Anything still broken, honestly.

@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,9 +36,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -60,9 +66,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +79,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,22 +95,39 @@ import com.example.core.TabGroup
 import com.example.ui.components.AstronomyEmptyState
 import com.example.ui.components.EmptyIllustrationKind
 import com.example.ui.components.LumaMotion
+import com.example.ui.components.SiteFavicon
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LumaSpace
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
+
+private object ThumbnailMemoryCache {
+    private val cache = LruCache<String, Bitmap>(16)
+
+    fun get(path: String): Bitmap? = cache.get(path)
+
+    fun put(path: String, bitmap: Bitmap) {
+        cache.put(path, bitmap)
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TabSwitcherScreen(
     cluster: TabClusterState,
     initialPrivate: Boolean,
+    focusGroupId: String? = null,
     onSelectTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
     onCloseTab: (String) -> Unit,
     onCloseOthers: (String) -> Unit,
     onDuplicateTab: (String) -> Unit,
     onTogglePin: (String) -> Unit,
+    onMoveTabToGroup: (String) -> Unit,
     onToggleGroupCollapse: (String) -> Unit,
     onEditGroup: (TabGroup) -> Unit,
     onOpenSettings: () -> Unit,
@@ -105,7 +135,15 @@ fun TabSwitcherScreen(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
-    var showPrivateSection by remember { mutableStateOf(initialPrivate) }
+    var showPrivateSection by remember(initialPrivate, focusGroupId) {
+        mutableStateOf(
+            if (focusGroupId != null) {
+                cluster.groups.firstOrNull { it.id == focusGroupId }?.isPrivate ?: initialPrivate
+            } else {
+                initialPrivate
+            }
+        )
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -221,7 +259,23 @@ fun TabSwitcherScreen(
                         }
                     } else {
                         val renderedEntries = buildGridEntries(modeTabs, modeGroups, cluster.activeTabId)
+                        val gridState = rememberLazyGridState()
+                        LaunchedEffect(focusGroupId, isPrivateTab, renderedEntries.size) {
+                            if (focusGroupId != null) {
+                                val targetIndex = renderedEntries.indexOfFirst {
+                                    it is SwitcherGridEntry.GroupHeader && it.group.id == focusGroupId
+                                }
+                                if (targetIndex >= 0) {
+                                    try {
+                                        gridState.animateScrollToItem(targetIndex)
+                                    } catch (_: Throwable) {}
+                                }
+                            }
+                        }
+
+                        val hasOtherGroups = modeGroups.size > 1
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Fixed(2),
                             contentPadding = PaddingValues(
                                 start = LumaSpace.lg,
@@ -259,9 +313,12 @@ fun TabSwitcherScreen(
                                                 tab = entry.tab,
                                                 group = entry.group,
                                                 isActive = entry.tab.id == cluster.activeTabId,
+                                                canMoveToGroup = hasOtherGroups || (entry.group == null && modeGroups.isNotEmpty()),
+                                                reducedMotion = reducedMotion,
                                                 onSelect = { onSelectTab(entry.tab.id) },
                                                 onClose = { onCloseTab(entry.tab.id) },
                                                 onPin = { onTogglePin(entry.tab.id) },
+                                                onMoveToGroup = { onMoveTabToGroup(entry.tab.id) },
                                                 onDuplicate = { onDuplicateTab(entry.tab.id) },
                                                 onCloseOthers = { onCloseOthers(entry.tab.id) },
                                                 modifier = Modifier.animateItem(
@@ -432,28 +489,61 @@ private fun TabPreviewCard(
     tab: BrowserTab,
     group: TabGroup?,
     isActive: Boolean,
+    canMoveToGroup: Boolean,
+    reducedMotion: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit,
     onPin: () -> Unit,
+    onMoveToGroup: () -> Unit,
     onDuplicate: () -> Unit,
     onCloseOthers: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 88.dp.toPx() }
+    val swipeOffsetX = remember(tab.id) { Animatable(0f) }
+    var tickedThreshold by remember(tab.id) { mutableStateOf(false) }
+
     val borderColor = when {
         group != null -> Color(group.color.argb)
         isActive -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.outline
     }
 
-    val thumbnailBitmap = remember(tab.thumbnailPath, tab.isPrivate) {
-        if (tab.isPrivate || tab.thumbnailPath.isNullOrBlank()) null
-        else SafeUtils.safeCall("TabPreviewCard", null) {
-            val f = File(tab.thumbnailPath)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+    val thumbnailBitmap by produceState<Bitmap?>(
+        initialValue = if (tab.isPrivate || tab.thumbnailPath.isNullOrBlank()) null else ThumbnailMemoryCache.get(tab.thumbnailPath),
+        key1 = tab.thumbnailPath,
+        key2 = tab.isPrivate
+    ) {
+        if (tab.isPrivate || tab.thumbnailPath.isNullOrBlank()) {
+            value = null
+        } else {
+            val cached = ThumbnailMemoryCache.get(tab.thumbnailPath)
+            if (cached != null) {
+                value = cached
+            } else {
+                value = withContext(Dispatchers.IO) {
+                    SafeUtils.safeCall("TabPreviewCard", null) {
+                        val f = File(tab.thumbnailPath)
+                        if (f.exists()) {
+                            BitmapFactory.decodeFile(f.absolutePath)?.also { bmp ->
+                                ThumbnailMemoryCache.put(tab.thumbnailPath, bmp)
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }
         }
     }
+
+    val cardAlpha = (1f - (abs(swipeOffsetX.value) / (dismissThresholdPx * 2.1f))).coerceIn(0.25f, 1f)
+    val cardRotation = (swipeOffsetX.value / (dismissThresholdPx * 1.4f)).coerceIn(-1f, 1f) * 8f
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -461,6 +551,44 @@ private fun TabPreviewCard(
         modifier = modifier
             .fillMaxWidth()
             .height(186.dp)
+            .graphicsLayer {
+                translationX = swipeOffsetX.value
+                rotationZ = cardRotation
+                alpha = cardAlpha
+            }
+            .pointerInput(tab.id) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            val dist = swipeOffsetX.value
+                            if (abs(dist) >= dismissThresholdPx) {
+                                val target = if (dist > 0) dismissThresholdPx * 3f else -dismissThresholdPx * 3f
+                                swipeOffsetX.animateTo(target, LumaMotion.spec(reducedMotion, 160))
+                                onClose()
+                            } else {
+                                tickedThreshold = false
+                                swipeOffsetX.animateTo(0f, LumaMotion.springCard(reducedMotion))
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        tickedThreshold = false
+                        scope.launch {
+                            swipeOffsetX.animateTo(0f, LumaMotion.springCard(reducedMotion))
+                        }
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        val next = swipeOffsetX.value + dragAmount
+                        if (!tickedThreshold && abs(next) >= dismissThresholdPx) {
+                            tickedThreshold = true
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        } else if (tickedThreshold && abs(next) < dismissThresholdPx) {
+                            tickedThreshold = false
+                        }
+                        scope.launch { swipeOffsetX.snapTo(next) }
+                    }
+                )
+            }
             .pressScale(interaction, pressedScale = 0.97f)
             .border(
                 width = if (isActive || group != null) 1.5.dp else 1.dp,
@@ -484,7 +612,7 @@ private fun TabPreviewCard(
                 )
             }
 
-            // Card Header with guaranteed single-line title + host and reachable actions
+            // Card Header with favicon, title + host and reachable actions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -492,17 +620,32 @@ private fun TabPreviewCard(
                     .padding(start = 10.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = when {
-                        tab.isPinned -> Icons.Rounded.PushPin
-                        tab.isPrivate -> Icons.Rounded.VisibilityOff
-                        else -> Icons.Rounded.Public
-                    },
-                    contentDescription = null,
-                    tint = if (tab.isPinned || isActive) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp)
-                )
+                when {
+                    tab.isPinned -> Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    tab.isPrivate -> Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    tab.isHomepage -> Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    else -> SiteFavicon(
+                        url = tab.url,
+                        title = tab.title,
+                        size = 16.dp,
+                        cornerRadius = 4.dp
+                    )
+                }
                 Spacer(modifier = Modifier.width(6.dp))
 
                 Column(
@@ -546,6 +689,13 @@ private fun TabPreviewCard(
                             text = { Text(if (tab.isPinned) "Unpin tab" else "Pin tab") },
                             onClick = { menuExpanded = false; onPin() }
                         )
+                        if (canMoveToGroup) {
+                            DropdownMenuItem(
+                                text = { Text("Move to group") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) },
+                                onClick = { menuExpanded = false; onMoveToGroup() }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Duplicate") },
                             leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
@@ -579,7 +729,7 @@ private fun TabPreviewCard(
             ) {
                 if (thumbnailBitmap != null) {
                     Image(
-                        bitmap = thumbnailBitmap.asImageBitmap(),
+                        bitmap = thumbnailBitmap!!.asImageBitmap(),
                         contentDescription = tab.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -589,12 +739,21 @@ private fun TabPreviewCard(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(12.dp)
                     ) {
-                        Icon(
-                            imageVector = if (tab.isPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.size(26.dp)
-                        )
+                        if (tab.isPrivate || tab.isHomepage) {
+                            Icon(
+                                imageVector = if (tab.isPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        } else {
+                            SiteFavicon(
+                                url = tab.url,
+                                title = tab.title,
+                                size = 32.dp,
+                                cornerRadius = 8.dp
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = if (tab.isHomepage) "Home" else tab.host,

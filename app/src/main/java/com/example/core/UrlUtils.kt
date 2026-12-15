@@ -216,6 +216,18 @@ object UrlUtils {
         return clean + ext
     }
 
+    fun buildFaviconUrl(url: String): String {
+        if (!isHttpOrHttps(url)) return ""
+        val host = extractRawHost(url)
+        if (host.isBlank()) return ""
+        val encoded = try {
+            URLEncoder.encode(host, StandardCharsets.UTF_8.name())
+        } catch (_: Throwable) {
+            host
+        }
+        return "https://www.google.com/s2/favicons?domain=$encoded&sz=128"
+    }
+
     fun buildTranslateUrl(targetUrl: String, targetLang: String = "en"): String {
         val encoded = try {
             URLEncoder.encode(targetUrl, StandardCharsets.UTF_8.name())

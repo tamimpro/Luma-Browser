@@ -14,7 +14,8 @@ data class SitePermissionRequest(
     val title: String,
     val host: String,
     val permissionLabel: String,
-    val onDecision: (Boolean) -> Unit
+    val isPrivate: Boolean = false,
+    val onDecision: (allow: Boolean, remember: Boolean) -> Unit
 )
 
 sealed interface WebPromptRequest {

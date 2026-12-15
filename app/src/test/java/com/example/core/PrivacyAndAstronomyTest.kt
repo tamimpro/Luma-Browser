@@ -41,4 +41,16 @@ class PrivacyAndAstronomyTest {
         assertTrue(snapshot.nextEvent.daysAway >= 0)
         assertEquals("Dhaka", snapshot.locationLabel)
     }
+
+    @Test
+    fun `default timezone location produces local morning sunrise and evening sunset`() {
+        val dhakaNoon = ZonedDateTime.of(2026, 4, 15, 12, 0, 0, 0, ZoneId.of("Asia/Dhaka"))
+        val snapshot = AstronomyCalculator.compute(now = dhakaNoon)
+        assertFalse(snapshot.usingGpsLocation)
+        assertTrue(snapshot.locationLabel.contains("Dhaka"))
+        val riseHour = snapshot.sunriseTime.substringBefore(":").toInt()
+        val setHour = snapshot.sunsetTime.substringBefore(":").toInt()
+        assertTrue("Expected morning sunrise, got ${snapshot.sunriseTime}", riseHour in 4..8)
+        assertTrue("Expected evening sunset, got ${snapshot.sunsetTime}", setHour in 16..20)
+    }
 }
