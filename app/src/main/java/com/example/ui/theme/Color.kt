@@ -2,10 +2,13 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Deep Space (Default cohesive dark palette with one celestial accent)
-val DeepSpaceBg = Color(0xFF070B16)
-val DeepSpaceSurface = Color(0xFF0F1526)
-val DeepSpaceSurfaceHigh = Color(0xFF172038)
+// Canonical Brand Navy matching the LumaBrowser logo background (#00000C)
+val LumaBrandNavy = Color(0xFF00000C)
+
+// Deep Space (Default cohesive dark palette matching the logo deep navy)
+val DeepSpaceBg = LumaBrandNavy
+val DeepSpaceSurface = Color(0xFF0B1020)
+val DeepSpaceSurfaceHigh = Color(0xFF141C32)
 val DeepSpacePrimary = Color(0xFF7C9BFF)
 val DeepSpaceSecondary = Color(0xFF9FB4E8)
 val DeepSpaceTertiary = Color(0xFFC8D4EE)

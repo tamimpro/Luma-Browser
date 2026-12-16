@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:gravity="center">
+        <shape android:shape="rectangle">
+            <solid android:color="#00000C" />
+        </shape>
+    </item>
+    <item
+        android:width="169dp"
+        android:height="169dp"
+        android:drawable="@drawable/ic_luma_logo"
+        android:gravity="center" />
+</layer-list>

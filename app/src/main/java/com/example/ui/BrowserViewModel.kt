@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.ColdStartOpeningTracker
 import com.example.LumaApplication
 import com.example.core.AddressBarFocusPolicy
 import com.example.core.AddressBarState
@@ -73,6 +74,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
@@ -105,6 +107,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
+
+    private val _tabsRestored = MutableStateFlow(false)
+
+    val homeReady: StateFlow<Boolean> = combine(_settingsLoaded, _tabsRestored) { settingsOk, tabsOk ->
+        settingsOk && tabsOk
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val settingsReady = CompletableDeferred<BrowserSettings>()
 
@@ -190,10 +198,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isScrollAtTop = MutableStateFlow(true)
     val isScrollAtTop: StateFlow<Boolean> = _isScrollAtTop.asStateFlow()
 
-    private val _splashFinished = MutableStateFlow(false)
-    val splashFinished: StateFlow<Boolean> = _splashFinished.asStateFlow()
+    private val _openingFinished = MutableStateFlow(ColdStartOpeningTracker.hasPlayedOpening)
+    val openingFinished: StateFlow<Boolean> = _openingFinished.asStateFlow()
 
-    private val _homepageEntrancePlayed = MutableStateFlow(false)
+    private val _homepageEntrancePlayed = MutableStateFlow(ColdStartOpeningTracker.hasPlayedOpening)
     val homepageEntrancePlayed: StateFlow<Boolean> = _homepageEntrancePlayed.asStateFlow()
 
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
@@ -243,24 +251,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            repository.seedDefaultShortcutsIfNeeded()
-            repository.seedDefaultSiteSettingsIfNeeded()
-            if (CrashHandler.consumeClearTabsOnLaunch(app)) {
-                repository.clearPersistedTabsOnCrashReset()
-            } else {
-                val restored = repository.restoreNormalTabsAndGroups()
-                if (restored != null && restored.tabs.isNotEmpty()) {
-                    _clusterState.value = restored
-                    val active = restored.tabs.firstOrNull { it.id == restored.activeTabId }
-                    _addressBar.value = if (active == null || active.isHomepage) {
-                        AddressBarFocusPolicy.onHomepageShown()
-                    } else {
-                        AddressBarFocusPolicy.onNavigationCommitted(AddressBarState(), active.url)
-                    }
-                    if (active != null && !active.isHomepage && active.url.isNotBlank()) {
-                        loadUrlWhenSettingsReady(active, active.url, setActive = true)
+            try {
+                repository.seedDefaultShortcutsIfNeeded()
+                repository.seedDefaultSiteSettingsIfNeeded()
+                if (CrashHandler.consumeClearTabsOnLaunch(app)) {
+                    repository.clearPersistedTabsOnCrashReset()
+                } else {
+                    val restored = repository.restoreNormalTabsAndGroups()
+                    if (restored != null && restored.tabs.isNotEmpty()) {
+                        _clusterState.value = restored
+                        val active = restored.tabs.firstOrNull { it.id == restored.activeTabId }
+                        _addressBar.value = if (active == null || active.isHomepage) {
+                            AddressBarFocusPolicy.onHomepageShown()
+                        } else {
+                            AddressBarFocusPolicy.onNavigationCommitted(AddressBarState(), active.url)
+                        }
+                        if (active != null && !active.isHomepage && active.url.isNotBlank()) {
+                            loadUrlWhenSettingsReady(active, active.url, setActive = true)
+                        }
                     }
                 }
+            } finally {
+                _tabsRestored.value = true
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -276,8 +288,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun markSplashFinished() {
-        _splashFinished.value = true
+    fun markOpeningFinished() {
+        ColdStartOpeningTracker.markPlayed()
+        _openingFinished.value = true
     }
 
     fun markHomepageEntrancePlayed() {

@@ -3,6 +3,7 @@ package com.example
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -107,7 +108,7 @@ import com.example.ui.BrowserViewModel
 import com.example.ui.components.FloatingAddressBar
 import com.example.ui.components.GeckoSurfaceContainer
 import com.example.ui.components.LumaMotion
-import com.example.ui.components.LumaSplashOverlay
+import com.example.ui.components.LumaOpeningAnimation
 import com.example.ui.components.MenuChromeButton
 import com.example.ui.components.TabCountPillButton
 import com.example.ui.components.rememberReducedMotion
@@ -148,7 +149,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Instant handoff from the Android 12+ system splash Frame 0 to our Compose animation
+            // at the exact same #00000C background and 169dp centered logo with zero jump or flash.
+            SafeUtils.safeRun("SplashHandoff") {
+                splashScreen.setOnExitAnimationListener { splashView ->
+                    splashView.remove()
+                }
+            }
+        }
         enableEdgeToEdge()
+        applyBrandTaskDescription()
         handleIncomingIntent(intent)
 
         lifecycleScope.launch {
@@ -160,11 +171,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val cluster by viewModel.clusterState.collectAsStateWithLifecycle()
+            val openingFinished by viewModel.openingFinished.collectAsStateWithLifecycle()
             val activeTab = cluster.tabs.firstOrNull { it.id == cluster.activeTabId } ?: cluster.tabs.firstOrNull()
             val isPrivate = activeTab?.isPrivate == true
 
             val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
-            val useLightBars = !isPrivate && (
+            val useLightBars = openingFinished && !isPrivate && (
                 settings.themeMode == com.example.core.LumaThemeMode.LUNAR_LIGHT ||
                     (settings.themeMode == com.example.core.LumaThemeMode.DYNAMIC && !isSystemDark)
                 )
@@ -256,9 +268,39 @@ class MainActivity : ComponentActivity() {
             if (intent == null) return@safeRun
             if (intent.action == Intent.ACTION_VIEW) {
                 val url = intent.dataString ?: return@safeRun
-                viewModel.markSplashFinished()
+                viewModel.markOpeningFinished()
                 viewModel.markHomepageEntrancePlayed()
                 viewModel.openUrlInActiveTab(url)
+            }
+        }
+    }
+
+    private fun applyBrandTaskDescription() {
+        SafeUtils.safeRun("TaskDescription") {
+            val label = getString(R.string.app_name)
+            val brandColor = 0xFF00000C.toInt()
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    setTaskDescription(
+                        ActivityManager.TaskDescription.Builder()
+                            .setLabel(label)
+                            .setIcon(R.mipmap.ic_launcher)
+                            .setPrimaryColor(brandColor)
+                            .build()
+                    )
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    @Suppress("DEPRECATION")
+                    setTaskDescription(
+                        ActivityManager.TaskDescription(label, R.mipmap.ic_launcher, brandColor)
+                    )
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    setTaskDescription(
+                        ActivityManager.TaskDescription(label, null, brandColor)
+                    )
+                }
             }
         }
     }
@@ -407,8 +449,13 @@ private fun LumaBrowserRoot(
     val astronomy by viewModel.astronomy.collectAsStateWithLifecycle()
     val tabSwitchDirection by viewModel.tabSwitchDirection.collectAsStateWithLifecycle()
     val isScrollAtTop by viewModel.isScrollAtTop.collectAsStateWithLifecycle()
-    val splashFinished by viewModel.splashFinished.collectAsStateWithLifecycle()
+    val openingFinished by viewModel.openingFinished.collectAsStateWithLifecycle()
+    val homeReady by viewModel.homeReady.collectAsStateWithLifecycle()
     val homepageEntrancePlayed by viewModel.homepageEntrancePlayed.collectAsStateWithLifecycle()
+    var openingExitStarted by remember { mutableStateOf(openingFinished) }
+    LaunchedEffect(openingFinished) {
+        if (openingFinished) openingExitStarted = true
+    }
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
 
@@ -574,7 +621,8 @@ private fun LumaBrowserRoot(
         }
     }
 
-    val showBottomChrome = splashFinished &&
+    val homeRevealed = openingExitStarted || openingFinished
+    val showBottomChrome = homeRevealed &&
         !fullscreenState.isFullscreen &&
         !isInPipMode &&
         activePanel == ActivePanel.None &&
@@ -603,7 +651,7 @@ private fun LumaBrowserRoot(
                             themeMode = settings.themeMode,
                             astronomy = astronomy,
                             shortcuts = shortcuts,
-                            entranceReady = splashFinished,
+                            entranceReady = homeRevealed,
                             playEntranceAnimation = !homepageEntrancePlayed,
                             onEntranceAnimationPlayed = { viewModel.markHomepageEntrancePlayed() },
                             onTapSearch = { viewModel.onTapAddressBar() },
@@ -1089,10 +1137,12 @@ private fun LumaBrowserRoot(
                 }
             }
 
-            LumaSplashOverlay(
-                visible = !splashFinished,
+            LumaOpeningAnimation(
+                visible = !openingFinished,
+                homeReady = homeReady,
                 reducedMotion = reducedMotion,
-                onFinished = { viewModel.markSplashFinished() }
+                onExitPhaseStarted = { openingExitStarted = true },
+                onFinished = { viewModel.markOpeningFinished() }
             )
         }
     }

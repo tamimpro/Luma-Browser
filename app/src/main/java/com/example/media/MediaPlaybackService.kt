@@ -267,7 +267,7 @@ class MediaPlaybackService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(info.title.ifBlank { "Playing Media" })
             .setContentText(info.artist.ifBlank { "LumaBrowser" })
-            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setSmallIcon(R.drawable.ic_stat_luma)
             .setLargeIcon(info.artwork)
             .setContentIntent(openIntent)
             .setOngoing(info.isPlaying)

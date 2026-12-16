@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,6 +86,7 @@ import com.example.data.SiteSettingsEntity
 import com.example.engine.AddonInfo
 import com.example.engine.GeckoEngineManager
 import com.example.ui.components.pressScale
+import com.example.ui.theme.LumaBrandNavy
 import com.example.ui.theme.LumaSpace
 import com.example.update.AppUpdateState
 import com.example.update.AppUpdater
@@ -1084,12 +1086,14 @@ fun AboutScreen(onBack: () -> Unit) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(
-                            painter = painterResource(id = R.drawable.ic_luma_emblem_1797307442693),
+                            painter = painterResource(id = R.drawable.ic_luma_logo),
                             contentDescription = "LumaBrowser logo",
-                            contentScale = ContentScale.Crop,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .size(52.dp)
+                                .size(56.dp)
+                                .aspectRatio(1f)
                                 .clip(RoundedCornerShape(14.dp))
+                                .background(LumaBrandNavy)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column {
