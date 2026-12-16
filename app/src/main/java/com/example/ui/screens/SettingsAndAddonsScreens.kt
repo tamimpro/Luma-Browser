@@ -484,7 +484,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Dns
                 ) {
                     Text(
-                        text = "Encrypted Client Hello (ECH) is active. DNS-over-HTTPS bypasses DNS and SNI blocking with automatic fallback if unreachable. It does not hide your IP address like a VPN.",
+                        text = "DoH-only mode with IP bootstrap and strict Encrypted Client Hello (ECH) is active. If one DoH server fails, LumaBrowser retries an alternate DoH server instead of silently leaking to ISP DNS. DoH and ECH bypass DNS and SNI blocking, but they do not hide your IP address like a VPN, so IP-blocked sites will still fail to connect.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -42,38 +42,52 @@ enum class DohProvider(
     val id: String,
     val displayName: String,
     val dohUri: String,
+    val bootstrapAddress: String,
     val description: String
 ) {
     CLOUDFLARE(
         id = "cloudflare",
         displayName = "Cloudflare",
         dohUri = "https://mozilla.cloudflare-dns.com/dns-query",
-        description = "Fast global DNS-over-HTTPS with automatic fallback if unreachable."
+        bootstrapAddress = "1.1.1.1",
+        description = "Fast DoH-only resolver (IP bootstrap 1.1.1.1) with automatic switch to Quad9 if unreachable."
     ),
     QUAD9(
         id = "quad9",
         displayName = "Quad9",
         dohUri = "https://dns.quad9.net/dns-query",
-        description = "Non-profit security-focused DNS-over-HTTPS resolver."
+        bootstrapAddress = "9.9.9.9",
+        description = "Non-profit security-focused DoH-only resolver (IP bootstrap 9.9.9.9)."
     ),
     NEXTDNS(
         id = "nextdns",
         displayName = "NextDNS",
         dohUri = "https://firefox.dns.nextdns.io/",
-        description = "Privacy-oriented DNS-over-HTTPS resolver."
+        bootstrapAddress = "45.90.28.0",
+        description = "Privacy-oriented DoH-only resolver (IP bootstrap 45.90.28.0)."
     ),
     CUSTOM(
         id = "custom",
         displayName = "Custom",
         dohUri = "",
-        description = "Use your own HTTPS DNS resolver endpoint."
+        bootstrapAddress = "",
+        description = "Use your own HTTPS DNS resolver endpoint in DoH-only mode."
     ),
     OFF(
         id = "off",
         displayName = "Off",
         dohUri = "",
+        bootstrapAddress = "",
         description = "Use the system network DNS resolver."
     );
+
+    fun alternateProvider(): DohProvider = when (this) {
+        CLOUDFLARE -> QUAD9
+        QUAD9 -> CLOUDFLARE
+        NEXTDNS -> CLOUDFLARE
+        CUSTOM -> CLOUDFLARE
+        OFF -> OFF
+    }
 
     companion object {
         fun fromId(id: String?): DohProvider = entries.firstOrNull { it.id == id } ?: CLOUDFLARE

@@ -48,7 +48,11 @@ sealed interface AppUpdateState {
         val apkFile: File,
         val needsUnknownAppsPermission: Boolean
     ) : AppUpdateState
-    data class Error(val message: String, val canRetry: Boolean = true) : AppUpdateState
+    data class Error(
+        val message: String,
+        val canRetry: Boolean = true,
+        val directDownloadUrl: String? = null
+    ) : AppUpdateState
 }
 
 sealed interface ReleaseCheckOutcome {
@@ -64,7 +68,23 @@ sealed interface ReleaseCheckOutcome {
 sealed interface ApkDownloadOutcome {
     data class Success(val file: File) : ApkDownloadOutcome
     data object Cancelled : ApkDownloadOutcome
-    data class Failure(val message: String) : ApkDownloadOutcome
+    data class Failure(
+        val message: String,
+        val directDownloadUrl: String? = null
+    ) : ApkDownloadOutcome
+}
+
+sealed interface ApkVerifyResult {
+    data object Valid : ApkVerifyResult
+    data class InvalidPackage(val message: String) : ApkVerifyResult
+    data class SigningMismatch(val message: String) : ApkVerifyResult
+    data class SigningUnreadable(val message: String) : ApkVerifyResult
+}
+
+internal sealed interface ApkTransferResult {
+    data class Completed(val file: File, val bytesWritten: Long) : ApkTransferResult
+    data object Cancelled : ApkTransferResult
+    data class Failed(val message: String) : ApkTransferResult
 }
 
 object AppUpdater {
@@ -83,6 +103,7 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val MAX_REDIRECTS = 6
+    private const val MAX_DOWNLOAD_ATTEMPTS = 3
 
     private val userAgent: String
         get() = "LumaBrowser/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${BuildConfig.APPLICATION_ID})"
@@ -96,7 +117,7 @@ object AppUpdater {
 
     /**
      * Parses version.json published directly in the GitHub release assets:
-     * {"versionCode": 5, "versionName": "1.0.4", "apk": "https://...", "commit": "..."}
+     * {"versionCode": 8, "versionName": "1.0.7", "apk": "https://...", "commit": "..."}
      */
     fun parseAndEvaluateVersionJson(
         jsonBody: String,
@@ -171,6 +192,7 @@ object AppUpdater {
             conn = openHttpWithRedirects(
                 startUrl = url,
                 ifNoneMatch = useEtag,
+                rangeStartBytes = null,
                 allowLoopbackHttp = allowLoopbackHttp
             ) ?: return ReleaseCheckOutcome.Failure("Could not reach update server. Check your connection and retry.")
 
@@ -253,87 +275,221 @@ object AppUpdater {
         updateDir.listFiles()?.forEach { old -> SafeUtils.safeRun(TAG) { old.delete() } }
         val targetFile = File(updateDir, EXPECTED_ASSET_NAME)
 
-        var activeConn: HttpURLConnection? = null
-        try {
-            activeConn = openHttpWithRedirects(
-                startUrl = release.downloadUrl,
-                ifNoneMatch = null,
-                allowLoopbackHttp = false
-            ) ?: return@withContext ApkDownloadOutcome.Failure("Download blocked because of an unsafe or invalid redirect.")
-
-            val code = activeConn.responseCode
-            if (code !in 200..299) {
-                return@withContext ApkDownloadOutcome.Failure("Failed to download update file. Please retry.")
-            }
-
-            val contentLength = activeConn.contentLengthLong.takeIf { it > 0L } ?: -1L
-            val reportedTotal = if (contentLength > 0L) contentLength else release.sizeBytes
-            var downloaded = 0L
-
-            activeConn.inputStream.use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var lastEmitMs = 0L
-                    while (true) {
-                        if (cancelled.get()) {
-                            SafeUtils.safeRun(TAG) { targetFile.delete() }
-                            return@withContext ApkDownloadOutcome.Cancelled
-                        }
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmitMs >= 120L) {
-                            onProgress(downloaded, reportedTotal)
-                            lastEmitMs = now
-                        }
-                    }
-                    output.flush()
-                }
-            }
-            onProgress(downloaded, if (reportedTotal > 0L) reportedTotal else downloaded)
-
-            if (cancelled.get()) {
-                SafeUtils.safeRun(TAG) { targetFile.delete() }
-                return@withContext ApkDownloadOutcome.Cancelled
-            }
-
-            if (targetFile.length() <= 0L) {
-                SafeUtils.safeRun(TAG) { targetFile.delete() }
-                return@withContext ApkDownloadOutcome.Failure("Downloaded update file was empty. Please retry.")
-            }
-
-            if (contentLength > 0L && targetFile.length() != contentLength) {
-                SafeUtils.safeRun(TAG) { targetFile.delete() }
-                return@withContext ApkDownloadOutcome.Failure("Downloaded file was incomplete. Please retry.")
-            }
-
-            val verifyError = verifyDownloadedApkMatchesApp(context, targetFile)
-            if (verifyError != null) {
-                SafeUtils.safeRun(TAG) { targetFile.delete() }
-                return@withContext ApkDownloadOutcome.Failure(verifyError)
-            }
-
-            ApkDownloadOutcome.Success(targetFile)
-        } catch (_: UnknownHostException) {
-            SafeUtils.safeRun(TAG) { targetFile.delete() }
-            ApkDownloadOutcome.Failure("Network disconnected while downloading the update.")
-        } catch (_: SocketTimeoutException) {
-            SafeUtils.safeRun(TAG) { targetFile.delete() }
-            ApkDownloadOutcome.Failure("Download timed out. Please retry.")
-        } catch (t: Throwable) {
-            SafeUtils.safeLog(TAG, "APK download failed", t)
-            SafeUtils.safeRun(TAG) { targetFile.delete() }
-            ApkDownloadOutcome.Failure("Download failed without altering your installed browser.")
-        } finally {
-            activeConn?.disconnect()
+        when (
+            val transfer = downloadApkToFile(
+                url = release.downloadUrl,
+                targetFile = targetFile,
+                expectedReleaseSizeBytes = release.sizeBytes,
+                cancelled = cancelled,
+                allowLoopbackHttp = false,
+                onProgress = onProgress
+            )
+        ) {
+            ApkTransferResult.Cancelled -> return@withContext ApkDownloadOutcome.Cancelled
+            is ApkTransferResult.Failed -> return@withContext ApkDownloadOutcome.Failure(
+                message = transfer.message,
+                directDownloadUrl = release.downloadUrl
+            )
+            is ApkTransferResult.Completed -> Unit
         }
+
+        when (val verify = verifyDownloadedApkMatchesApp(context, targetFile)) {
+            ApkVerifyResult.Valid -> ApkDownloadOutcome.Success(targetFile)
+            is ApkVerifyResult.InvalidPackage -> {
+                SafeUtils.safeRun(TAG) { targetFile.delete() }
+                ApkDownloadOutcome.Failure(
+                    message = verify.message,
+                    directDownloadUrl = release.downloadUrl
+                )
+            }
+            is ApkVerifyResult.SigningMismatch -> {
+                SafeUtils.safeRun(TAG) { targetFile.delete() }
+                ApkDownloadOutcome.Failure(
+                    message = verify.message,
+                    directDownloadUrl = null
+                )
+            }
+            is ApkVerifyResult.SigningUnreadable -> {
+                SafeUtils.safeRun(TAG) { targetFile.delete() }
+                ApkDownloadOutcome.Failure(
+                    message = verify.message,
+                    directDownloadUrl = release.downloadUrl
+                )
+            }
+        }
+    }
+
+    /**
+     * Downloads the APK to a temporary .part file with HTTP Range resume (206) or clean restart (200)
+     * on transient network drops, verifies final file size against server headers and version.json size
+     * when present, then moves the completed file into place.
+     */
+    internal fun downloadApkToFile(
+        url: String,
+        targetFile: File,
+        expectedReleaseSizeBytes: Long,
+        cancelled: AtomicBoolean,
+        allowLoopbackHttp: Boolean,
+        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit
+    ): ApkTransferResult {
+        val parent = targetFile.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val partFile = File(parent ?: targetFile.parentFile, "${targetFile.name}.part")
+        var lastError = "Download failed without altering your installed browser."
+
+        for (attempt in 1..MAX_DOWNLOAD_ATTEMPTS) {
+            if (cancelled.get()) {
+                SafeUtils.safeRun(TAG) { partFile.delete(); targetFile.delete() }
+                return ApkTransferResult.Cancelled
+            }
+            var activeConn: HttpURLConnection? = null
+            try {
+                val resumeOffset = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
+                activeConn = openHttpWithRedirects(
+                    startUrl = url,
+                    ifNoneMatch = null,
+                    rangeStartBytes = resumeOffset.takeIf { it > 0L },
+                    allowLoopbackHttp = allowLoopbackHttp
+                )
+                if (activeConn == null) {
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                    return ApkTransferResult.Failed("Download blocked because of an unsafe or invalid redirect.")
+                }
+
+                val code = activeConn.responseCode
+                if (code == 416) {
+                    // Range invalid (e.g. server file changed); restart cleanly.
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                    lastError = "Update file changed on server. Please retry."
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                    lastError = "Failed to download update file (HTTP $code). Please retry."
+                    continue
+                }
+
+                val isResuming = code == HttpURLConnection.HTTP_PARTIAL && resumeOffset > 0L
+                val responseLength = activeConn.contentLengthLong.takeIf { it > 0L } ?: -1L
+                val contentRangeTotal = parseContentRangeTotal(activeConn.getHeaderField("Content-Range"))
+                val serverTotalBytes = when {
+                    isResuming && contentRangeTotal > 0L -> contentRangeTotal
+                    isResuming && responseLength > 0L -> resumeOffset + responseLength
+                    !isResuming && responseLength > 0L -> responseLength
+                    else -> -1L
+                }
+                val expectedTotal = when {
+                    serverTotalBytes > 0L -> serverTotalBytes
+                    expectedReleaseSizeBytes > 0L -> expectedReleaseSizeBytes
+                    else -> -1L
+                }
+
+                var downloaded = if (isResuming) resumeOffset else 0L
+                if (!isResuming && partFile.exists()) {
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                }
+
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(partFile, isResuming).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var lastEmitMs = 0L
+                        while (true) {
+                            if (cancelled.get()) {
+                                SafeUtils.safeRun(TAG) { partFile.delete(); targetFile.delete() }
+                                return ApkTransferResult.Cancelled
+                            }
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 120L) {
+                                onProgress(downloaded, expectedTotal)
+                                lastEmitMs = now
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(downloaded, if (expectedTotal > 0L) expectedTotal else downloaded)
+
+                if (cancelled.get()) {
+                    SafeUtils.safeRun(TAG) { partFile.delete(); targetFile.delete() }
+                    return ApkTransferResult.Cancelled
+                }
+
+                val actualSize = partFile.length()
+                if (actualSize <= 0L) {
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                    lastError = "Downloaded update file was empty. Please retry."
+                    continue
+                }
+                if (serverTotalBytes > 0L && actualSize < serverTotalBytes) {
+                    lastError = "Downloaded file was incomplete. Please retry."
+                    if (attempt < MAX_DOWNLOAD_ATTEMPTS) continue
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                    return ApkTransferResult.Failed(lastError)
+                }
+                if (serverTotalBytes > 0L && actualSize > serverTotalBytes) {
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                    lastError = "Downloaded file size did not match server length. Please retry."
+                    continue
+                }
+                if (expectedReleaseSizeBytes > 0L && actualSize != expectedReleaseSizeBytes) {
+                    if (actualSize < expectedReleaseSizeBytes && attempt < MAX_DOWNLOAD_ATTEMPTS) {
+                        lastError = "Downloaded file was incomplete. Please retry."
+                        continue
+                    }
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                    return ApkTransferResult.Failed("Downloaded file size did not match version metadata. Please retry.")
+                }
+
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    SafeUtils.safeRun(TAG) { partFile.delete() }
+                }
+                return ApkTransferResult.Completed(targetFile, actualSize)
+            } catch (_: UnknownHostException) {
+                lastError = "Network disconnected while downloading the update."
+                if (attempt >= MAX_DOWNLOAD_ATTEMPTS) {
+                    SafeUtils.safeRun(TAG) { partFile.delete(); targetFile.delete() }
+                    return ApkTransferResult.Failed(lastError)
+                }
+            } catch (_: SocketTimeoutException) {
+                lastError = "Download timed out. Please retry."
+                if (attempt >= MAX_DOWNLOAD_ATTEMPTS) {
+                    SafeUtils.safeRun(TAG) { partFile.delete(); targetFile.delete() }
+                    return ApkTransferResult.Failed(lastError)
+                }
+            } catch (t: Throwable) {
+                SafeUtils.safeLog(TAG, "APK download attempt $attempt failed", t)
+                lastError = "Download interrupted without altering your installed browser."
+                if (attempt >= MAX_DOWNLOAD_ATTEMPTS) {
+                    SafeUtils.safeRun(TAG) { partFile.delete(); targetFile.delete() }
+                    return ApkTransferResult.Failed(lastError)
+                }
+            } finally {
+                activeConn?.disconnect()
+            }
+        }
+        SafeUtils.safeRun(TAG) { partFile.delete(); targetFile.delete() }
+        return ApkTransferResult.Failed(lastError)
+    }
+
+    internal fun parseContentRangeTotal(headerValue: String?): Long {
+        if (headerValue.isNullOrBlank()) return -1L
+        val totalPart = headerValue.substringAfter('/', "").trim()
+        return totalPart.toLongOrNull()?.takeIf { it > 0L } ?: -1L
     }
 
     private fun openHttpWithRedirects(
         startUrl: String,
         ifNoneMatch: String?,
+        rangeStartBytes: Long?,
         allowLoopbackHttp: Boolean
     ): HttpURLConnection? {
         var currentUrl = startUrl
@@ -355,6 +511,9 @@ object AppUpdater {
                 setRequestProperty("Accept", "application/json, */*")
                 if (!ifNoneMatch.isNullOrBlank()) {
                     setRequestProperty("If-None-Match", ifNoneMatch)
+                }
+                if (rangeStartBytes != null && rangeStartBytes > 0L) {
+                    setRequestProperty("Range", "bytes=$rangeStartBytes-")
                 }
             }
             val status = conn.responseCode
@@ -382,70 +541,125 @@ object AppUpdater {
      * Confirms the downloaded file is a readable Android APK with the exact same applicationId,
      * compatible versionCode (>= installed), and matching signing certificate SHA-256 so Android
      * preserves user data on upgrade.
+     *
+     * Sets sourceDir and publicSourceDir on the archive ApplicationInfo and falls back to
+     * GET_SIGNATURES so Android devices never report false signing mismatches when
+     * GET_SIGNING_CERTIFICATES returns empty for an archive APK.
      */
     @Suppress("DEPRECATION")
-    private fun verifyDownloadedApkMatchesApp(context: Context, apkFile: File): String? {
+    private fun verifyDownloadedApkMatchesApp(context: Context, apkFile: File): ApkVerifyResult {
         return try {
             val pm = context.packageManager
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val apkPath = apkFile.absolutePath
+            val primaryFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 PackageManager.GET_SIGNING_CERTIFICATES
             } else {
                 PackageManager.GET_SIGNATURES
             }
-            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
-                ?: return "Downloaded file is not a valid Android APK package."
+            val archiveInfo = pm.getPackageArchiveInfo(apkPath, primaryFlags)
+                ?: pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+                ?: return ApkVerifyResult.InvalidPackage("Downloaded file is not a valid Android APK package.")
 
-            if (archiveInfo.packageName != context.packageName) {
-                return "Refused update: package ID (${archiveInfo.packageName}) does not match LumaBrowser."
-            }
+            archiveInfo.applicationInfo?.sourceDir = apkPath
+            archiveInfo.applicationInfo?.publicSourceDir = apkPath
 
-            val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                archiveInfo.longVersionCode
-            } else {
-                archiveInfo.versionCode.toLong()
-            }
-            if (archiveVersionCode < BuildConfig.VERSION_CODE.toLong()) {
-                return "Refused update: downloaded version ($archiveVersionCode) is older than installed (${BuildConfig.VERSION_CODE})."
-            }
-
-            // getPackageArchiveInfo often leaves signingInfo empty until the archive
-            // paths are set on applicationInfo. Without this the same signing key
-            // was reported as different and every in-app update was refused.
-            archiveInfo.applicationInfo?.let { appInfo ->
-                appInfo.sourceDir = apkFile.absolutePath
-                appInfo.publicSourceDir = apkFile.absolutePath
-            }
-            val installedInfo = pm.getPackageInfo(context.packageName, flags)
-            val installedDigests = extractSigningCertSha256(installedInfo)
-            var archiveDigests = extractSigningCertSha256(archiveInfo)
-            if (archiveDigests.isEmpty()) {
-                @Suppress("DEPRECATION")
-                val legacyInfo = pm.getPackageArchiveInfo(
-                    apkFile.absolutePath,
-                    PackageManager.GET_SIGNATURES
-                )
-                if (legacyInfo != null) {
-                    legacyInfo.applicationInfo?.let { appInfo ->
-                        appInfo.sourceDir = apkFile.absolutePath
-                        appInfo.publicSourceDir = apkFile.absolutePath
-                    }
-                    archiveDigests = extractSigningCertSha256(legacyInfo)
-                }
-            }
-            if (installedDigests.isNotEmpty() &&
-                (archiveDigests.isEmpty() || installedDigests.intersect(archiveDigests).isEmpty())
+            val legacyArchiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                extractSigningCertSha256(archiveInfo).isEmpty()
             ) {
-                return "Refused update: APK signing key differs from installed app. Upgrading would fail or lose data."
+                pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)?.also {
+                    it.applicationInfo?.sourceDir = apkPath
+                    it.applicationInfo?.publicSourceDir = apkPath
+                }
+            } else {
+                null
             }
-            null
+
+            val installedInfo = pm.getPackageInfo(context.packageName, primaryFlags)
+            val legacyInstalledInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                extractSigningCertSha256(installedInfo).isEmpty()
+            ) {
+                SafeUtils.safeCall(TAG, null) {
+                    pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                }
+            } else {
+                null
+            }
+
+            verifyPackageInfos(
+                installedInfo = installedInfo,
+                archiveInfo = archiveInfo,
+                expectedPackageName = context.packageName,
+                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                legacyInstalledInfo = legacyInstalledInfo,
+                legacyArchiveInfo = legacyArchiveInfo
+            )
         } catch (t: Throwable) {
             SafeUtils.safeLog(TAG, "APK verification error", t)
-            "Could not verify the downloaded APK package."
+            ApkVerifyResult.SigningUnreadable(
+                "Could not verify the APK signing certificate on this device. You can retry or download the APK directly."
+            )
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun extractSigningCertSha256(info: PackageInfo): Set<String> {
+    internal fun verifyPackageInfos(
+        installedInfo: PackageInfo,
+        archiveInfo: PackageInfo,
+        expectedPackageName: String,
+        installedVersionCode: Long,
+        legacyInstalledInfo: PackageInfo? = null,
+        legacyArchiveInfo: PackageInfo? = null
+    ): ApkVerifyResult {
+        if (archiveInfo.packageName != expectedPackageName) {
+            return ApkVerifyResult.InvalidPackage(
+                "Refused update: package ID (${archiveInfo.packageName}) does not match LumaBrowser."
+            )
+        }
+
+        val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            archiveInfo.versionCode.toLong()
+        }
+        if (archiveVersionCode < installedVersionCode) {
+            return ApkVerifyResult.InvalidPackage(
+                "Refused update: downloaded version ($archiveVersionCode) is older than installed ($installedVersionCode)."
+            )
+        }
+
+        val installedDigests = extractSigningCertSha256(installedInfo).ifEmpty {
+            legacyInstalledInfo?.let { extractSigningCertSha256(it) }.orEmpty()
+        }
+        val archiveDigests = extractSigningCertSha256(archiveInfo).ifEmpty {
+            legacyArchiveInfo?.let { extractSigningCertSha256(it) }.orEmpty()
+        }
+        return evaluateSigningDigests(installedDigests, archiveDigests)
+    }
+
+    /**
+     * Only refuses as a signing mismatch when BOTH installed and archive certificate sets are
+     * non-empty and share zero SHA-256 digests. If either side cannot be read on a device,
+     * returns SigningUnreadable so the user gets an honest message and direct download fallback.
+     */
+    internal fun evaluateSigningDigests(
+        installedDigests: Set<String>,
+        archiveDigests: Set<String>
+    ): ApkVerifyResult {
+        if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
+            return ApkVerifyResult.SigningUnreadable(
+                "Could not read the APK signing certificate on this device. You can retry or download the APK directly."
+            )
+        }
+        if (installedDigests.intersect(archiveDigests).isEmpty()) {
+            return ApkVerifyResult.SigningMismatch(
+                "Refused update: APK signing key differs from installed app. Upgrading would fail or lose data."
+            )
+        }
+        return ApkVerifyResult.Valid
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun extractSigningCertSha256(info: PackageInfo): Set<String> {
         val out = mutableSetOf<String>()
         val md = MessageDigest.getInstance("SHA-256")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -509,6 +723,12 @@ object AppUpdater {
             if (!dir.exists()) return@safeRun
             val pm = context.packageManager
             dir.listFiles()?.forEach { file ->
+                if (file.name.endsWith(".part")) {
+                    if (System.currentTimeMillis() - file.lastModified() > 6 * 60 * 60_000L) {
+                        file.delete()
+                    }
+                    return@forEach
+                }
                 val archive = SafeUtils.safeCall(TAG, null) {
                     pm.getPackageArchiveInfo(file.absolutePath, 0)
                 }

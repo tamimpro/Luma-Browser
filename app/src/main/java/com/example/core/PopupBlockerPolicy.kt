@@ -7,7 +7,8 @@ enum class BlockedPopupReason(val label: String) {
     SCRIPT_OR_TIMER("Script popup"),
     OVERLAY_TRAP("Invisible overlay ad"),
     AD_DOMAIN("Ad or popunder domain"),
-    EXTERNAL_APP("External app redirect")
+    EXTERNAL_APP("External app redirect"),
+    IN_PAGE_AD("In-page ad banner")
 }
 
 data class BlockedPopupEntry(
@@ -33,7 +34,10 @@ data class UserTapContext(
     val isVisibleLink: Boolean,
     val isOverlayTrap: Boolean,
     val isInteractiveButton: Boolean,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val isDownloadTarget: Boolean = false,
+    val isAuthOrPaymentTarget: Boolean = false,
+    val targetBlank: Boolean = false
 )
 
 sealed interface PopupDecision {
@@ -46,18 +50,30 @@ sealed interface ExternalAppDecision {
     data class Block(val displayTarget: String) : ExternalAppDecision
 }
 
+sealed interface SmartBypassAction {
+    data object StayOnPage : SmartBypassAction
+    data class NavigateToRememberedLink(
+        val url: String,
+        val isDownload: Boolean,
+        val referrerUrl: String
+    ) : SmartBypassAction
+}
+
 /**
- * Pure decision engine for blocking script-triggered popups, invisible overlay traps,
- * known ad/popunder/redirect-chain domains on all websites, and unwanted external app intents.
+ * Single source of truth for ad-network blocking, popunder/redirector detection,
+ * smart popup bypass to remembered real links, and external app redirect blocking.
+ * Shared with the built-in luma_helper WebExtension so network, cosmetic, and navigation
+ * layers use the exact same domain and marker lists.
  */
 object PopupBlockerPolicy {
 
     const val USER_TAP_VALID_WINDOW_MS = 1800L
 
     /**
-     * Known ad, popunder, redirect-chain, push-spam, and fake download/play networks across the web.
+     * Known ad, in-page push notification, gambling affiliate, popunder, redirect-chain,
+     * and fake download/play networks across the web.
      */
-    private val blockedAdAndPopunderDomains: Set<String> = setOf(
+    val blockedAdAndPopunderDomains: Set<String> = linkedSetOf(
         // Major ad exchanges & ad click redirectors
         "doubleclick.net",
         "googlesyndication.com",
@@ -90,7 +106,7 @@ object PopupBlockerPolicy {
         "revcontent.com",
         "adskeeper.co.uk",
         "adskeeper.com",
-        // Popunder, clickunder, and aggressive mobile redirect networks
+        // Popunder, clickunder, in-page push, and fake notification ad networks
         "popads.net",
         "popcash.net",
         "popunder.net",
@@ -108,6 +124,9 @@ object PopupBlockerPolicy {
         "profitablegatecpm.com",
         "topcreativeformat.com",
         "highperformanceformat.com",
+        "profitableratecpm.com",
+        "pl23456789.highcpmgate.com",
+        "highcpmgate.com",
         "clickadu.com",
         "clickadilla.com",
         "hilltopads.net",
@@ -122,6 +141,7 @@ object PopupBlockerPolicy {
         "ad-maven.com",
         "pushground.com",
         "richpush.co",
+        "richads.com",
         "galaksion.com",
         "evadav.com",
         "zeropark.com",
@@ -131,6 +151,7 @@ object PopupBlockerPolicy {
         "onclickmax.com",
         "onclickperformance.com",
         "onclickprediction.com",
+        "onclicksuper.com",
         "oclasrv.com",
         "pushame.com",
         "dolohen.com",
@@ -160,6 +181,63 @@ object PopupBlockerPolicy {
         "propu.sh",
         "fpyf8.com",
         "d3al52d8cojds7.cloudfront.net",
+        "pushnami.com",
+        "webpushs.com",
+        "pushwelcome.com",
+        "pushub.net",
+        "pushhouse.net",
+        "push.house",
+        "rollerads.com",
+        "mybid.io",
+        "kadam.net",
+        "dao.ad",
+        "daopush.com",
+        "froggyads.com",
+        "mondiad.com",
+        "adright.com",
+        "twinred.com",
+        "trafficforce.com",
+        "bidmag.net",
+        "adzilla.com",
+        "onclkds.com",
+        "deloplen.com",
+        "thaudray.com",
+        "whos.amung.us",
+        "syndication.realsrv.com",
+        "syndication.exdynsrv.com",
+        "exdynsrv.com",
+        "cdn77.exosrv.com",
+        "tzegilo.com",
+        "glizauvo.net",
+        "stoampaliy.net",
+        "grookilteepsou.net",
+        "vemtoutcheeg.com",
+        "uiz.io",
+        // Gambling & betting affiliate ad / popunder landing networks
+        "1xbet.com",
+        "1xbet-aff.com",
+        "1xpartners.com",
+        "1win.pro",
+        "1win.xyz",
+        "1win-partners.com",
+        "melbet.com",
+        "mostbet.com",
+        "betwinner.com",
+        "linebet.com",
+        "pin-up.bet",
+        "pin-up.casino",
+        "parimatch.com",
+        "glorycasino.com",
+        "jeetbuzz.com",
+        "baji999.live",
+        "mcwcasino.com",
+        "babu88.com",
+        "krikya.com",
+        "nagad88.com",
+        "crickex.com",
+        "marvelbet.com",
+        "casinopartners.com",
+        "gambling-affiliation.com",
         // Aggressive ad-wrapper shorteners & fake download redirectors
         "adf.ly",
         "sh.st",
@@ -171,7 +249,10 @@ object PopupBlockerPolicy {
         "shrinkme.io",
         "fc.lc",
         "za.gl",
-        "cuty.io"
+        "cuty.io",
+        "linkvertise.com",
+        "loot-link.com",
+        "work.ink"
     )
 
     private val trustedAuthAndPaymentDomains: Set<String> = setOf(
@@ -200,7 +281,7 @@ object PopupBlockerPolicy {
         "bka.sh"
     )
 
-    private val fakeDownloadOrPopunderPathMarkers = listOf(
+    val fakeDownloadOrPopunderPathMarkers: List<String> = listOf(
         "/afu.php",
         "/popunder",
         "/clickunder",
@@ -208,17 +289,27 @@ object PopupBlockerPolicy {
         "/ad_redirect",
         "/offer/redirect",
         "/fake-player",
-        "/download-now-ad"
+        "/download-now-ad",
+        "/inpage-push",
+        "/inpage_push",
+        "/push-ad",
+        "/sw-check-permissions",
+        "/ntfc.php",
+        "/pfe/current/",
+        "/400/",
+        "/invoke.js"
     )
 
-    private val popupAdQueryKeys = setOf(
+    val popupAdQueryKeys: Set<String> = linkedSetOf(
         "zoneid",
         "popunder",
         "clickunder",
         "ad_domain",
         "creative_id",
         "campaign_id",
-        "bannerid"
+        "bannerid",
+        "pubid",
+        "subid"
     )
 
     private fun hostMatches(host: String, domain: String): Boolean {
@@ -287,7 +378,14 @@ object PopupBlockerPolicy {
     private fun registrableSuffix(host: String): String {
         val parts = host.split('.').filter { it.isNotBlank() }
         if (parts.size <= 2) return host
-        return parts.takeLast(2).joinToString(".")
+        val secondLast = parts[parts.size - 2]
+        val last = parts.last()
+        val isMultiPartTld = last.length == 2 && secondLast in setOf("co", "com", "org", "net", "gov", "edu", "ac")
+        return if (isMultiPartTld && parts.size >= 3) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            parts.takeLast(2).joinToString(".")
+        }
     }
 
     fun isPlayStoreWebUrl(url: String): Boolean {
@@ -357,7 +455,7 @@ object PopupBlockerPolicy {
             if (hrefMatchesTarget(freshTap.href, targetUrl)) {
                 return PopupDecision.Allow
             }
-            // User tapped a visible link to one URL, but script hijacked window.open to a different domain!
+            // User tapped a visible link to one URL, but script hijacked window.open to a different domain.
             if (freshTap.href.isNotBlank() && !isSameSite(freshTap.href, targetUrl) && !isTrustedAuthOrPaymentUrl(targetUrl)) {
                 return PopupDecision.Block(BlockedPopupReason.OVERLAY_TRAP)
             }
@@ -366,7 +464,7 @@ object PopupBlockerPolicy {
 
         // User tapped a visible interactive button (e.g. "Sign in with Google", payment checkout, same-site tool).
         if (freshTap != null && freshTap.isInteractiveButton && !freshTap.isOverlayTrap) {
-            if (isTrustedAuthOrPaymentUrl(targetUrl) || isSameSite(sourcePageUrl, targetUrl)) {
+            if (freshTap.isAuthOrPaymentTarget || isTrustedAuthOrPaymentUrl(targetUrl) || isSameSite(sourcePageUrl, targetUrl)) {
                 return PopupDecision.Allow
             }
             return PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
@@ -387,6 +485,8 @@ object PopupBlockerPolicy {
 
     /**
      * Evaluates whether an in-tab redirect or sub-navigation should be blocked as an ad/popunder hijack.
+     * Distinguishes a real external link tap (where targetUrl matches the remembered tap href) from
+     * an ad redirect or unrelated domain hijack triggered shortly after tapping a real link.
      */
     fun shouldBlockSameTabAdRedirect(
         currentPageUrl: String,
@@ -394,15 +494,98 @@ object PopupBlockerPolicy {
         isDirectNavigation: Boolean,
         isRedirect: Boolean,
         blockPopupsEnabled: Boolean,
-        allowedSites: Set<String>
+        allowedSites: Set<String>,
+        lastTap: UserTapContext? = null,
+        nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         if (!blockPopupsEnabled) return false
         if (isDirectNavigation) return false
         if (isSitePopupAllowed(currentPageUrl, allowedSites)) return false
-        if (!isBlockedAdOrPopupDomain(targetUrl)) return false
-        // Do not block if user is already browsing that exact host intentionally.
-        if (!isRedirect && isSameSite(currentPageUrl, targetUrl)) return false
-        return true
+
+        // Always block known ad/popunder/redirector domains unless user intentionally stayed on that same site.
+        if (isBlockedAdOrPopupDomain(targetUrl)) {
+            if (!isRedirect && isSameSite(currentPageUrl, targetUrl)) return false
+            return true
+        }
+
+        // Protect genuine auth/payment flows.
+        if (isTrustedAuthOrPaymentUrl(targetUrl)) return false
+
+        val freshTap = lastTap?.takeIf {
+            (nowMs - it.timestampMs) in 0..USER_TAP_VALID_WINDOW_MS &&
+                (it.pageUrl.isBlank() || isSameSite(it.pageUrl, currentPageUrl))
+        } ?: return false
+
+        if (freshTap.isAuthOrPaymentTarget) return false
+
+        // If the user tapped a real visible non-ad link (e.g. download link or article link),
+        // and the page hijacks same-tab navigation to an unrelated third-party domain that does NOT
+        // match the tapped link or current site, treat it as an ad redirect hijack.
+        if (freshTap.isVisibleLink && freshTap.href.isNotBlank() && !isBlockedAdOrPopupDomain(freshTap.href)) {
+            val matchesRemembered = hrefMatchesTarget(freshTap.href, targetUrl)
+            val staysOnCurrentSite = isSameSite(currentPageUrl, targetUrl)
+            if (!matchesRemembered && !staysOnCurrentSite && (isRedirect || freshTap.isOverlayTrap || freshTap.isDownloadTarget)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Smart popup bypass: after blocking an ad popup or hijack redirect, checks whether the user
+     * had actually tapped a real non-ad link or download button underneath so we can navigate the
+     * current tab straight to the intended destination on the first tap.
+     *
+     * If the tap target itself was an ad or there was no valid real link, stays safely on the page.
+     */
+    fun resolveSmartBypass(
+        sourcePageUrl: String,
+        blockedTargetUrl: String,
+        lastTap: UserTapContext?,
+        nowMs: Long = System.currentTimeMillis()
+    ): SmartBypassAction {
+        val freshTap = lastTap?.takeIf {
+            (nowMs - it.timestampMs) in 0..USER_TAP_VALID_WINDOW_MS
+        } ?: return SmartBypassAction.StayOnPage
+
+        if (freshTap.pageUrl.isNotBlank() && sourcePageUrl.isNotBlank() && !isSameSite(freshTap.pageUrl, sourcePageUrl)) {
+            return SmartBypassAction.StayOnPage
+        }
+
+        if (freshTap.isAuthOrPaymentTarget) {
+            return SmartBypassAction.StayOnPage
+        }
+
+        val rememberedHref = freshTap.href.trim()
+        if (rememberedHref.isBlank() || !UrlUtils.isHttpOrHttps(rememberedHref)) {
+            return SmartBypassAction.StayOnPage
+        }
+
+        // If the tapped link itself points to an ad/popunder/redirector domain, block and stay on page.
+        if (isBlockedAdOrPopupDomain(rememberedHref)) {
+            return SmartBypassAction.StayOnPage
+        }
+
+        // If the blocked target is already the exact same destination as the remembered href, do not navigate to it.
+        if (rememberedHref.equals(blockedTargetUrl.trim(), ignoreCase = true)) {
+            return SmartBypassAction.StayOnPage
+        }
+
+        // Avoid redundant reload when the remembered link is just the current page anchor (unless it is a download link).
+        if (!freshTap.isDownloadTarget && urlsEqualIgnoringFragment(rememberedHref, sourcePageUrl)) {
+            return SmartBypassAction.StayOnPage
+        }
+
+        // Require either a visible real link or a real download link found directly under an overlay trap.
+        if (!freshTap.isVisibleLink && !freshTap.isDownloadTarget) {
+            return SmartBypassAction.StayOnPage
+        }
+
+        return SmartBypassAction.NavigateToRememberedLink(
+            url = rememberedHref,
+            isDownload = freshTap.isDownloadTarget,
+            referrerUrl = sourcePageUrl.ifBlank { freshTap.pageUrl }
+        )
     }
 
     /**
@@ -463,6 +646,12 @@ object PopupBlockerPolicy {
         } else {
             ExternalAppDecision.Block(display)
         }
+    }
+
+    private fun urlsEqualIgnoringFragment(a: String, b: String): Boolean {
+        val cleanA = a.substringBefore('#').trimEnd('/')
+        val cleanB = b.substringBefore('#').trimEnd('/')
+        return cleanA.isNotBlank() && cleanA.equals(cleanB, ignoreCase = true)
     }
 
     private fun hrefMatchesTarget(href: String, targetUrl: String): Boolean {

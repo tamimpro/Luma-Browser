@@ -1332,7 +1332,8 @@ private fun LumaBrowserRoot(
             onStartDownload = { viewModel.startUpdateDownload() },
             onCancelDownload = { viewModel.cancelUpdateDownload() },
             onOpenUnknownAppsSettings = { viewModel.openUnknownAppsPermissionSettings() },
-            onInstallReadyApk = { viewModel.installReadyApk() }
+            onInstallReadyApk = { viewModel.installReadyApk() },
+            onDirectDownload = { url -> viewModel.openDirectUpdateDownload(url) }
         )
     }
 }

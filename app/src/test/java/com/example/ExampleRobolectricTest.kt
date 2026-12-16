@@ -202,13 +202,14 @@ class ExampleRobolectricTest {
             .use { it.readText() }
         assertTrue(guard.contains("event.isTrusted"))
         assertFalse("Must not use setInterval polling", guard.contains("setInterval"))
-        assertFalse("Must not use setTimeout polling", guard.contains("setTimeout"))
-        assertFalse("Must not use MutationObserver", guard.contains("MutationObserver"))
+        assertTrue("Must inspect underlying links under overlays", guard.contains("elementsFromPoint"))
+        assertTrue("Must guard protected UI elements against false positives", guard.contains("isProtectedElement"))
 
         val manifest = context.assets.open("extensions/luma_helper/manifest.json")
             .bufferedReader()
             .use { it.readText() }
         assertTrue(manifest.contains("popup_guard.js"))
+        assertTrue(manifest.contains("webRequestBlocking"))
         assertTrue(manifest.contains("*://m.youtube.com/*"))
         assertTrue(manifest.contains("*://www.youtube.com/*"))
     }

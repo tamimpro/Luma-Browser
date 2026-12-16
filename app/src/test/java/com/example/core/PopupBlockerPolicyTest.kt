@@ -223,4 +223,99 @@ class PopupBlockerPolicyTest {
         )
         assertEquals(ExternalAppDecision.Allow, allowedTap)
     }
+
+    @Test
+    fun `blocks in-page push notification and gambling ad networks while preserving normal sites`() {
+        assertTrue(PopupBlockerPolicy.isBlockedAdOrPopupDomain("https://cdn.notix.io/ent/current/enot.min.js"))
+        assertTrue(PopupBlockerPolicy.isBlockedAdOrPopupDomain("https://alwingulla.com/88/tag.min.js"))
+        assertTrue(PopupBlockerPolicy.isBlockedAdOrPopupDomain("https://promo.1xbet.com/bonus"))
+        assertTrue(PopupBlockerPolicy.isBlockedAdOrPopupDomain("https://pushame.com/inpage-push?zoneid=12&pubid=4"))
+        assertTrue(PopupBlockerPolicy.isBlockedAdOrPopupDomain("https://site.example/ntfc.php?p=123"))
+        assertFalse(PopupBlockerPolicy.isBlockedAdOrPopupDomain("https://github.com/tamimpro/Luma-Browser"))
+        assertFalse(PopupBlockerPolicy.isBlockedAdOrPopupDomain("https://www.google.com/search?q=luma"))
+    }
+
+    @Test
+    fun `smart popup bypass navigates straight to remembered real link or download on first tap`() {
+        val realLinkTap = UserTapContext(
+            pageUrl = "https://files.example.org/item/42",
+            href = "https://files.example.org/download/archive.zip",
+            isVisibleLink = true,
+            isOverlayTrap = true,
+            isInteractiveButton = false,
+            isDownloadTarget = true,
+            isAuthOrPaymentTarget = false,
+            targetBlank = false,
+            timestampMs = 9_900L
+        )
+        val bypass = PopupBlockerPolicy.resolveSmartBypass(
+            sourcePageUrl = "https://files.example.org/item/42",
+            blockedTargetUrl = "https://go.popads.net/click?zoneid=99",
+            lastTap = realLinkTap,
+            nowMs = 10_000L
+        )
+        assertEquals(
+            SmartBypassAction.NavigateToRememberedLink(
+                url = "https://files.example.org/download/archive.zip",
+                isDownload = true,
+                referrerUrl = "https://files.example.org/item/42"
+            ),
+            bypass
+        )
+
+        // Same-tab ad hijack after tapping a real download link must be blocked so smart bypass runs
+        assertTrue(
+            PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
+                currentPageUrl = "https://files.example.org/item/42",
+                targetUrl = "https://random-promo.biz/bonus",
+                isDirectNavigation = false,
+                isRedirect = true,
+                blockPopupsEnabled = true,
+                allowedSites = emptySet(),
+                lastTap = realLinkTap,
+                nowMs = 10_000L
+            )
+        )
+
+        // Genuine external link matching the remembered href must NOT be blocked
+        val realExternalTap = UserTapContext(
+            pageUrl = "https://blog.example.org/post",
+            href = "https://docs.mozilla.org/guide",
+            isVisibleLink = true,
+            isOverlayTrap = false,
+            isInteractiveButton = false,
+            timestampMs = 9_900L
+        )
+        assertFalse(
+            PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
+                currentPageUrl = "https://blog.example.org/post",
+                targetUrl = "https://docs.mozilla.org/guide",
+                isDirectNavigation = false,
+                isRedirect = false,
+                blockPopupsEnabled = true,
+                allowedSites = emptySet(),
+                lastTap = realExternalTap,
+                nowMs = 10_000L
+            )
+        )
+
+        // If the tapped target itself was an ad link, stay on page instead of navigating to it
+        val adCardTap = UserTapContext(
+            pageUrl = "https://stream.example.org/watch",
+            href = "https://promo.1xbet.com/play-now",
+            isVisibleLink = true,
+            isOverlayTrap = false,
+            isInteractiveButton = false,
+            timestampMs = 9_900L
+        )
+        assertEquals(
+            SmartBypassAction.StayOnPage,
+            PopupBlockerPolicy.resolveSmartBypass(
+                sourcePageUrl = "https://stream.example.org/watch",
+                blockedTargetUrl = "https://go.popads.net/pop",
+                lastTap = adCardTap,
+                nowMs = 10_000L
+            )
+        )
+    }
 }

@@ -59,9 +59,10 @@ object UrlUtils {
         "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
         "si", "feature", "spm"
     )
-    private val ipv4Regex = Regex("""^(\d{1,3}\.){3}\d{1,3}(:\d+)?(/.*)?$""")
-    private val domainRegex = Regex("""^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(:\d+)?(/.*)?$""")
-    private val localhostRegex = Regex("""^localhost(:\d+)?(/.*)?$""", RegexOption.IGNORE_CASE)
+    private val ipv4Regex = Regex("""^(\d{1,3}\.){3}\d{1,3}(:\d+)?([/?#].*)?$""")
+    private val domainRegex = Regex("""^([a-zA-Z0-9-]+\.)+([a-zA-Z]{2,}|xn--[a-zA-Z0-9]{2,})(:\d+)?([/?#].*)?$""")
+    private val localhostRegex = Regex("""^localhost(:\d+)?([/?#].*)?$""", RegexOption.IGNORE_CASE)
+    private val multiPartSecondLevelTlds = setOf("co", "com", "org", "net", "gov", "edu", "ac")
 
     fun resolveInput(rawInput: String, searchEngine: SearchEngine): String {
         val trimmed = rawInput.trim()
@@ -71,20 +72,20 @@ object UrlUtils {
         val colonIdx = lower.indexOf(':')
         if (colonIdx > 0 && !trimmed.contains(' ')) {
             val scheme = lower.substring(0, colonIdx)
-            if (scheme == "http" || scheme == "https" || scheme in internalSchemes) {
-                return trimmed
+            if (scheme == "http" || scheme == "https") {
+                return normalizeHttpSchemeAndHost(trimmed)
             }
-            if (scheme in externalSchemes) {
+            if (scheme in internalSchemes || scheme in externalSchemes) {
                 return trimmed
             }
         }
 
         if (!trimmed.contains(' ')) {
             if (localhostRegex.matches(trimmed) || ipv4Regex.matches(trimmed)) {
-                return "http://$trimmed"
+                return normalizeHttpSchemeAndHost("http://$trimmed")
             }
             if (domainRegex.matches(trimmed)) {
-                return "https://$trimmed"
+                return normalizeHttpSchemeAndHost("https://$trimmed")
             }
         }
 
@@ -94,6 +95,58 @@ object UrlUtils {
             trimmed.replace(" ", "+")
         }
         return searchEngine.searchTemplate.replace("%s", encoded)
+    }
+
+    /**
+     * Lowercases scheme and host while preserving exact path, query, and fragment verbatim.
+     */
+    private fun normalizeHttpSchemeAndHost(url: String): String {
+        val schemeSep = url.indexOf("://")
+        if (schemeSep <= 0) return url
+        val scheme = url.substring(0, schemeSep).lowercase(Locale.US)
+        val afterScheme = url.substring(schemeSep + 3)
+        val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        return if (authorityEnd < 0) {
+            "$scheme://${afterScheme.lowercase(Locale.US)}"
+        } else {
+            val authority = afterScheme.substring(0, authorityEnd).lowercase(Locale.US)
+            val rest = afterScheme.substring(authorityEnd)
+            val normalizedRest = if (rest.startsWith("?") || rest.startsWith("#")) "/$rest" else rest
+            "$scheme://$authority$normalizedRest"
+        }
+    }
+
+    /**
+     * Builds the www. / non-www. variant of an http(s) URL while keeping scheme, port, path,
+     * query, and fragment identical. Returns null for non-apex subdomains, IPv4, or localhost.
+     */
+    fun toggleWwwVariant(url: String): String? {
+        if (!isHttpOrHttps(url)) return null
+        val schemeSep = url.indexOf("://")
+        if (schemeSep <= 0) return null
+        val scheme = url.substring(0, schemeSep).lowercase(Locale.US)
+        val afterScheme = url.substring(schemeSep + 3)
+        val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val authority = if (authorityEnd < 0) afterScheme else afterScheme.substring(0, authorityEnd)
+        val rest = if (authorityEnd < 0) "" else afterScheme.substring(authorityEnd)
+
+        val hostPortSplit = authority.indexOf(':')
+        val host = (if (hostPortSplit < 0) authority else authority.substring(0, hostPortSplit)).lowercase(Locale.US)
+        val portPart = if (hostPortSplit < 0) "" else authority.substring(hostPortSplit)
+
+        if (host.isBlank() || host == "localhost" || ipv4Regex.matches(host)) return null
+        val labels = host.split('.').filter { it.isNotBlank() }
+        if (labels.size < 2) return null
+
+        val toggledHost = if (host.startsWith("www.")) {
+            host.removePrefix("www.")
+        } else {
+            val isApex = labels.size == 2 ||
+                (labels.size == 3 && labels.last().length == 2 && labels[1] in multiPartSecondLevelTlds)
+            if (!isApex) return null
+            "www.$host"
+        }
+        return "$scheme://$toggledHost$portPart$rest"
     }
 
     fun extractHost(url: String): String {

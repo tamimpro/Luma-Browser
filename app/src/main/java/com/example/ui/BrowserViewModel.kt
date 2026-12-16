@@ -235,6 +235,33 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
 
     init {
+        GeckoEngineManager.onAdBlockedListener = { pageUrl, _, _ ->
+            viewModelScope.launch {
+                val pageHost = PopupBlockerPolicy.canonicalSiteHost(pageUrl)
+                val targetTab = _clusterState.value.tabs.firstOrNull {
+                    !it.isHomepage && pageHost.isNotBlank() &&
+                        PopupBlockerPolicy.canonicalSiteHost(it.url) == pageHost
+                } ?: activeTab()?.takeIf { !it.isHomepage }
+                if (targetTab != null) {
+                    updateTab(targetTab.id) {
+                        it.copy(blockedTrackersCount = it.blockedTrackersCount + 1)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            siteSettings.collect { rules ->
+                val disabledHosts = rules
+                    .filter {
+                        SiteTrackingPolicy.fromId(it.trackingPolicy) == SiteTrackingPolicy.STANDARD &&
+                            !GoogleDomainPolicy.isYoutubeHost(it.host)
+                    }
+                    .map { PopupBlockerPolicy.canonicalSiteHost(it.host) }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                GeckoEngineManager.syncDisabledAdHosts(disabledHosts)
+            }
+        }
         viewModelScope.launch {
             settingsStore.settingsFlow.collect { latest ->
                 _settings.value = latest
@@ -1196,10 +1223,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     showToast("Update download cancelled")
                 }
                 is ApkDownloadOutcome.Failure -> {
-                    _updateState.value = AppUpdateState.Error(outcome.message)
+                    _updateState.value = AppUpdateState.Error(
+                        message = outcome.message,
+                        canRetry = true,
+                        directDownloadUrl = outcome.directDownloadUrl
+                    )
                 }
             }
         }
+    }
+
+    fun openDirectUpdateDownload(url: String) {
+        val clean = url.trim()
+        if (!AppUpdater.isAllowedDownloadUrl(clean)) {
+            showToast("Untrusted download link blocked.")
+            return
+        }
+        _showUpdateDialog.value = false
+        downloadDirectLink(clean)
     }
 
     fun cancelUpdateDownload() {
@@ -1530,6 +1571,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        GeckoEngineManager.onAdBlockedListener = null
         sessionManager.closeAllSessions()
         super.onCleared()
     }

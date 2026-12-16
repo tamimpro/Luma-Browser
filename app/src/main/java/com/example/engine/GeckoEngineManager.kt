@@ -7,12 +7,14 @@ import com.example.core.BrowserSettings
 import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
 import com.example.core.LumaThemeMode
+import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
 import com.example.core.UserTapContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoPreferenceController
@@ -71,13 +73,96 @@ object GeckoEngineManager {
     private var lastAppliedLocales: Array<String> = emptyArray()
     private var temporaryHttpsBypassActive: Boolean = false
     private val dohExcludedDomains = LinkedHashSet<String>()
+    private var activeDohOverride: DohProvider? = null
+    private var disabledAdHosts: Set<String> = emptySet()
+
     @Volatile
     private var lastUserTapContext: UserTapContext? = null
+
+    @Volatile
+    var onAdBlockedListener: ((pageUrl: String, blockedUrl: String, kind: String) -> Unit)? = null
 
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
 
     internal fun recordUserTapContext(context: UserTapContext) {
         lastUserTapContext = context
+    }
+
+    fun consumeUserTapContext(timestampMs: Long) {
+        val current = lastUserTapContext
+        if (current != null && current.timestampMs == timestampMs) {
+            lastUserTapContext = null
+        }
+    }
+
+    fun syncDisabledAdHosts(hosts: Set<String>) {
+        if (disabledAdHosts == hosts) return
+        disabledAdHosts = hosts
+        pushPrivacyToExtension(lastAppliedSettings)
+    }
+
+    fun activeDohProvider(settings: BrowserSettings): DohProvider {
+        if (settings.dohProvider == DohProvider.OFF) return DohProvider.OFF
+        return activeDohOverride ?: settings.dohProvider
+    }
+
+    fun activeDohUri(settings: BrowserSettings): String {
+        val provider = activeDohProvider(settings)
+        return when (provider) {
+            DohProvider.CUSTOM -> settings.customDohUri.trim()
+            DohProvider.OFF -> ""
+            else -> provider.dohUri
+        }
+    }
+
+    fun activeBootstrapAddress(settings: BrowserSettings): String {
+        val provider = activeDohProvider(settings)
+        return provider.bootstrapAddress
+    }
+
+    /**
+     * Switches to the backup DoH provider (still in TRR_MODE_ONLY with strict ECH and IP bootstrap)
+     * when the primary provider is unreachable or fails ECH/DNS resolution.
+     */
+    fun switchToAlternateDohProvider(settings: BrowserSettings): DohProvider? {
+        if (settings.dohProvider == DohProvider.OFF || settings.effectiveDohUri.isBlank()) return null
+        val current = activeDohProvider(settings)
+        val alternate = current.alternateProvider()
+        if (alternate == DohProvider.OFF || alternate == current || alternate.dohUri.isBlank()) {
+            return null
+        }
+        activeDohOverride = alternate
+        applyActiveDohToRuntime(settings)
+        return alternate
+    }
+
+    internal fun resetDohOverrideForTesting() {
+        activeDohOverride = null
+    }
+
+    private fun applyActiveDohToRuntime(settings: BrowserSettings) {
+        val rt = runtime ?: return
+        val mode = resolveTrrMode(settings)
+        val uri = activeDohUri(settings)
+        val bootstrap = activeBootstrapAddress(settings)
+        SafeUtils.safeRun(TAG) {
+            rt.settings.setTrustedRecursiveResolverMode(mode)
+            if (uri.isNotBlank()) {
+                rt.settings.setTrustedRecursiveResolverUri(uri)
+            }
+            val branch = GeckoPreferenceController.PREF_BRANCH_USER
+            GeckoPreferenceController.setGeckoPref("network.trr.mode", resolveTrrPrefInt(settings), branch)
+            if (uri.isNotBlank()) {
+                GeckoPreferenceController.setGeckoPref("network.trr.uri", uri, branch)
+            }
+            if (bootstrap.isNotBlank()) {
+                GeckoPreferenceController.setGeckoPref("network.trr.bootstrapAddr", bootstrap, branch)
+            }
+            // Keep ECH strict across alternate DoH retry so blocked hostnames are not exposed in plaintext.
+            GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("network.dns.echconfig.fallback_to_origin_when_all_failed", false, branch)
+        }
     }
 
     private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
@@ -154,8 +239,9 @@ object GeckoEngineManager {
                     else GeckoRuntimeSettings.ALLOW_ALL
                 )
                 .trustedRecursiveResolverMode(resolveTrrMode(settings))
-            if (settings.effectiveDohUri.isNotBlank()) {
-                builder.trustedRecursiveResolverUri(settings.effectiveDohUri)
+            val initialDohUri = activeDohUri(settings)
+            if (initialDohUri.isNotBlank()) {
+                builder.trustedRecursiveResolverUri(initialDohUri)
             }
             if (configPath != null) {
                 builder.configFilePath(configPath)
@@ -195,6 +281,11 @@ object GeckoEngineManager {
     }
 
     fun applySettingsLive(settings: BrowserSettings) {
+        val dohSelectionChanged = lastAppliedSettings.dohProvider != settings.dohProvider ||
+            lastAppliedSettings.customDohUri != settings.customDohUri
+        if (dohSelectionChanged) {
+            activeDohOverride = null
+        }
         lastAppliedSettings = settings
         appContextRef?.let { writeRuntimeConfigYaml(it, settings) }
         val rt = runtime ?: return
@@ -225,10 +316,7 @@ object GeckoEngineManager {
             s.setFingerprintingProtectionPrivateBrowsing(isStrict)
             s.setBaselineFingerprintingProtection(isStrict)
             applyRuntimePrefs(settings)
-            s.setTrustedRecursiveResolverMode(resolveTrrMode(settings))
-            if (settings.effectiveDohUri.isNotBlank()) {
-                s.setTrustedRecursiveResolverUri(settings.effectiveDohUri)
-            }
+            applyActiveDohToRuntime(settings)
             s.contentBlocking.setEnhancedTrackingProtectionLevel(
                 if (isStrict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
             )
@@ -273,6 +361,9 @@ object GeckoEngineManager {
 
     private fun applyRuntimePrefs(settings: BrowserSettings) {
         val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
+        val trrInt = resolveTrrPrefInt(settings)
+        val uri = activeDohUri(settings)
+        val bootstrap = activeBootstrapAddress(settings)
         SafeUtils.safeRun(TAG) {
             val branch = GeckoPreferenceController.PREF_BRANCH_USER
             GeckoPreferenceController.setGeckoPref("media.peerconnection.enabled", settings.webRtcEnabled, branch)
@@ -280,6 +371,17 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("privacy.resistFingerprinting.pbmode", isStrict, branch)
             GeckoPreferenceController.setGeckoPref("privacy.fingerprintingProtection", isStrict, branch)
             GeckoPreferenceController.setGeckoPref("privacy.baselineFingerprintingProtection", isStrict, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.mode", trrInt, branch)
+            if (uri.isNotBlank()) {
+                GeckoPreferenceController.setGeckoPref("network.trr.uri", uri, branch)
+            }
+            if (bootstrap.isNotBlank()) {
+                GeckoPreferenceController.setGeckoPref("network.trr.bootstrapAddr", bootstrap, branch)
+            }
+            GeckoPreferenceController.setGeckoPref("network.trr.wait-for-portal", false, branch)
+            GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("network.dns.echconfig.fallback_to_origin_when_all_failed", false, branch)
             GeckoPreferenceController.setGeckoPref("dom.disable_open_during_load", settings.blockPopupsEnabled, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_maximum", 3, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_allowed_events", "click dblclick", branch)
@@ -535,17 +637,29 @@ object GeckoEngineManager {
                                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                                 SafeUtils.safeRun(TAG) {
                                                     val obj = message as? JSONObject ?: return@safeRun
-                                                    if (obj.optString("type") == "user_tap_context") {
-                                                        recordUserTapContext(
-                                                            UserTapContext(
-                                                                pageUrl = obj.optString("pageUrl", ""),
-                                                                href = obj.optString("href", ""),
-                                                                isVisibleLink = obj.optBoolean("isVisibleLink", false),
-                                                                isOverlayTrap = obj.optBoolean("isOverlayTrap", false),
-                                                                isInteractiveButton = obj.optBoolean("isInteractiveButton", false),
-                                                                timestampMs = System.currentTimeMillis()
+                                                    when (obj.optString("type")) {
+                                                        "user_tap_context" -> {
+                                                            recordUserTapContext(
+                                                                UserTapContext(
+                                                                    pageUrl = obj.optString("pageUrl", ""),
+                                                                    href = obj.optString("href", ""),
+                                                                    isVisibleLink = obj.optBoolean("isVisibleLink", false),
+                                                                    isOverlayTrap = obj.optBoolean("isOverlayTrap", false),
+                                                                    isInteractiveButton = obj.optBoolean("isInteractiveButton", false),
+                                                                    timestampMs = System.currentTimeMillis(),
+                                                                    isDownloadTarget = obj.optBoolean("isDownloadTarget", false),
+                                                                    isAuthOrPaymentTarget = obj.optBoolean("isAuthOrPaymentTarget", false),
+                                                                    targetBlank = obj.optBoolean("targetBlank", false)
+                                                                )
                                                             )
-                                                        )
+                                                        }
+                                                        "ad_blocked" -> {
+                                                            onAdBlockedListener?.invoke(
+                                                                obj.optString("pageUrl", ""),
+                                                                obj.optString("blockedUrl", ""),
+                                                                obj.optString("kind", "network")
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -568,6 +682,11 @@ object GeckoEngineManager {
             val msg = JSONObject()
                 .put("type", "apply_privacy")
                 .put("webRtcEnabled", settings.webRtcEnabled)
+                .put("adBlockEnabled", true)
+                .put("adDomains", JSONArray(PopupBlockerPolicy.blockedAdAndPopunderDomains.toList()))
+                .put("pathMarkers", JSONArray(PopupBlockerPolicy.fakeDownloadOrPopunderPathMarkers))
+                .put("queryKeys", JSONArray(PopupBlockerPolicy.popupAdQueryKeys.toList()))
+                .put("disabledAdHosts", JSONArray(disabledAdHosts.toList()))
             helperPort?.postMessage(msg)
         }
     }
@@ -610,12 +729,20 @@ object GeckoEngineManager {
             .build()
     }
 
-    private fun resolveTrrMode(settings: BrowserSettings): Int {
-        return if (settings.dohProvider == DohProvider.OFF || settings.effectiveDohUri.isBlank()) {
+    internal fun resolveTrrMode(settings: BrowserSettings): Int {
+        return if (settings.dohProvider == DohProvider.OFF || activeDohUri(settings).isBlank()) {
             GeckoRuntimeSettings.TRR_MODE_DISABLED
         } else {
-            // TRR_MODE_FIRST tries DoH first and falls back to native DNS if unreachable.
-            GeckoRuntimeSettings.TRR_MODE_FIRST
+            // TRR_MODE_ONLY enforces DoH-only resolution so ISP DNS cannot silently hijack or block domains.
+            GeckoRuntimeSettings.TRR_MODE_ONLY
+        }
+    }
+
+    internal fun resolveTrrPrefInt(settings: BrowserSettings): Int {
+        return if (settings.dohProvider == DohProvider.OFF || activeDohUri(settings).isBlank()) {
+            5 // Off by user choice
+        } else {
+            3 // DoH-only (no silent fallback to native ISP DNS)
         }
     }
 
@@ -629,6 +756,9 @@ object GeckoEngineManager {
 
     internal fun buildRuntimeConfigYaml(settings: BrowserSettings): String {
         val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
+        val trrPref = resolveTrrPrefInt(settings)
+        val dohUri = activeDohUri(settings)
+        val bootstrap = activeBootstrapAddress(settings)
         return buildString {
             appendLine("prefs:")
             appendLine("  media.peerconnection.enabled: ${settings.webRtcEnabled}")
@@ -637,9 +767,17 @@ object GeckoEngineManager {
             appendLine("  privacy.resistFingerprinting.pbmode: $isStrict")
             appendLine("  privacy.fingerprintingProtection: $isStrict")
             appendLine("  privacy.baselineFingerprintingProtection: $isStrict")
+            appendLine("  network.trr.mode: $trrPref")
+            if (dohUri.isNotBlank()) {
+                appendLine("  network.trr.uri: \"$dohUri\"")
+            }
+            if (bootstrap.isNotBlank()) {
+                appendLine("  network.trr.bootstrapAddr: \"$bootstrap\"")
+            }
+            appendLine("  network.trr.wait-for-portal: false")
             appendLine("  network.dns.echconfig.enabled: true")
             appendLine("  network.dns.http3_echconfig.enabled: true")
-            appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed: true")
+            appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed: false")
             appendLine("  network.http.referer.XOriginTrimmingPolicy: 2")
             appendLine("  privacy.query_stripping.enabled: true")
             appendLine("  privacy.query_stripping.enabled.pbmode: true")

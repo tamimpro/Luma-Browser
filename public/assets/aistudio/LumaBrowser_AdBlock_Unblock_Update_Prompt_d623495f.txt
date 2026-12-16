@@ -1,0 +1,45 @@
+CRITICAL ROUND: IN-PAGE ADS, SMART POPUP BYPASS, DIRECT URL UNBLOCK, UPDATE SAFETY for LumaBrowser. Current version is 1.0.6, versionCode 7. This is critical work. Revise the current ad blocking, popup_guard.js, PopupBlockerPolicy, GeckoEngineManager DoH and ECH config, TabSessionManager load error handling, and AppUpdater before changing anything. Do not rush, do not contradict yourself, check every number against the code. Do not regress: YouTube ad-free smooth playback and background play, popup tab one back returns to previous tab, direct update check through version.json with no api.github.com call, address bar showing the URL, Google Search in Balanced mode, new logo and animated opening, group tabs, signing. Do not touch debug.keystore.enc, the workflow decrypt step, or signingConfigs. Same applicationId, same signing key, bump versionCode by 1 to 8 and versionName to 1.0.7 once, update installs over 1.0.6 with data kept.
+
+PROBLEM 1: IN-PAGE AD BANNERS ON MANY WEBSITES
+Real report, described in text: on a file download page, two large fake notification style ad cards cover the lower half of the page, gambling ads with Play now buttons, bonus claims, cash out claims, close crosses that do not really remove them. This kind of ad appears on many websites. They must not appear at all.
+- Block the ad networks and scripts that inject these cards at network level, before they render: known push notification ad networks, gambling affiliate scripts, popunder and in-page push domains. Use and extend the existing blocking lists and content blocking, do not invent a second parallel system.
+- Add cosmetic filtering in the content script: hide fixed and sticky overlay elements that match ad patterns, fake notification cards, Play now and bonus banners, elements with ad related class, id, iframe source or z-index stacking above page content, while never hiding the site's own navigation, download buttons, login forms, cookie consent, or video player controls.
+- Close crosses on ads must not be needed because the ad never renders. If an ad element slips through, removing it must also remove its container and the empty space, and it must not reappear on scroll.
+- The page's real content and real download buttons must stay fully visible and tappable. Test thinking: download page, news page, video page, login page. State what could be falsely hidden and how you prevented it.
+- Per-site ad block toggle stays, default on. Blocked count per site shown quietly in the address bar shield.
+
+PROBLEM 2: SMART POPUP BYPASS, REACH THE MAIN LINK
+Most popups are ads. When the user taps a real link or button and the site first opens an ad popup or redirect, the browser must block the ad and still take the user to the main link they actually wanted, in the same tab.
+- Remember the user's tap target: the real link href under the tap, before any script runs.
+- If a popup, popunder, redirect chain or new tab opens to an ad domain, a different unrelated domain, or a known redirector within a short window after the tap, block it and navigate the current tab to the remembered real link instead. One tap, user lands on the main content, no second tap needed.
+- If the tap target itself is the ad, block it and stay on the page, show the quiet blocked indicator.
+- Download buttons: first tap often triggers only the ad, second tap starts the download. The browser must make the first tap work: block the ad, then activate the real download link, and the download must start with correct filename, cookies and referrer.
+- Never break genuine flows: login popups the user started, payment, file upload, long press open in new tab or group, links to a different domain the user clearly tapped as a normal link. Explain how a real external link is told apart from an ad redirect: tap target href, timing, domain relation, known ad and redirector lists.
+- One back still closes any popup tab that does open and returns to the previous tab, exactly as now.
+
+PROBLEM 3: DIRECT URL UNBLOCK MUST WORK, NOT ONLY VIA SEARCH
+Real report: a blocked website opens when reached from a Google search result, but typing the same site URL directly in the address bar does not unblock it. Direct URL access must work.
+Verified current code facts you must fix, not ignore:
+- GeckoEngineManager uses TRR_MODE_FIRST, which falls back to native ISP DNS. ISP DNS is exactly what returns the block, so fallback defeats unblocking. Change to DoH only mode for normal browsing when DoH is on, with automatic switch to a second DoH provider if the first is unreachable, and only as a last resort, with a visible notice, native DNS. Never silently fall back.
+- ECH is on but fallback_to_origin_when_all_failed is true, which can expose the blocked name. Tighten it so a failed ECH attempt retries with ECH through the alternate DoH provider before any plain attempt.
+- Direct typed input handling: typing a bare domain must produce the same working navigation as a search result click. Normalize correctly, https first, try www and non-www variants on failure, keep path and query exactly, never turn a typed domain into a search when it looks like a domain, and never strip it to a different host.
+- Load error retry: today retry logic only covers Google hosts. Extend recoverable DNS and connection error retry to all hosts: retry once with alternate DoH provider and bypass cache, then show an honest error page with Retry and a plain explanation. No infinite retry loop, one retry per navigation.
+- DoH bootstrap must not depend on ISP DNS: use provider IP bootstrap or known addresses so the first DoH lookup itself cannot be blocked or poisoned.
+- Honest limit in Settings text: DoH plus ECH bypass DNS and SNI blocking, they do not hide the IP like a VPN, so a site blocked by IP will still fail, and the error page must say that plainly instead of spinning.
+- Audit must trace one direct typed blocked domain step by step: input normalization, DoH only resolution, ECH, retry path, final result.
+
+PROBLEM 4: IN-APP UPDATE MUST NEVER BREAK AGAIN
+History: 1.0.4 refused its own update with a false signing mismatch because archive signing info was read without the archive path. Fixed in 1.0.6 by setting sourceDir and publicSourceDir and a legacy signatures fallback. Protect this permanently.
+- Do not remove or weaken that fix. Keep version.json direct check, no api.github.com anywhere in the updater, cache and ETag behavior as now.
+- Add a unit test that proves the verification logic accepts an archive whose signing digests match and refuses a different signer, using the same extraction code path, not a copy.
+- If verification cannot read archive signing info at all after all fallbacks, show an honest message with a direct download button instead of a false signing mismatch claim. Never claim the key differs unless both digest sets were actually read and do not intersect.
+- Download must resume or restart cleanly on network drop, verify file size against version.json or content length when available, and only then verify signature and launch installer with unknown-apps permission flow as now.
+- Audit must state the exact digest comparison condition in code and the test name proving it.
+
+FINAL AUDIT, REQUIRED
+Short lines, PASS only where code proves it, UNVERIFIED where only a device can prove it:
+1. In-page ad networks blocked, cosmetic rules, false positive protection, per-site toggle.
+2. Smart popup bypass: tap target capture, ad detection, main link navigation, download first tap, genuine flow protection.
+3. Direct URL unblock trace, TRR mode change, alternate provider, ECH tightening, bootstrap, retry limit, honest IP block limit.
+4. Update safety: fix preserved, unit test name, honest error when digests unreadable, no api.github.com proof.
+5. Version 1.0.7, versionCode 8, signing untouched, do-not-regress list confirmed, anything still broken honestly.

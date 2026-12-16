@@ -14,6 +14,7 @@ import com.example.core.PopupBlockerPolicy
 import com.example.core.PopupDecision
 import com.example.core.SafeUtils
 import com.example.core.SiteControlRule
+import com.example.core.SmartBypassAction
 import com.example.core.UrlUtils
 import com.example.data.BrowserRepository
 import com.example.data.SitePermissionType
@@ -87,7 +88,8 @@ class TabSessionManager(
     private val popupUserNavDepthByTab = mutableMapOf<String, Int>()
     private val pendingPopupUserNavByTab = mutableSetOf<String>()
     private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
-    private val retriedSystemDnsUrls = ConcurrentHashMap.newKeySet<String>()
+    private val dohRetriedUrlsByTab = ConcurrentHashMap<String, MutableSet<String>>()
+    private val wwwRetriedUrlsByTab = ConcurrentHashMap<String, MutableSet<String>>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun clearPrivatePermissions() {
@@ -167,6 +169,8 @@ class TabSessionManager(
     fun loadUrl(tab: BrowserTab, rawUrl: String) {
         val session = getOrCreateSession(tab) ?: return
         SafeUtils.safeRun("TabSessionManager") {
+            dohRetriedUrlsByTab.remove(tab.id)
+            wwwRetriedUrlsByTab.remove(tab.id)
             val siteRule = callbacks.siteRuleForUrl(rawUrl)
             val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
             val normalized = prepareUrl(rawUrl, desktop)
@@ -336,6 +340,8 @@ class TabSessionManager(
         popupInitialCommittedByTab.remove(tabId)
         popupUserNavDepthByTab.remove(tabId)
         pendingPopupUserNavByTab.remove(tabId)
+        dohRetriedUrlsByTab.remove(tabId)
+        wwwRetriedUrlsByTab.remove(tabId)
         SafeUtils.safeRun("TabSessionManager") {
             session?.close()
         }
@@ -417,6 +423,38 @@ class TabSessionManager(
             code == WebRequestError.ERROR_NET_INTERRUPT
     }
 
+    private fun trySmartPopupBypass(
+        tabId: String,
+        session: GeckoSession,
+        sourcePageUrl: String,
+        blockedTargetUrl: String
+    ): Boolean {
+        val lastTap = GeckoEngineManager.latestUserTapContext()
+        val action = PopupBlockerPolicy.resolveSmartBypass(
+            sourcePageUrl = sourcePageUrl,
+            blockedTargetUrl = blockedTargetUrl,
+            lastTap = lastTap
+        )
+        if (action !is SmartBypassAction.NavigateToRememberedLink) return false
+        if (lastTap != null) {
+            GeckoEngineManager.consumeUserTapContext(lastTap.timestampMs)
+        }
+        mainHandler.post {
+            SafeUtils.safeRun("TabSessionManager") {
+                val tab = callbacks.currentTab(tabId)
+                val siteRule = callbacks.siteRuleForUrl(action.url)
+                val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
+                applyPolicyToSession(tabId, tab?.isPrivate == true, session, action.url, tabDesktopOverride = desktop)
+                session.load(
+                    GeckoSession.Loader()
+                        .uri(action.url)
+                        .referrer(session)
+                )
+            }
+        }
+        return true
+    }
+
     private fun wireDelegates(tabId: String, isPrivate: Boolean, session: GeckoSession) {
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
@@ -441,6 +479,35 @@ class TabSessionManager(
                         return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
 
+                    if (uri.startsWith("luma-retry://")) {
+                        val actual = android.net.Uri.decode(uri.removePrefix("luma-retry://"))
+                        if (UrlUtils.isHttpOrHttps(actual)) {
+                            dohRetriedUrlsByTab.remove(tabId)
+                            wwwRetriedUrlsByTab.remove(tabId)
+                            session.load(
+                                GeckoSession.Loader()
+                                    .uri(actual)
+                                    .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                            )
+                        }
+                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+
+                    if (uri.startsWith("luma-native-dns://")) {
+                        val actual = android.net.Uri.decode(uri.removePrefix("luma-native-dns://"))
+                        if (UrlUtils.isHttpOrHttps(actual)) {
+                            GeckoEngineManager.excludeHostFromDoh(actual)
+                            val displayHost = UrlUtils.extractHost(actual).ifBlank { actual }
+                            callbacks.onShowToast("Using device DNS for $displayHost once")
+                            session.load(
+                                GeckoSession.Loader()
+                                    .uri(actual)
+                                    .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                            )
+                        }
+                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+
                     // External app schemes (market://, intent://, custom schemes) and Play Store app redirects
                     if (PopupBlockerPolicy.isExternalOrStoreTarget(uri)) {
                         val allowedOnce = allowExternalOnceUris.remove(uri)
@@ -457,7 +524,10 @@ class TabSessionManager(
                             ) {
                                 is ExternalAppDecision.Block -> {
                                     callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.EXTERNAL_APP)
-                                    callbacks.onExternalAppBlocked(tabId, sourceHost, uri, decision.displayTarget)
+                                    val bypassed = trySmartPopupBypass(tabId, session, currentPageUrl, uri)
+                                    if (!bypassed) {
+                                        callbacks.onExternalAppBlocked(tabId, sourceHost, uri, decision.displayTarget)
+                                    }
                                     return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                                 }
                                 ExternalAppDecision.Allow -> Unit
@@ -483,6 +553,7 @@ class TabSessionManager(
                         ) {
                             is PopupDecision.Block -> {
                                 callbacks.onPopupBlocked(tabId, sourceHost, uri, popupDecision.reason)
+                                trySmartPopupBypass(tabId, session, currentPageUrl, uri)
                                 return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                             }
                             PopupDecision.Allow -> {
@@ -503,10 +574,12 @@ class TabSessionManager(
                                 isDirectNavigation = request.isDirectNavigation,
                                 isRedirect = request.isRedirect,
                                 blockPopupsEnabled = settings.blockPopupsEnabled,
-                                allowedSites = settings.popupAllowedSites
+                                allowedSites = settings.popupAllowedSites,
+                                lastTap = GeckoEngineManager.latestUserTapContext()
                             )
                         ) {
                             callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.AD_DOMAIN)
+                            trySmartPopupBypass(tabId, session, currentPageUrl, uri)
                             return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                         }
                     }
@@ -680,7 +753,10 @@ class TabSessionManager(
                             ) {
                                 is ExternalAppDecision.Block -> {
                                     callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.EXTERNAL_APP)
-                                    callbacks.onExternalAppBlocked(tabId, sourceHost, uri, extDecision.displayTarget)
+                                    val bypassed = trySmartPopupBypass(tabId, session, parentUrl, uri)
+                                    if (!bypassed) {
+                                        callbacks.onExternalAppBlocked(tabId, sourceHost, uri, extDecision.displayTarget)
+                                    }
                                     return@safeCall GeckoResult.fromValue(null)
                                 }
                                 ExternalAppDecision.Allow -> Unit
@@ -698,6 +774,7 @@ class TabSessionManager(
                         )
                         if (popupDecision is PopupDecision.Block) {
                             callbacks.onPopupBlocked(tabId, sourceHost, uri, popupDecision.reason)
+                            trySmartPopupBypass(tabId, session, parentUrl, uri)
                             return@safeCall GeckoResult.fromValue(null)
                         }
                     }
@@ -729,22 +806,54 @@ class TabSessionManager(
                 return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue("")) {
                     val safeUri = uri ?: ""
                     val settings = callbacks.currentSettings()
+                    val isRecoverable = isDnsOrNetworkRecoverableError(error.code)
+
+                    // Bounded retry 1: For ANY http/https host, retry once with the alternate DoH provider
+                    // (staying in TRR_MODE_ONLY with strict ECH and IP bootstrap; never silent ISP DNS).
                     if (settings.dohProvider != DohProvider.OFF &&
-                        isDnsOrNetworkRecoverableError(error.code) &&
-                        GoogleDomainPolicy.isGoogleDohFallbackHost(safeUri) &&
-                        retriedSystemDnsUrls.add(safeUri)
+                        isRecoverable &&
+                        UrlUtils.isHttpOrHttps(safeUri)
                     ) {
-                        GeckoEngineManager.excludeHostFromDoh(safeUri)
-                        mainHandler.post {
-                            SafeUtils.safeRun("TabSessionManager") {
-                                session.load(
-                                    GeckoSession.Loader()
-                                        .uri(safeUri)
-                                        .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-                                )
+                        val dohRetried = dohRetriedUrlsByTab.computeIfAbsent(tabId) {
+                            ConcurrentHashMap.newKeySet()
+                        }
+                        if (dohRetried.add(safeUri)) {
+                            val switched = GeckoEngineManager.switchToAlternateDohProvider(settings)
+                            if (switched != null) {
+                                mainHandler.post {
+                                    SafeUtils.safeRun("TabSessionManager") {
+                                        session.load(
+                                            GeckoSession.Loader()
+                                                .uri(safeUri)
+                                                .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                                        )
+                                    }
+                                }
+                                return@safeCall GeckoResult.fromValue("")
                             }
                         }
-                        return@safeCall GeckoResult.fromValue("")
+                    }
+
+                    // Bounded retry 2: If host resolution still failed, try the www / non-www variant once.
+                    if (error.code == WebRequestError.ERROR_UNKNOWN_HOST && UrlUtils.isHttpOrHttps(safeUri)) {
+                        val variant = UrlUtils.toggleWwwVariant(safeUri)
+                        val wwwRetried = wwwRetriedUrlsByTab.computeIfAbsent(tabId) {
+                            ConcurrentHashMap.newKeySet()
+                        }
+                        if (variant != null && wwwRetried.add(safeUri) && wwwRetried.add(variant)) {
+                            dohRetriedUrlsByTab.computeIfAbsent(tabId) { ConcurrentHashMap.newKeySet() }
+                                .add(variant)
+                            mainHandler.post {
+                                SafeUtils.safeRun("TabSessionManager") {
+                                    session.load(
+                                        GeckoSession.Loader()
+                                            .uri(variant)
+                                            .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                                    )
+                                }
+                            }
+                            return@safeCall GeckoResult.fromValue("")
+                        }
                     }
 
                     if (safeUri.startsWith("http://") || safeUri.startsWith("https://")) {
@@ -759,7 +868,30 @@ class TabSessionManager(
                         safeUri.startsWith("http://") -> "luma-allow-http://" + safeUri.removePrefix("http://")
                         else -> ""
                     }
-                    val html = buildErrorDataUri(safeUri, error, isHttpsOnly, httpFallback)
+                    val wwwVariant = if (UrlUtils.isHttpOrHttps(safeUri)) {
+                        UrlUtils.toggleWwwVariant(safeUri)
+                    } else {
+                        null
+                    }
+                    val nativeDnsFallback = if (settings.dohProvider != DohProvider.OFF &&
+                        isRecoverable &&
+                        UrlUtils.isHttpOrHttps(safeUri)
+                    ) {
+                        "luma-native-dns://" + android.net.Uri.encode(safeUri)
+                    } else {
+                        null
+                    }
+                    val activeDohName = GeckoEngineManager.activeDohProvider(settings).displayName
+                    val html = buildErrorDataUri(
+                        url = safeUri,
+                        error = error,
+                        isHttpsOnly = isHttpsOnly,
+                        httpFallbackUrl = httpFallback,
+                        wwwVariantUrl = wwwVariant,
+                        nativeDnsFallbackUrl = nativeDnsFallback,
+                        dohEnabled = settings.dohProvider != DohProvider.OFF,
+                        activeDohName = activeDohName
+                    )
                     GeckoResult.fromValue(html)
                 }
             }
@@ -800,6 +932,10 @@ class TabSessionManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    if (success) {
+                        dohRetriedUrlsByTab.remove(tabId)
+                        wwwRetriedUrlsByTab.remove(tabId)
+                    }
                     val currentUrl = callbacks.currentTab(tabId)?.url.orEmpty()
                     if (!isPrivate && currentUrl.isNotBlank()) {
                         val rule = callbacks.siteRuleForUrl(currentUrl)
@@ -1445,19 +1581,32 @@ class TabSessionManager(
         url: String,
         error: WebRequestError,
         isHttpsOnly: Boolean,
-        httpFallbackUrl: String
+        httpFallbackUrl: String,
+        wwwVariantUrl: String?,
+        nativeDnsFallbackUrl: String?,
+        dohEnabled: Boolean,
+        activeDohName: String
     ): String {
         val host = UrlUtils.extractHost(url).ifBlank { url }
         val safeHost = host.replace("<", "&lt;").replace(">", "&gt;")
         val safeUrl = url.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val retryHref = if (UrlUtils.isHttpOrHttps(url)) {
+            "luma-retry://" + android.net.Uri.encode(url)
+        } else {
+            safeUrl
+        }
         val (heading, explanation) = when {
             error.code == WebRequestError.ERROR_OFFLINE -> {
                 "You are offline" to
                     "Your device has no active internet connection. Check Wi-Fi or mobile data and try again."
             }
             error.code == WebRequestError.ERROR_UNKNOWN_HOST -> {
-                "Website could not be found" to
-                    "LumaBrowser could not resolve $safeHost using your DNS settings. Check the address for typos or try again."
+                val dnsNote = if (dohEnabled) {
+                    "LumaBrowser tried encrypted DNS ($activeDohName and backup DoH) with ECH, but $safeHost still could not be resolved. Check the address for typos. DoH and ECH bypass DNS and SNI blocking, but they do not hide your IP address like a VPN."
+                } else {
+                    "LumaBrowser could not resolve $safeHost using your DNS settings. Check the address for typos or enable DNS-over-HTTPS in Settings."
+                }
+                "Website could not be found" to dnsNote
             }
             error.code == WebRequestError.ERROR_HTTPS_ONLY -> {
                 "Encrypted connection unavailable" to
@@ -1474,8 +1623,12 @@ class TabSessionManager(
                 error.code == WebRequestError.ERROR_CONNECTION_REFUSED ||
                 error.code == WebRequestError.ERROR_NET_RESET ||
                 error.code == WebRequestError.ERROR_NET_INTERRUPT -> {
-                "Connection interrupted" to
+                val ipNote = if (dohEnabled) {
+                    "$safeHost failed to connect even after trying encrypted DNS ($activeDohName) and ECH. DoH and ECH bypass DNS and SNI blocking, but they do not hide your IP address like a VPN. If your network blocks this site by IP address, it will still fail to connect."
+                } else {
                     "$safeHost took too long to respond or closed the connection unexpectedly."
+                }
+                "Connection interrupted" to ipNote
             }
             else -> {
                 "Could not open page" to
@@ -1483,13 +1636,31 @@ class TabSessionManager(
             }
         }
 
-        val retryButton = if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
-            "<a href=\"$safeUrl\" class=\"btn primary\">Try again</a>"
+        val retryButton = if (UrlUtils.isHttpOrHttps(url)) {
+            "<a href=\"$retryHref\" class=\"btn primary\">Try again</a>"
+        } else {
+            ""
+        }
+        val wwwButton = if (!wwwVariantUrl.isNullOrBlank()) {
+            val safeVariant = wwwVariantUrl.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+            val variantHost = UrlUtils.extractHost(wwwVariantUrl).ifBlank { wwwVariantUrl }
+                .replace("<", "&lt;").replace(">", "&gt;")
+            "<a href=\"$safeVariant\" class=\"btn secondary\">Try $variantHost</a>"
         } else {
             ""
         }
         val fallbackButton = if (isHttpsOnly && httpFallbackUrl.isNotBlank()) {
             "<a href=\"$httpFallbackUrl\" class=\"btn secondary\">Continue over HTTP once</a>"
+        } else {
+            ""
+        }
+        val nativeDnsButton = if (!nativeDnsFallbackUrl.isNullOrBlank()) {
+            "<a href=\"$nativeDnsFallbackUrl\" class=\"btn secondary\">Try device DNS once</a>"
+        } else {
+            ""
+        }
+        val nativeDnsNotice = if (!nativeDnsFallbackUrl.isNullOrBlank()) {
+            "<p class=\"hint\">Last resort: trying device DNS bypasses DoH for $safeHost only.</p>"
         } else {
             ""
         }
@@ -1502,6 +1673,7 @@ class TabSessionManager(
             h2{margin:0 0 10px;color:#7C9BFF;font-size:20px;}
             .url{color:#8F9DC2;font-size:13px;word-break:break-word;margin:0 0 12px;}
             p{color:#D4DCF2;line-height:1.55;margin:0 0 16px;font-size:15px;}
+            .hint{color:#8F9DC2;font-size:12px;margin:12px 0 0;}
             .actions{display:flex;flex-wrap:wrap;gap:10px;}
             .btn{display:inline-block;padding:11px 18px;border-radius:12px;text-decoration:none;font-weight:600;font-size:14px;}
             .primary{background:#7C9BFF;color:#070B16;}
@@ -1511,7 +1683,8 @@ class TabSessionManager(
             <h2>$heading</h2>
             <p class="url">$safeHost</p>
             <p>$explanation</p>
-            <div class="actions">$retryButton$fallbackButton</div>
+            <div class="actions">$retryButton$wwwButton$fallbackButton$nativeDnsButton</div>
+            $nativeDnsNotice
             </div></body></html>
         """.trimIndent()
         return "data:text/html;charset=utf-8," + android.net.Uri.encode(html)

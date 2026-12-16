@@ -167,4 +167,130 @@ class AppUpdaterTest {
             server.stop(0)
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun fakePackageInfo(
+        pkg: String,
+        versionCode: Long,
+        sigBytes: ByteArray?
+    ): android.content.pm.PackageInfo {
+        return android.content.pm.PackageInfo().apply {
+            packageName = pkg
+            this.versionCode = versionCode.toInt()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                longVersionCode = versionCode
+            }
+            if (sigBytes != null) {
+                signatures = arrayOf(android.content.pm.Signature(sigBytes))
+            }
+        }
+    }
+
+    @Test
+    fun `verifyPackageInfos accepts matching signer refuses mismatch and reports unreadable honestly`() {
+        val pkg = "com.aistudio.lumabrowser.k7m2vx"
+        val certA = "luma-signing-cert-A-bytes".toByteArray()
+        val certB = "different-signing-cert-B-bytes".toByteArray()
+
+        val installed = fakePackageInfo(pkg, versionCode = 7, sigBytes = certA)
+        val matchingArchive = fakePackageInfo(pkg, versionCode = 8, sigBytes = certA)
+        val mismatchedArchive = fakePackageInfo(pkg, versionCode = 8, sigBytes = certB)
+        val emptyArchive = fakePackageInfo(pkg, versionCode = 8, sigBytes = null)
+
+        // 1. Matching signer passes through exact extractSigningCertSha256 + evaluateSigningDigests path
+        assertEquals(
+            ApkVerifyResult.Valid,
+            AppUpdater.verifyPackageInfos(
+                installedInfo = installed,
+                archiveInfo = matchingArchive,
+                expectedPackageName = pkg,
+                installedVersionCode = 7L
+            )
+        )
+
+        // 2. Empty primary archive info recovers via GET_SIGNATURES legacyArchiveInfo fallback
+        assertEquals(
+            ApkVerifyResult.Valid,
+            AppUpdater.verifyPackageInfos(
+                installedInfo = installed,
+                archiveInfo = emptyArchive,
+                expectedPackageName = pkg,
+                installedVersionCode = 7L,
+                legacyArchiveInfo = matchingArchive
+            )
+        )
+
+        // 3. Different non-empty signers on both sides returns SigningMismatch
+        val mismatch = AppUpdater.verifyPackageInfos(
+            installedInfo = installed,
+            archiveInfo = mismatchedArchive,
+            expectedPackageName = pkg,
+            installedVersionCode = 7L
+        )
+        assertTrue("Expected SigningMismatch, got $mismatch", mismatch is ApkVerifyResult.SigningMismatch)
+
+        // 4. Unreadable archive digests MUST return SigningUnreadable (never false SigningMismatch)
+        val unreadable = AppUpdater.verifyPackageInfos(
+            installedInfo = installed,
+            archiveInfo = emptyArchive,
+            expectedPackageName = pkg,
+            installedVersionCode = 7L
+        )
+        assertTrue("Expected SigningUnreadable, got $unreadable", unreadable is ApkVerifyResult.SigningUnreadable)
+        assertFalse((unreadable as ApkVerifyResult.SigningUnreadable).message.lowercase().contains("differs"))
+    }
+
+    @Test
+    fun `downloadApkToFile resumes via HTTP Range after mid-stream drop and verifies final size`() {
+        val fullPayload = ByteArray(40 * 1024) { idx -> (idx % 251).toByte() }
+        val splitPoint = 16 * 1024
+        val requestCount = AtomicInteger(0)
+        val sawRangeHeader = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/lumabrowser-debug.apk") { exchange ->
+            val attempt = requestCount.incrementAndGet()
+            val range = exchange.requestHeaders.getFirst("Range")
+            if (attempt == 1) {
+                exchange.responseHeaders.add("Content-Type", "application/vnd.android.package-archive")
+                exchange.sendResponseHeaders(200, fullPayload.size.toLong())
+                exchange.responseBody.write(fullPayload, 0, splitPoint)
+                exchange.responseBody.flush()
+                exchange.close()
+            } else if (range != null && range.startsWith("bytes=")) {
+                sawRangeHeader.set(true)
+                val start = range.removePrefix("bytes=").substringBefore('-').toInt()
+                val remaining = fullPayload.size - start
+                exchange.responseHeaders.add("Content-Range", "bytes $start-${fullPayload.size - 1}/${fullPayload.size}")
+                exchange.sendResponseHeaders(206, remaining.toLong())
+                exchange.responseBody.use { it.write(fullPayload, start, remaining) }
+                exchange.close()
+            } else {
+                exchange.sendResponseHeaders(200, fullPayload.size.toLong())
+                exchange.responseBody.use { it.write(fullPayload) }
+                exchange.close()
+            }
+        }
+        server.start()
+        val tempDir = kotlin.io.path.createTempDirectory("luma-update-test").toFile()
+        try {
+            val target = java.io.File(tempDir, "lumabrowser-debug.apk")
+            val result = AppUpdater.downloadApkToFile(
+                url = "http://127.0.0.1:${server.address.port}/lumabrowser-debug.apk",
+                targetFile = target,
+                expectedReleaseSizeBytes = fullPayload.size.toLong(),
+                cancelled = java.util.concurrent.atomic.AtomicBoolean(false),
+                allowLoopbackHttp = true,
+                onProgress = { _, _ -> }
+            )
+            assertTrue("Expected Completed after Range resume, got $result", result is ApkTransferResult.Completed)
+            assertTrue("Expected second attempt to send Range header", sawRangeHeader.get())
+            assertEquals(2, requestCount.get())
+            assertEquals(fullPayload.size.toLong(), target.length())
+            assertTrue(fullPayload.contentEquals(target.readBytes()))
+        } finally {
+            server.stop(0)
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -570,7 +570,7 @@ fun SiteShieldDialog(
                         else -> "Allowed (Google-friendly)"
                     }
                 )
-                ShieldStatRow("Trackers blocked (tab)", "${tab?.blockedTrackersCount ?: 0}")
+                ShieldStatRow("Ads & trackers blocked (tab)", "${tab?.blockedTrackersCount ?: 0}")
                 ShieldStatRow("HTTPS-Only mode", if (settings.httpsOnlyEnabled) "On" else "Off")
                 ShieldStatRow("DNS-over-HTTPS", settings.dohProvider.displayName)
                 ShieldStatRow("WebRTC", if (settings.webRtcEnabled) "Enabled" else "Blocked")
@@ -582,6 +582,31 @@ fun SiteShieldDialog(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (!isYt) {
+                        val adBlockEnabledForSite = policy != SiteTrackingPolicy.STANDARD
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Block ads & trackers",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = adBlockEnabledForSite,
+                                onCheckedChange = { enableBlocking ->
+                                    val nextPolicy = if (enableBlocking) {
+                                        SiteTrackingPolicy.GLOBAL_DEFAULT
+                                    } else {
+                                        SiteTrackingPolicy.STANDARD
+                                    }
+                                    onUpdateSiteControl(controlHost, cookiesAllowed, nextPolicy, desktop)
+                                },
+                                modifier = Modifier.testTag("site_adblock_switch")
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -1431,7 +1456,8 @@ fun AppUpdateDialog(
     onStartDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onOpenUnknownAppsSettings: () -> Unit,
-    onInstallReadyApk: () -> Unit
+    onInstallReadyApk: () -> Unit,
+    onDirectDownload: (String) -> Unit = {}
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1547,6 +1573,23 @@ fun AppUpdateDialog(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error
                         )
+                        val directUrl = state.directDownloadUrl
+                        if (!directUrl.isNullOrBlank()) {
+                            TextButton(
+                                onClick = { onDirectDownload(directUrl) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("update_direct_download_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Direct download APK")
+                            }
+                        }
                     }
                 }
             }

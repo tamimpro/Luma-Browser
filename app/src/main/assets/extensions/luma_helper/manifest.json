@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Luma Helper",
-  "version": "1.0.0",
-  "description": "Built-in privacy and reader helper for LumaBrowser",
+  "version": "1.1.0",
+  "description": "Built-in privacy, ad/popup shield, and reader helper for LumaBrowser",
   "browser_specific_settings": {
     "gecko": {
       "id": "luma-helper@lumabrowser.local"
@@ -13,7 +13,10 @@
     "geckoViewAddons",
     "nativeMessaging",
     "activeTab",
-    "tabs"
+    "tabs",
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>"
   ],
   "background": {
     "scripts": ["background.js"]
