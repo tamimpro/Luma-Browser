@@ -408,9 +408,30 @@ object AppUpdater {
                 return "Refused update: downloaded version ($archiveVersionCode) is older than installed (${BuildConfig.VERSION_CODE})."
             }
 
+            // getPackageArchiveInfo often leaves signingInfo empty until the archive
+            // paths are set on applicationInfo. Without this the same signing key
+            // was reported as different and every in-app update was refused.
+            archiveInfo.applicationInfo?.let { appInfo ->
+                appInfo.sourceDir = apkFile.absolutePath
+                appInfo.publicSourceDir = apkFile.absolutePath
+            }
             val installedInfo = pm.getPackageInfo(context.packageName, flags)
             val installedDigests = extractSigningCertSha256(installedInfo)
-            val archiveDigests = extractSigningCertSha256(archiveInfo)
+            var archiveDigests = extractSigningCertSha256(archiveInfo)
+            if (archiveDigests.isEmpty()) {
+                @Suppress("DEPRECATION")
+                val legacyInfo = pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNATURES
+                )
+                if (legacyInfo != null) {
+                    legacyInfo.applicationInfo?.let { appInfo ->
+                        appInfo.sourceDir = apkFile.absolutePath
+                        appInfo.publicSourceDir = apkFile.absolutePath
+                    }
+                    archiveDigests = extractSigningCertSha256(legacyInfo)
+                }
+            }
             if (installedDigests.isNotEmpty() &&
                 (archiveDigests.isEmpty() || installedDigests.intersect(archiveDigests).isEmpty())
             ) {
