@@ -202,11 +202,20 @@ class BrowserRepository(
     }
 
     suspend fun recordHistory(title: String, url: String, isPrivate: Boolean) {
-        if (isPrivate || url.isBlank() || url.startsWith("about:") || url.startsWith("moz-extension:")) return
+        if (isPrivate || url.isBlank() || url.startsWith("about:") || url.startsWith("moz-extension:") || url.startsWith("data:")) return
         SafeUtils.safeRun("BrowserRepository") {
+            val cleanTitle = title.trim().ifBlank { UrlUtils.extractHost(url).ifBlank { url } }
             db.historyDao().insert(
-                HistoryEntity(title = title.ifBlank { url }, url = url)
+                HistoryEntity(title = cleanTitle, url = url)
             )
+        }
+    }
+
+    suspend fun updateLatestHistoryTitle(url: String, title: String) {
+        val cleanTitle = title.trim()
+        if (url.isBlank() || cleanTitle.isBlank()) return
+        SafeUtils.safeRun("BrowserRepository") {
+            db.historyDao().updateLatestTitleForUrl(url = url, title = cleanTitle)
         }
     }
 
@@ -229,8 +238,20 @@ class BrowserRepository(
         val q = query.trim()
         if (q.isBlank()) return emptyList()
         return SafeUtils.safeCall("BrowserRepository", emptyList()) {
-            val bm = db.bookmarkDao().search(q).map { UrlSuggestion(it.title, it.url, true) }
-            val hist = db.historyDao().search(q).map { UrlSuggestion(it.title, it.url, false) }
+            val bm = db.bookmarkDao().search(q).map { row ->
+                UrlSuggestion(
+                    title = row.title.trim().ifBlank { UrlUtils.extractHost(row.url).ifBlank { row.url } },
+                    url = row.url,
+                    isBookmark = true
+                )
+            }
+            val hist = db.historyDao().search(q).map { row ->
+                UrlSuggestion(
+                    title = row.title.trim().ifBlank { UrlUtils.extractHost(row.url).ifBlank { row.url } },
+                    url = row.url,
+                    isBookmark = false
+                )
+            }
             (bm + hist).distinctBy { it.url }.take(8)
         }
     }

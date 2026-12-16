@@ -13,12 +13,16 @@ data class AddressBarState(
 
 object AddressBarFocusPolicy {
 
-    fun onTapAddressBar(current: AddressBarState): AddressBarState {
+    fun onTapAddressBar(
+        current: AddressBarState,
+        activeTabUrl: String = current.displayUrl
+    ): AddressBarState {
         return if (!current.isEditing) {
             current.copy(
                 isEditing = true,
-                editingText = current.displayUrl,
-                selectAllPending = current.displayUrl.isNotEmpty(),
+                displayUrl = activeTabUrl,
+                editingText = activeTabUrl,
+                selectAllPending = activeTabUrl.isNotEmpty(),
                 requestFocusAndKeyboard = true
             )
         } else {
@@ -34,7 +38,12 @@ object AddressBarFocusPolicy {
         return current.copy(selectAllPending = false)
     }
 
+    /**
+     * Only accept user text edits while in Editing state.
+     * Prevents stray Android IME finishComposingText callbacks after submit from re-opening editing mode.
+     */
     fun onUserTextChanged(current: AddressBarState, newText: String): AddressBarState {
+        if (!current.isEditing) return current
         return current.copy(
             isEditing = true,
             editingText = newText,
@@ -43,7 +52,34 @@ object AddressBarFocusPolicy {
     }
 
     /**
-     * Programmatic URL updates (e.g. redirects, page loads) must never reset text or selection while typing.
+     * Navigation commit, redirect, back, forward, or tab switch exits Editing state,
+     * closes the keyboard, and displays the real active tab URL.
+     */
+    fun onNavigationCommitted(current: AddressBarState, newUrl: String): AddressBarState {
+        return current.copy(
+            isEditing = false,
+            displayUrl = newUrl,
+            editingText = newUrl,
+            selectAllPending = false,
+            requestFocusAndKeyboard = false
+        )
+    }
+
+    /**
+     * Homepage always shows placeholder text in Browsing state, never the last search words.
+     */
+    fun onHomepageShown(): AddressBarState {
+        return AddressBarState(
+            isEditing = false,
+            displayUrl = "",
+            editingText = "",
+            selectAllPending = false,
+            requestFocusAndKeyboard = false
+        )
+    }
+
+    /**
+     * Programmatic URL updates that should not disturb active typing (e.g. background metadata sync).
      */
     fun onProgrammaticUrlUpdate(current: AddressBarState, newUrl: String): AddressBarState {
         return if (current.isEditing) {

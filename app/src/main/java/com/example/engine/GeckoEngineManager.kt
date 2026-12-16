@@ -66,6 +66,9 @@ object GeckoEngineManager {
     private var appContextRef: Context? = null
     private var helperPort: WebExtension.Port? = null
     private var lastAppliedSettings: BrowserSettings = BrowserSettings()
+    private var lastLiveAppliedSettings: BrowserSettings? = null
+    private var lastAppliedLocales: Array<String> = emptyArray()
+    private var temporaryHttpsBypassActive: Boolean = false
     private val dohExcludedDomains = LinkedHashSet<String>()
 
     private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
@@ -158,6 +161,9 @@ object GeckoEngineManager {
                 created.settings.setTrustedRecursiveResolverExcludedDomains(dohExcludedDomains.toList())
             }
             applyRuntimePrefs(settings)
+            lastAppliedLocales = locales
+            lastLiveAppliedSettings = settings
+            temporaryHttpsBypassActive = false
             runtime = created
             setupWebExtensions(created)
             _engineStatus.value = EngineStatus.Ready(getGeckoVersion())
@@ -183,14 +189,21 @@ object GeckoEngineManager {
         lastAppliedSettings = settings
         appContextRef?.let { writeRuntimeConfigYaml(it, settings) }
         val rt = runtime ?: return
+        if (lastLiveAppliedSettings == settings) return
+        lastLiveAppliedSettings = settings
         SafeUtils.safeRun(TAG) {
             val s = rt.settings
             val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
             val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(70, 170)) / 100f
             s.setAutomaticFontSizeAdjustment(false)
             s.setFontSizeFactor(zoomFactor)
-            s.setLocales(resolveSystemLocaleTags())
+            val locales = resolveSystemLocaleTags()
+            if (!locales.contentEquals(lastAppliedLocales)) {
+                lastAppliedLocales = locales
+                s.setLocales(locales)
+            }
             s.setPreferredColorScheme(resolveColorScheme(settings.themeMode))
+            temporaryHttpsBypassActive = false
             s.setAllowInsecureConnections(
                 if (settings.httpsOnlyEnabled) {
                     GeckoRuntimeSettings.HTTPS_ONLY
@@ -209,6 +222,9 @@ object GeckoEngineManager {
             }
             s.contentBlocking.setEnhancedTrackingProtectionLevel(
                 if (isStrict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
+            )
+            s.contentBlocking.setEnhancedTrackingProtectionCategory(
+                if (isStrict) ContentBlocking.EtpCategory.STRICT else ContentBlocking.EtpCategory.STANDARD
             )
             s.contentBlocking.setAntiTracking(resolveAntiTrackingFlags(isStrict))
             s.contentBlocking.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
@@ -259,6 +275,8 @@ object GeckoEngineManager {
     }
 
     fun setTemporaryHttpsOnlyBypass(bypass: Boolean) {
+        if (temporaryHttpsBypassActive == bypass) return
+        temporaryHttpsBypassActive = bypass
         val rt = runtime ?: return
         SafeUtils.safeRun(TAG) {
             val mode = if (!bypass && lastAppliedSettings.httpsOnlyEnabled) {
@@ -545,6 +563,9 @@ object GeckoEngineManager {
             .enhancedTrackingProtectionLevel(
                 if (isStrict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
             )
+            .enhancedTrackingProtectionCategory(
+                if (isStrict) ContentBlocking.EtpCategory.STRICT else ContentBlocking.EtpCategory.STANDARD
+            )
             .antiTracking(resolveAntiTrackingFlags(isStrict))
             .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
@@ -575,30 +596,32 @@ object GeckoEngineManager {
         }
     }
 
+    internal fun buildRuntimeConfigYaml(settings: BrowserSettings): String {
+        val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
+        return buildString {
+            appendLine("prefs:")
+            appendLine("  media.peerconnection.enabled: ${settings.webRtcEnabled}")
+            appendLine("  media.hardware-video-decoding.enabled: true")
+            appendLine("  privacy.resistFingerprinting: $isStrict")
+            appendLine("  privacy.resistFingerprinting.pbmode: $isStrict")
+            appendLine("  privacy.fingerprintingProtection: $isStrict")
+            appendLine("  privacy.baselineFingerprintingProtection: $isStrict")
+            appendLine("  network.dns.echconfig.enabled: true")
+            appendLine("  network.dns.http3_echconfig.enabled: true")
+            appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed: true")
+            appendLine("  network.http.referer.XOriginTrimmingPolicy: 2")
+            appendLine("  privacy.query_stripping.enabled: true")
+            appendLine("  privacy.query_stripping.enabled.pbmode: true")
+            appendLine("  privacy.sanitize.sanitizeOnShutdown: false")
+            appendLine("  network.prefetch-next: false")
+            appendLine("  network.predictor.enabled: false")
+        }
+    }
+
     private fun writeRuntimeConfigYaml(context: Context, settings: BrowserSettings): String? {
         return SafeUtils.safeCall(TAG, null) {
-            val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
             val file = File(context.filesDir, "luma-geckoview-config.yaml")
-            val yaml = buildString {
-                appendLine("prefs:")
-                appendLine("  media.peerconnection.enabled.boolean: ${settings.webRtcEnabled}")
-                appendLine("  privacy.resistFingerprinting.boolean: $isStrict")
-                appendLine("  privacy.resistFingerprinting.pbmode.boolean: $isStrict")
-                appendLine("  privacy.fingerprintingProtection.boolean: $isStrict")
-                appendLine("  privacy.baselineFingerprintingProtection.boolean: $isStrict")
-                appendLine("  network.dns.echconfig.enabled.boolean: true")
-                appendLine("  network.dns.http3_echconfig.enabled.boolean: true")
-                appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed.boolean: true")
-                appendLine("  network.http.referer.XOriginTrimmingPolicy.int: 2")
-                appendLine("  privacy.query_stripping.enabled.boolean: true")
-                appendLine("  privacy.query_stripping.enabled.pbmode.boolean: true")
-                appendLine("  privacy.sanitize.sanitizeOnShutdown.boolean: false")
-                appendLine("  network.prefetch-next.boolean: false")
-                appendLine("  network.dns.disablePrefetch.boolean: true")
-                appendLine("  network.predictor.enabled.boolean: false")
-                appendLine("  network.http.speculative-parallel-limit.int: 0")
-            }
-            file.writeText(yaml)
+            file.writeText(buildRuntimeConfigYaml(settings))
             file.absolutePath
         }
     }

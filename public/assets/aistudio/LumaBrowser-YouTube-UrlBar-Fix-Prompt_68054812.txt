@@ -1,0 +1,32 @@
+YOUTUBE AND URL BAR FIX ROUND for LumaBrowser. Do not rewrite the app, keep it building, bump versionCode by 1 and versionName patch, same applicationId, same signing key, update installs over previous version with data kept. Do not touch debug.keystore.enc, the workflow decrypt step, or signingConfigs.
+
+PROBLEM 1: YOUTUBE DOES NOT LOAD
+m.youtube.com shows only grey skeleton placeholders, no header, no thumbnails, no titles, page never finishes. Yesterday YouTube worked well with no ads. The Google-friendly site policies broke it.
+- Find what changed for youtube.com: site-specific policy, allowlist, tracking protection level, content blocking, user agent, cookie policy, or the youtube_clean content script. Revert whatever blocks YouTube's own scripts, API calls, thumbnails (ytimg.com), video streams (googlevideo.com) and fonts. YouTube must load fully: header, search, thumbnails, titles, watch page, comments, Shorts.
+- Keep YouTube ads blocked exactly as before: pre-roll, mid-roll, banner, overlay and Shorts ads must not return. Block ad endpoints only, never the player, API, thumbnail or stream endpoints. The antiTracking AD flag and youtube_clean.js behavior that made YouTube ad-free must stay, unless you prove a replacement blocks ads equally and loads the page.
+- Playback must run smooth: hardware decoding on, no stutter from content scripts polling the page, no layout thrash from ad hiding, background play and fullscreen keep working, PiP from fullscreen.
+- Test path in audit: cold open m.youtube.com, home feed loads with thumbnails in reasonable time, open a video, plays without ad, fullscreen landscape, exit returns portrait, background play continues with notification controls, Shorts swipe works. Each PASS, FAIL or UNVERIFIED with the exact policy values used for youtube.com.
+
+PROBLEM 2: URL BAR SHOWS SEARCH WORDS, NOT THE URL
+After searching "Tars" and reaching the result page, the URL bar still shows the typed word "Tars" instead of the page URL. It must show the URL.
+- The address bar has two states only. Editing state, while the user is typing: shows typed text and suggestions. Browsing state, after navigation commits: shows the real current URL of the active tab, host full opacity, path dimmed, lock icon for https. The typed search words must never remain after results load.
+- On navigation commit, redirect, back, forward, tab switch and group tab switch, the bar updates to the active tab URL and exits editing state, keyboard closes unless the user tapped the bar again.
+- Tapping the bar in browsing state selects the whole URL for editing. Typing replaces it. Pressing back or tapping outside cancels editing and restores the current URL display.
+- Homepage shows placeholder text, never the last search words.
+- Verify in audit: search from homepage, search from address bar, open result, back to results, switch tab and return. State what the bar shows at each step.
+
+PROBLEM 3: HISTORY SUGGESTIONS SHOW WRONG TITLE AND URL PAIRS
+Suggestion rows pair titles with URLs that do not belong to them, for example a Fandom title with a Google search URL, and "google.com" with a hellotars.com URL. That is broken data joining.
+- Each suggestion row must show the title and URL from the same history entry. Fix the query or mapping that mixes them. Deduplicate by URL, most recent first, cap the list, highlight the matched text.
+- Tapping a suggestion opens exactly the URL shown in that row.
+- Audit: state the data source and mapping fix, with one example row title and URL matching.
+
+KEEP EVERYTHING ELSE
+Google Search without sign-in wall in Balanced mode, narrow allowlist only for google.com, accounts.google.com, gstatic.com, never youtube.com, googlevideo.com or ad domains. Group strip small pills with cross buttons, Home button, Settings in two taps, animation smooth and playful, in-app GitHub update, update compatibility: same applicationId, same signing key, versionCode always increases, data kept, no plain debug.keystore in repo.
+
+FINAL AUDIT, REQUIRED
+Short lines, PASS only where code proves it, UNVERIFIED where only a phone can prove it:
+1. YouTube policy values, what was reverted, ad blocking proof, playback smoothness measures.
+2. URL bar state logic and the five step verification.
+3. Suggestion mapping fix with example.
+4. New versionCode and versionName, signing files unchanged proof, anything still broken honestly.

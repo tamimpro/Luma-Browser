@@ -16,6 +16,7 @@ import com.example.data.SitePermissionType
 import com.example.media.MediaPlaybackBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.AllowOrDeny
@@ -65,6 +66,9 @@ class TabSessionManager(
     private val mediaSessions = mutableMapOf<String, MediaSession>()
     private val allowHttpOnceHosts = mutableSetOf<String>()
     private val lastCapturedUrlByTab = mutableMapOf<String, String>()
+    private val lastCommittedUrlByTab = mutableMapOf<String, String>()
+    private val titleMatchedUrlByTab = mutableMapOf<String, String>()
+    private val lastHistoryJobByTab = mutableMapOf<String, Job>()
     private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
     private val retriedSystemDnsUrls = ConcurrentHashMap.newKeySet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -287,6 +291,9 @@ class TabSessionManager(
             MediaPlaybackBridge.stopService(context)
         }
         lastCapturedUrlByTab.remove(tabId)
+        lastCommittedUrlByTab.remove(tabId)
+        titleMatchedUrlByTab.remove(tabId)
+        lastHistoryJobByTab.remove(tabId)
         SafeUtils.safeRun("TabSessionManager") {
             session?.close()
         }
@@ -340,12 +347,19 @@ class TabSessionManager(
             val tab = callbacks.currentTab(tabId)
             val desktop = tabDesktopOverride ?: GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
             val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(url, settings.privacyLevel, siteRule)
-            session.settings.useTrackingProtection = useTp
-            session.settings.userAgentOverride = null
-            session.settings.userAgentMode = if (desktop) {
+            val targetUaMode = if (desktop) {
                 GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
             } else {
                 GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            }
+            if (session.settings.useTrackingProtection != useTp) {
+                session.settings.useTrackingProtection = useTp
+            }
+            if (session.settings.userAgentOverride != null) {
+                session.settings.userAgentOverride = null
+            }
+            if (session.settings.userAgentMode != targetUaMode) {
+                session.settings.userAgentMode = targetUaMode
             }
             if (!isPrivate && siteRule != null && !siteRule.cookiesAllowed) {
                 GeckoEngineManager.clearCookiesForHost(url)
@@ -426,15 +440,29 @@ class TabSessionManager(
                     if (cleanUrl.startsWith("data:text/html") || cleanUrl == "about:blank") {
                         return@safeRun
                     }
+                    val previousCommitted = lastCommittedUrlByTab[tabId]
+                    if (previousCommitted != cleanUrl) {
+                        lastCommittedUrlByTab[tabId] = cleanUrl
+                        if (titleMatchedUrlByTab[tabId] != cleanUrl) {
+                            titleMatchedUrlByTab.remove(tabId)
+                        }
+                    }
                     applyPolicyToSession(tabId, isPrivate, session, cleanUrl)
                     callbacks.onPageCommitted(tabId, cleanUrl)
                     callbacks.onTabMetaUpdated(tabId) {
                         it.copy(isSecure = cleanUrl.startsWith("https://", ignoreCase = true))
                     }
-                    if (!isPrivate) {
-                        val title = callbacks.currentTab(tabId)?.title ?: cleanUrl
-                        scope.launch(Dispatchers.IO) {
-                            repository.recordHistory(title, cleanUrl, isPrivate = false)
+                    if (!isPrivate && UrlUtils.isHttpOrHttps(cleanUrl)) {
+                        val safeTitle = if (titleMatchedUrlByTab[tabId] == cleanUrl) {
+                            callbacks.currentTab(tabId)?.title?.takeIf { it.isNotBlank() }
+                                ?: UrlUtils.extractHost(cleanUrl).ifBlank { cleanUrl }
+                        } else {
+                            UrlUtils.extractHost(cleanUrl).ifBlank { cleanUrl }
+                        }
+                        val prevJob = lastHistoryJobByTab[tabId]
+                        lastHistoryJobByTab[tabId] = scope.launch(Dispatchers.IO) {
+                            prevJob?.join()
+                            repository.recordHistory(safeTitle, cleanUrl, isPrivate = false)
                         }
                     }
                 }
@@ -523,6 +551,12 @@ class TabSessionManager(
             override fun onPageStart(session: GeckoSession, url: String) {
                 SafeUtils.safeRun("TabSessionManager") {
                     lastCapturedUrlByTab.remove(tabId)
+                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                        if (lastCommittedUrlByTab[tabId] != url) {
+                            lastCommittedUrlByTab[tabId] = url
+                            titleMatchedUrlByTab.remove(tabId)
+                        }
+                    }
                     applyPolicyToSession(tabId, isPrivate, session, url)
                     if (url.startsWith("http://") || url.startsWith("https://")) {
                         callbacks.onPageCommitted(tabId, url)
@@ -577,7 +611,19 @@ class TabSessionManager(
                 SafeUtils.safeRun("TabSessionManager") {
                     val clean = title?.trim()
                     if (!clean.isNullOrBlank()) {
+                        val currentUrl = lastCommittedUrlByTab[tabId]
+                            ?: callbacks.currentTab(tabId)?.url.orEmpty()
+                        if (currentUrl.isNotBlank()) {
+                            titleMatchedUrlByTab[tabId] = currentUrl
+                        }
                         callbacks.onTabMetaUpdated(tabId) { it.copy(title = clean) }
+                        if (!isPrivate && UrlUtils.isHttpOrHttps(currentUrl)) {
+                            val prevJob = lastHistoryJobByTab[tabId]
+                            lastHistoryJobByTab[tabId] = scope.launch(Dispatchers.IO) {
+                                prevJob?.join()
+                                repository.updateLatestHistoryTitle(currentUrl, clean)
+                            }
+                        }
                     }
                 }
             }

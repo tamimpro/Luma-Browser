@@ -1,14 +1,18 @@
 package com.example
 
 import android.content.Context
+import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.BrowserSettings
 import com.example.core.PrivacyLevel
+import com.example.data.BrowserRepository
 import com.example.data.LumaDatabase
+import com.example.data.SettingsStore
 import com.example.engine.GeckoEngineManager
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -156,6 +160,85 @@ class ExampleRobolectricTest {
         assertTrue((strict.antiTrackingCategories and ContentBlocking.AntiTracking.AD) != 0)
         assertTrue((strict.antiTrackingCategories and ContentBlocking.AntiTracking.FINGERPRINTING) != 0)
         assertTrue((strict.antiTrackingCategories and ContentBlocking.AntiTracking.STP) != 0)
+    }
+
+    @Test
+    fun `runtime config yaml uses native Gecko pref names and enables hardware video decoding`() {
+        val yaml = GeckoEngineManager.buildRuntimeConfigYaml(
+            BrowserSettings(privacyLevel = PrivacyLevel.BALANCED)
+        )
+        assertFalse("Pref keys must not use .boolean suffix", yaml.contains(".boolean:"))
+        assertFalse("Pref keys must not use .int suffix", yaml.contains(".int:"))
+        assertTrue(yaml.contains("media.hardware-video-decoding.enabled: true"))
+        assertTrue(yaml.contains("privacy.resistFingerprinting: false"))
+        assertTrue(yaml.contains("media.peerconnection.enabled: false"))
+        assertFalse(yaml.contains("network.dns.disablePrefetch"))
+        assertFalse(yaml.contains("network.http.speculative-parallel-limit"))
+    }
+
+    @Test
+    fun `youtube_clean script uses exportFunction without polling loops and hides ad slots`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val script = context.assets.open("extensions/luma_helper/youtube_clean.js")
+            .bufferedReader()
+            .use { it.readText() }
+        assertTrue("Must export visibility getters into page compartment", script.contains("exportFunction"))
+        assertFalse("Must not use setInterval polling", script.contains("setInterval"))
+        assertFalse("Must not use setTimeout polling", script.contains("setTimeout"))
+        assertFalse("Must not use MutationObserver", script.contains("MutationObserver"))
+        assertTrue(script.contains("ytm-promoted-sparkles-web-renderer"))
+        assertTrue(script.contains("ytm-promoted-video-renderer"))
+        assertTrue(script.contains(".ytp-ad-overlay-container"))
+    }
+
+    @Test
+    fun `history suggestions pair exact same-row title and URL, deduplicate by URL, and cap at 8`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LumaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = BrowserRepository(db, SettingsStore(context))
+
+            // Simulate navigation sequence: Fandom -> Google Search -> HelloTars -> repeated Fandom visit
+            val fandomUrl = "https://interstellarfilm.fandom.com/wiki/TARS"
+            repo.recordHistory("interstellarfilm.fandom.com", fandomUrl, isPrivate = false)
+            repo.updateLatestHistoryTitle(fandomUrl, "TARS | Interstellar Wiki | Fandom")
+
+            val googleSearchUrl = "https://www.google.com/search?q=tars"
+            repo.recordHistory("google.com", googleSearchUrl, isPrivate = false)
+            repo.updateLatestHistoryTitle(googleSearchUrl, "tars - Google Search")
+
+            val tarsSiteUrl = "https://hellotars.com/"
+            repo.recordHistory("hellotars.com", tarsSiteUrl, isPrivate = false)
+            repo.updateLatestHistoryTitle(tarsSiteUrl, "Tars | AI Agents for Customer Service")
+
+            // Repeat visit to Fandom updates latest visit without creating duplicate suggestion rows
+            Thread.sleep(5)
+            repo.recordHistory("interstellarfilm.fandom.com", fandomUrl, isPrivate = false)
+            repo.updateLatestHistoryTitle(fandomUrl, "TARS | Interstellar Wiki | Fandom")
+
+            val suggestions = repo.searchSuggestions("tars")
+            assertEquals(3, suggestions.size)
+            assertEquals(fandomUrl, suggestions[0].url)
+            assertEquals("TARS | Interstellar Wiki | Fandom", suggestions[0].title)
+            assertEquals(tarsSiteUrl, suggestions[1].url)
+            assertEquals("Tars | AI Agents for Customer Service", suggestions[1].title)
+            assertEquals(googleSearchUrl, suggestions[2].url)
+            assertEquals("tars - Google Search", suggestions[2].title)
+
+            // Verify cap at 8 distinct URLs even with 12 matching entries
+            for (i in 1..10) {
+                val u = "https://tars-example-$i.com/page"
+                repo.recordHistory("tars-example-$i.com", u, isPrivate = false)
+                repo.updateLatestHistoryTitle(u, "Tars Page $i")
+            }
+            val capped = repo.searchSuggestions("tars")
+            assertEquals(8, capped.size)
+            assertEquals(8, capped.map { it.url }.distinct().size)
+        } finally {
+            db.close()
+        }
     }
 }
 

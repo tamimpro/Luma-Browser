@@ -242,10 +242,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (restored != null && restored.tabs.isNotEmpty()) {
                     _clusterState.value = restored
                     val active = restored.tabs.firstOrNull { it.id == restored.activeTabId }
-                    _addressBar.value = AddressBarState(
-                        displayUrl = active?.url.orEmpty(),
-                        editingText = active?.url.orEmpty()
-                    )
+                    _addressBar.value = if (active == null || active.isHomepage) {
+                        AddressBarFocusPolicy.onHomepageShown()
+                    } else {
+                        AddressBarFocusPolicy.onNavigationCommitted(AddressBarState(), active.url)
+                    }
                     if (active != null && !active.isHomepage && active.url.isNotBlank()) {
                         loadUrlWhenSettingsReady(active, active.url, setActive = true)
                     }
@@ -330,9 +331,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             UrlUtils.stripTrackingParams(resolved),
             tab.desktopMode
         )
-        _addressBar.value = AddressBarFocusPolicy.onSubmitOrDismiss(_addressBar.value)
-            .let { AddressBarFocusPolicy.onProgrammaticUrlUpdate(it, prepared) }
+        suggestionJob?.cancel()
         _suggestions.value = emptyList()
+        _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, prepared)
         _addressBarVisible.value = true
         _isScrollAtTop.value = true
         updateTab(tab.id) {
@@ -373,7 +374,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 blockedTrackersCount = 0
             )
         }
-        _addressBar.value = AddressBarState()
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = AddressBarFocusPolicy.onHomepageShown()
         _addressBarVisible.value = true
         _isScrollAtTop.value = true
         persistNormalTabs()
@@ -392,8 +395,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val newId = UUID.randomUUID().toString()
         _tabSwitchDirection.value = 1
         _clusterState.value = TabGroupManager.openBlankTab(_clusterState.value, isPrivate, newId)
-        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
-            .let { AddressBarState(displayUrl = "", editingText = "") }
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = AddressBarFocusPolicy.onHomepageShown()
         _addressBarVisible.value = true
         _activePanel.value = ActivePanel.None
         sessionManager.setActiveTab(newId)
@@ -413,8 +417,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _tabSwitchDirection.value = 1
         _clusterState.value = TabGroupManager.openBlankTabInGroup(_clusterState.value, groupId, newId)
         // Must NEVER popup keyboard or address bar when opening a tab in group strip
-        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
-            .let { AddressBarState(displayUrl = "", editingText = "") }
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = AddressBarFocusPolicy.onHomepageShown()
         _addressBarVisible.value = true
         _activePanel.value = ActivePanel.None
         sessionManager.setActiveTab(newId)
@@ -433,6 +438,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val newId = UUID.randomUUID().toString()
         _tabSwitchDirection.value = 1
         _clusterState.value = TabGroupManager.openBlankTab(_clusterState.value, isPrivate, newId)
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onExplicitNewBlankTab(_addressBar.value)
         _addressBarVisible.value = true
         _activePanel.value = ActivePanel.None
@@ -462,10 +469,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         _clusterState.value = _clusterState.value.copy(activeTabId = tabId)
         val next = _clusterState.value.tabs.firstOrNull { it.id == tabId }
-        _addressBar.value = AddressBarState(
-            displayUrl = next?.url.orEmpty(),
-            editingText = next?.url.orEmpty()
-        )
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = if (next == null || next.isHomepage) {
+            AddressBarFocusPolicy.onHomepageShown()
+        } else {
+            AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, next.url)
+        }
         _addressBarVisible.value = true
         _isScrollAtTop.value = true
         _activePanel.value = ActivePanel.None
@@ -612,10 +622,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _clusterState.value = next
         if (next.activeTabId != prevActiveId || tabId == prevActiveId) {
             val active = next.tabs.firstOrNull { it.id == next.activeTabId }
-            _addressBar.value = AddressBarState(
-                displayUrl = active?.url.orEmpty(),
-                editingText = active?.url.orEmpty()
-            )
+            suggestionJob?.cancel()
+            _suggestions.value = emptyList()
+            _addressBar.value = if (active == null || active.isHomepage) {
+                AddressBarFocusPolicy.onHomepageShown()
+            } else {
+                AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, active.url)
+            }
             sessionManager.setActiveTab(next.activeTabId)
             if (active != null && !active.isHomepage && sessionManager.getExistingSession(active.id) == null) {
                 loadUrlWhenSettingsReady(active, active.url, setActive = true)
@@ -633,10 +646,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val next = TabGroupManager.closeOtherTabs(_clusterState.value, keepTabId)
         _clusterState.value = next
         val active = next.tabs.firstOrNull { it.id == next.activeTabId }
-        _addressBar.value = AddressBarState(
-            displayUrl = active?.url.orEmpty(),
-            editingText = active?.url.orEmpty()
-        )
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = if (active == null || active.isHomepage) {
+            AddressBarFocusPolicy.onHomepageShown()
+        } else {
+            AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, active.url)
+        }
         sessionManager.setActiveTab(keepTabId)
         persistNormalTabs()
     }
@@ -651,10 +667,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val next = TabGroupManager.duplicateTab(_clusterState.value, tabId, newId)
         _clusterState.value = next
         val copy = next.tabs.firstOrNull { it.id == newId }
-        _addressBar.value = AddressBarState(
-            displayUrl = copy?.url.orEmpty(),
-            editingText = copy?.url.orEmpty()
-        )
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = if (copy == null || copy.isHomepage) {
+            AddressBarFocusPolicy.onHomepageShown()
+        } else {
+            AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, copy.url)
+        }
         if (copy != null && !copy.isHomepage) {
             loadUrlWhenSettingsReady(copy, copy.url, setActive = true)
         } else {
@@ -665,7 +684,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // Address bar focus & editing actions
     fun onTapAddressBar() {
-        _addressBar.value = AddressBarFocusPolicy.onTapAddressBar(_addressBar.value)
+        val tabUrl = activeTab()?.takeIf { !it.isHomepage }?.url.orEmpty()
+        _addressBar.value = AddressBarFocusPolicy.onTapAddressBar(_addressBar.value, activeTabUrl = tabUrl)
     }
 
     fun onAddressSelectionApplied() {
@@ -673,6 +693,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onAddressTextChanged(newText: String) {
+        if (!_addressBar.value.isEditing) return
         _addressBar.value = AddressBarFocusPolicy.onUserTextChanged(_addressBar.value, newText)
         suggestionJob?.cancel()
         if (newText.isBlank()) {
@@ -681,13 +702,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         suggestionJob = viewModelScope.launch {
             delay(130L)
-            _suggestions.value = repository.searchSuggestions(newText)
+            val results = repository.searchSuggestions(newText)
+            if (_addressBar.value.isEditing && _addressBar.value.editingText == newText) {
+                _suggestions.value = results
+            }
         }
     }
 
     fun dismissAddressEditing() {
-        _addressBar.value = AddressBarFocusPolicy.onSubmitOrDismiss(_addressBar.value)
+        suggestionJob?.cancel()
         _suggestions.value = emptyList()
+        val tabUrl = activeTab()?.takeIf { !it.isHomepage }?.url.orEmpty()
+        _addressBar.value = if (tabUrl.isBlank()) {
+            AddressBarFocusPolicy.onHomepageShown()
+        } else {
+            AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, tabUrl)
+        }
     }
 
     // Navigation & Page controls
@@ -1240,9 +1270,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         updateTab(tabId) {
+            val urlChanged = it.url != url
             it.copy(
                 url = url,
-                title = if (it.title == "New Tab" || it.title == "Private Tab" || it.title.isBlank()) {
+                title = if (urlChanged || it.title == "New Tab" || it.title == "Private Tab" || it.title.isBlank()) {
                     UrlUtils.extractHost(url).ifBlank { url }
                 } else {
                     it.title
@@ -1250,7 +1281,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         if (active) {
-            _addressBar.value = AddressBarFocusPolicy.onProgrammaticUrlUpdate(_addressBar.value, url)
+            suggestionJob?.cancel()
+            _suggestions.value = emptyList()
+            _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, url)
         }
         persistNormalTabs()
     }
@@ -1271,8 +1304,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             newTabId = newId
         )
         _clusterState.value = next
-        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
-            .let { AddressBarFocusPolicy.onProgrammaticUrlUpdate(it, url) }
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, url)
         val newTab = next.tabs.firstOrNull { it.id == newId }
         if (newTab != null) {
             sessionManager.attachPrecreatedSession(newTab, session)

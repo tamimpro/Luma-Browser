@@ -95,9 +95,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
@@ -160,6 +162,7 @@ fun FloatingAddressBar(
 ) {
     val reducedMotion = rememberReducedMotion()
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -192,6 +195,7 @@ fun FloatingAddressBar(
     // Keep TextFieldValue synced with policy (tapping bar selects all URL text)
     LaunchedEffect(
         addressBarState.isEditing,
+        addressBarState.displayUrl,
         addressBarState.editingText,
         addressBarState.selectAllPending
     ) {
@@ -201,8 +205,10 @@ fun FloatingAddressBar(
                 selection = TextRange(0, addressBarState.editingText.length)
             )
             onSelectionApplied()
-        } else if (!addressBarState.isEditing && fieldValue.text != addressBarState.displayUrl) {
-            fieldValue = TextFieldValue(addressBarState.displayUrl)
+        } else if (!addressBarState.isEditing) {
+            if (fieldValue.text != addressBarState.displayUrl || fieldValue.composition != null) {
+                fieldValue = TextFieldValue(addressBarState.displayUrl)
+            }
         } else if (addressBarState.isEditing && addressBarState.editingText != fieldValue.text) {
             fieldValue = TextFieldValue(
                 text = addressBarState.editingText,
@@ -218,7 +224,10 @@ fun FloatingAddressBar(
                 keyboard?.show()
             } catch (_: Throwable) {}
         } else if (!addressBarState.isEditing) {
-            keyboard?.hide()
+            try {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+            } catch (_: Throwable) {}
         }
     }
 
@@ -280,13 +289,24 @@ fun FloatingAddressBar(
                         modifier = Modifier.heightIn(max = 220.dp)
                     ) {
                         itemsIndexed(suggestions, key = { _, item -> item.url }) { _, item ->
+                            val highlightColor = MaterialTheme.colorScheme.primary
+                            val titleColor = MaterialTheme.colorScheme.onSurface
+                            val urlColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            val query = addressBarState.editingText
+                            val highlightedTitle = remember(item.title, query, highlightColor, titleColor) {
+                                buildHighlightedSuggestionText(item.title, query, highlightColor, titleColor)
+                            }
+                            val highlightedUrl = remember(item.url, query, highlightColor, urlColor) {
+                                buildHighlightedSuggestionText(item.url, query, highlightColor, urlColor)
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItem()
                                     .defaultMinSize(minHeight = 48.dp)
                                     .clickable { onSubmitUrl(item.url) }
-                                    .padding(horizontal = LumaSpace.lg, vertical = 10.dp),
+                                    .padding(horizontal = LumaSpace.lg, vertical = 10.dp)
+                                    .testTag("suggestion_row"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -298,15 +318,14 @@ fun FloatingAddressBar(
                                 Spacer(modifier = Modifier.width(LumaSpace.md))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = item.title,
+                                        text = highlightedTitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = item.url,
+                                        text = highlightedUrl,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -484,8 +503,12 @@ fun FloatingAddressBar(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!addressBarState.isEditing) {
-                                val displaySource = addressBarState.displayUrl.ifBlank { tab?.url.orEmpty() }
-                                val onLoadedPage = tab != null && (!tab.isHomepage || displaySource.isNotBlank())
+                                val displaySource = if (tab == null || tab.isHomepage) {
+                                    ""
+                                } else {
+                                    tab.url.ifBlank { addressBarState.displayUrl }
+                                }
+                                val onLoadedPage = tab != null && !tab.isHomepage && displaySource.isNotBlank()
                                 if (onLoadedPage) {
                                     val hasCertOrHttpIssue = !tab.isSecure ||
                                         displaySource.startsWith("http://", ignoreCase = true)
@@ -611,8 +634,12 @@ fun FloatingAddressBar(
                                 BasicTextField(
                                     value = fieldValue,
                                     onValueChange = { updated ->
+                                        if (!addressBarState.isEditing) return@BasicTextField
+                                        val textChanged = updated.text != fieldValue.text
                                         fieldValue = updated
-                                        onTextChange(updated.text)
+                                        if (textChanged) {
+                                            onTextChange(updated.text)
+                                        }
                                     },
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -1240,5 +1267,43 @@ fun MenuChromeButton(onClick: () -> Unit) {
             contentDescription = "Browser menu",
             modifier = Modifier.size(21.dp)
         )
+    }
+}
+
+private fun buildHighlightedSuggestionText(
+    text: String,
+    query: String,
+    highlightColor: Color,
+    baseColor: Color
+): AnnotatedString {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty() || text.isEmpty()) {
+        return buildAnnotatedString {
+            withStyle(SpanStyle(color = baseColor)) {
+                append(text)
+            }
+        }
+    }
+    return buildAnnotatedString {
+        var cursor = 0
+        while (cursor < text.length) {
+            val matchIndex = text.indexOf(cleanQuery, startIndex = cursor, ignoreCase = true)
+            if (matchIndex < 0) {
+                withStyle(SpanStyle(color = baseColor)) {
+                    append(text.substring(cursor))
+                }
+                break
+            }
+            if (matchIndex > cursor) {
+                withStyle(SpanStyle(color = baseColor)) {
+                    append(text.substring(cursor, matchIndex))
+                }
+            }
+            val matchEnd = (matchIndex + cleanQuery.length).coerceAtMost(text.length)
+            withStyle(SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold)) {
+                append(text.substring(matchIndex, matchEnd))
+            }
+            cursor = matchEnd
+        }
     }
 }

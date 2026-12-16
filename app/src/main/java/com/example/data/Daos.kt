@@ -36,8 +36,25 @@ interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY visitedAt DESC LIMIT 300")
     fun observeAll(): Flow<List<HistoryEntity>>
 
-    @Query("SELECT * FROM history WHERE title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%' ORDER BY visitedAt DESC LIMIT 8")
+    @Query(
+        """
+        SELECT * FROM history
+        WHERE id IN (SELECT MAX(id) FROM history GROUP BY url)
+          AND (title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%')
+        ORDER BY visitedAt DESC
+        LIMIT 8
+        """
+    )
     suspend fun search(query: String): List<HistoryEntity>
+
+    @Query(
+        """
+        UPDATE history
+        SET title = :title
+        WHERE id = (SELECT id FROM history WHERE url = :url ORDER BY visitedAt DESC, id DESC LIMIT 1)
+        """
+    )
+    suspend fun updateLatestTitleForUrl(url: String, title: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: HistoryEntity): Long
