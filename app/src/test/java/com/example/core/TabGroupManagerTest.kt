@@ -112,4 +112,62 @@ class TabGroupManagerTest {
         val afterCloseInactive = TabGroupManager.closeTab(afterClose, "t1")
         assertEquals("t3", afterCloseInactive.activeTabId)
     }
+
+    @Test
+    fun `closing popup tab returns focus to opener tab`() {
+        val initial = TabClusterState(
+            tabs = listOf(
+                BrowserTab(id = "t1", url = "https://first.example", lastActiveAt = 100L),
+                BrowserTab(id = "t2", url = "https://opener.example", lastActiveAt = 200L),
+                BrowserTab(id = "t3", url = "https://other.example", lastActiveAt = 150L)
+            ),
+            groups = emptyList(),
+            activeTabId = "t2"
+        )
+
+        val withPopup = TabGroupManager.openPopupTab(
+            state = initial,
+            openerTabId = "t2",
+            url = "https://popup.example/window",
+            isPrivate = false,
+            newTabId = "p1"
+        )
+        assertEquals("p1", withPopup.activeTabId)
+        val popup = withPopup.tabs.first { it.id == "p1" }
+        assertTrue(popup.isPopupTab)
+        assertEquals("t2", popup.openerTabId)
+
+        val afterClose = TabGroupManager.closeTab(withPopup, "p1")
+        assertEquals("t2", afterClose.activeTabId)
+        assertEquals(3, afterClose.tabs.size)
+    }
+
+    @Test
+    fun `closing popup tab when opener already closed returns to most recently active tab`() {
+        val initial = TabClusterState(
+            tabs = listOf(
+                BrowserTab(id = "t1", url = "https://old.example", lastActiveAt = 100L),
+                BrowserTab(id = "t2", url = "https://opener.example", lastActiveAt = 200L),
+                BrowserTab(id = "t3", url = "https://recent.example", lastActiveAt = 350L)
+            ),
+            groups = emptyList(),
+            activeTabId = "t2"
+        )
+
+        val withPopup = TabGroupManager.openPopupTab(
+            state = initial,
+            openerTabId = "t2",
+            url = "https://popup.example/window",
+            isPrivate = false,
+            newTabId = "p1"
+        )
+        // Close opener in the background while popup stays active
+        val openerClosed = TabGroupManager.closeTab(withPopup, "t2")
+        assertEquals("p1", openerClosed.activeTabId)
+
+        // Closing popup now falls back to most recent remaining tab (t3, lastActiveAt = 350L)
+        val afterPopupClosed = TabGroupManager.closeTab(openerClosed, "p1")
+        assertEquals("t3", afterPopupClosed.activeTabId)
+    }
 }
+

@@ -8,7 +8,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.core.BrowserSettings
@@ -44,12 +46,16 @@ class SettingsStore(context: Context) {
         val DOH_PROVIDER = stringPreferencesKey("doh_provider")
         val CUSTOM_DOH_URI = stringPreferencesKey("custom_doh_uri")
         val HTTPS_ONLY = booleanPreferencesKey("https_only")
+        val BLOCK_POPUPS = booleanPreferencesKey("block_popups")
+        val POPUP_ALLOWED_SITES = stringSetPreferencesKey("popup_allowed_sites")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val TEXT_ZOOM = intPreferencesKey("default_text_zoom")
         val SHORTCUTS_SEEDED_ONCE = booleanPreferencesKey("shortcuts_seeded_once")
         val SITE_SETTINGS_SEEDED_ONCE = booleanPreferencesKey("site_settings_seeded_once")
         val ACTIVE_TAB_ID = stringPreferencesKey("active_tab_id")
-        val LAST_UPDATE_CHECK_MS = androidx.datastore.preferences.core.longPreferencesKey("last_update_check_ms")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val UPDATE_CACHE_ETAG = stringPreferencesKey("update_cache_etag")
+        val UPDATE_CACHE_JSON = stringPreferencesKey("update_cache_json")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -70,6 +76,8 @@ class SettingsStore(context: Context) {
                 dohProvider = DohProvider.fromId(prefs[Keys.DOH_PROVIDER]),
                 customDohUri = prefs[Keys.CUSTOM_DOH_URI] ?: "",
                 httpsOnlyEnabled = prefs[Keys.HTTPS_ONLY] ?: true,
+                blockPopupsEnabled = prefs[Keys.BLOCK_POPUPS] ?: true,
+                popupAllowedSites = prefs[Keys.POPUP_ALLOWED_SITES] ?: emptySet(),
                 themeMode = LumaThemeMode.fromId(prefs[Keys.THEME_MODE]),
                 defaultTextZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200)
             )
@@ -131,6 +139,42 @@ class SettingsStore(context: Context) {
             if (customUri != null) {
                 it[Keys.CUSTOM_DOH_URI] = customUri
             }
+        }
+    }
+
+    suspend fun getUpdateCache(): Pair<String?, String?> = SafeUtils.safeCall("SettingsStore", null to null) {
+        val prefs = dataStore.data.catch { emit(emptyPreferences()) }.first()
+        prefs[Keys.UPDATE_CACHE_ETAG] to prefs[Keys.UPDATE_CACHE_JSON]
+    }
+
+    suspend fun saveUpdateCache(etag: String?, json: String?) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit {
+            if (!etag.isNullOrBlank()) it[Keys.UPDATE_CACHE_ETAG] = etag else it.remove(Keys.UPDATE_CACHE_ETAG)
+            if (!json.isNullOrBlank()) it[Keys.UPDATE_CACHE_JSON] = json else it.remove(Keys.UPDATE_CACHE_JSON)
+        }
+    }
+
+    suspend fun setBlockPopupsEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.BLOCK_POPUPS] = enabled }
+    }
+
+    suspend fun allowPopupsForSite(canonicalHost: String) = SafeUtils.safeRun("SettingsStore") {
+        val clean = com.example.core.PopupBlockerPolicy.canonicalSiteHost(canonicalHost)
+        if (clean.isBlank()) return@safeRun
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.POPUP_ALLOWED_SITES] ?: emptySet()
+            prefs[Keys.POPUP_ALLOWED_SITES] = current + clean
+        }
+    }
+
+    suspend fun disallowPopupsForSite(canonicalHost: String) = SafeUtils.safeRun("SettingsStore") {
+        val clean = com.example.core.PopupBlockerPolicy.canonicalSiteHost(canonicalHost)
+        if (clean.isBlank()) return@safeRun
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.POPUP_ALLOWED_SITES] ?: emptySet()
+            prefs[Keys.POPUP_ALLOWED_SITES] = current.filterNot {
+                com.example.core.PopupBlockerPolicy.canonicalSiteHost(it) == clean
+            }.toSet()
         }
     }
 

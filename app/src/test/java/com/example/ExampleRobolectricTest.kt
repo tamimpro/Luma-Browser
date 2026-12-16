@@ -172,6 +172,9 @@ class ExampleRobolectricTest {
         assertTrue(yaml.contains("media.hardware-video-decoding.enabled: true"))
         assertTrue(yaml.contains("privacy.resistFingerprinting: false"))
         assertTrue(yaml.contains("media.peerconnection.enabled: false"))
+        assertTrue(yaml.contains("dom.disable_open_during_load: true"))
+        assertTrue(yaml.contains("dom.popup_maximum: 3"))
+        assertTrue(yaml.contains("dom.popup_allowed_events: \"click dblclick\""))
         assertFalse(yaml.contains("network.dns.disablePrefetch"))
         assertFalse(yaml.contains("network.http.speculative-parallel-limit"))
     }
@@ -189,6 +192,25 @@ class ExampleRobolectricTest {
         assertTrue(script.contains("ytm-promoted-sparkles-web-renderer"))
         assertTrue(script.contains("ytm-promoted-video-renderer"))
         assertTrue(script.contains(".ytp-ad-overlay-container"))
+    }
+
+    @Test
+    fun `popup_guard script is lightweight, trusted-event only, and excluded from YouTube`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val guard = context.assets.open("extensions/luma_helper/popup_guard.js")
+            .bufferedReader()
+            .use { it.readText() }
+        assertTrue(guard.contains("event.isTrusted"))
+        assertFalse("Must not use setInterval polling", guard.contains("setInterval"))
+        assertFalse("Must not use setTimeout polling", guard.contains("setTimeout"))
+        assertFalse("Must not use MutationObserver", guard.contains("MutationObserver"))
+
+        val manifest = context.assets.open("extensions/luma_helper/manifest.json")
+            .bufferedReader()
+            .use { it.readText() }
+        assertTrue(manifest.contains("popup_guard.js"))
+        assertTrue(manifest.contains("*://m.youtube.com/*"))
+        assertTrue(manifest.contains("*://www.youtube.com/*"))
     }
 
     @Test

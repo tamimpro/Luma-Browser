@@ -1,0 +1,33 @@
+POPUP AD AND DIRECT UPDATE FIX ROUND for LumaBrowser. This is one round with three problems. Fix all three together in this same build, bump versionCode by 1 and versionName patch only once for the whole round. Same applicationId, same signing key, update installs over the previous version with data kept. Do not touch YouTube playback or YouTube ad blocking, the address bar logic, history suggestions, signing files, debug.keystore.enc, or the workflow. The only updater change allowed is Problem 3 below. No screenshots are attached, every problem is described in text.
+
+PROBLEM 1: POPUP ADS ON OTHER WEBSITES ARE NOT BLOCKED
+On many websites, tapping anywhere opens popup ad tabs or windows, redirects to ad pages, or opens the Play Store or another app. The browser must block these.
+- This is GeckoView, not Android WebView. Handle popups where GeckoView actually reports them, for example the new session request from the navigation delegate, not WebView onCreateWindow code that will never run.
+- Block window.open and target=_blank opens that were not caused by a real user tap on a real link. A genuine tap on a visible link opens normally. Script-triggered, timer-triggered, and invisible overlay opens are blocked.
+- Block known ad and popup domains using the existing ad blocking lists, including popunder networks, redirect chains, and fake download or fake play button pages. Apply this on all websites, not only YouTube.
+- Block external app intents from web pages unless the user tapped a link that clearly leads to that app. market://, intent:// and Play Store opens from ads are blocked with a small notice, with an option to allow once.
+- When a popup is blocked, show a short, quiet indicator in the address bar area, for example a blocked popup icon with a count for the current site. Tapping it shows what was blocked and lets the user allow popups for that site only. Remember the per-site choice.
+- Settings: a Popups toggle, Block by default, with a per-site allow list. Default is block.
+- Do not break real flows: login popups the user started, payment pages, file downloads, and links the user long-pressed and chose to open must still work.
+
+PROBLEM 2: ONE BACK PRESS MUST CLOSE THE POPUP AND RETURN
+If a popup tab does open, for example the user allowed it or it slipped through, one back press must close that popup tab and return to the previous tab the user was on, exactly where they left it, scroll position kept.
+- Back order: first exit fullscreen, then close keyboard or menus, then go back in page history if the popup page itself has history the user created, otherwise close the popup tab and focus the tab that opened it.
+- The opener tab must be remembered for every popup tab. Closing a popup by back, by its cross button, or by swipe returns focus to the opener tab, never to a random tab or the homepage.
+- If the opener tab was already closed, return to the most recent remaining tab.
+- Normal tabs keep normal back behavior. This rule is for popup tabs only, and it must never close the last remaining tab or exit the app by accident.
+
+PROBLEM 3: IN-APP UPDATE MUST USE DIRECT CHECKING, NO GITHUB API
+The current updater calls api.github.com unauthenticated, which allows only 60 requests per hour per IP address, and mobile operator IPs are shared, so Check for updates fails with a rate limit error even after only two checks. Replace it with direct checking.
+- Read https://github.com/tamimpro/Luma-Browser/releases/download/latest/version.json . The workflow already publishes it with every build. Fields: versionCode, versionName, apk direct download URL, commit. This direct file path has no API rate limit.
+- Compare versionCode in version.json with the installed versionCode. If newer, show update available with versionName, download the apk URL with progress and cancel, then install with unknown-apps permission, verifying same package name and same signing certificate before launching the installer. Never uninstall as part of an update, data must be kept.
+- Cache the last check result, automatic check at most once per hour, manual check in Settings always allowed, send If-None-Match with the stored ETag so unchanged checks cost nothing.
+- On network failure show a plain message with Retry, never a raw rate limit error. No api.github.com call may remain anywhere in the updater.
+
+FINAL AUDIT, REQUIRED, AFTER ALL THREE PROBLEMS
+Short lines, PASS only where code proves it, UNVERIFIED where only a phone can prove it:
+1. How script-triggered and overlay popups are detected and blocked in GeckoView, and how a real link tap is told apart.
+2. Ad domain blocking on general websites, external intent blocking, per-site allow and its settings.
+3. Back press order and opener tab return logic, including opener already closed.
+4. version.json URL used, fields read, cache interval, proof no api.github.com call remains, and that download, permission and installer flow still work.
+5. New versionCode and versionName, bumped once for this whole round, confirmation that YouTube, address bar, history and signing were not touched, anything still broken honestly.

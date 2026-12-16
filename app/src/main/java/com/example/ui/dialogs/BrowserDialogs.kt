@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
@@ -95,6 +96,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.core.BlockedPopupEntry
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
 import com.example.core.GoogleDomainPolicy
@@ -102,6 +104,7 @@ import com.example.core.GroupColor
 import com.example.core.SiteControlRule
 import com.example.core.SiteTrackingPolicy
 import com.example.core.TabGroup
+import com.example.core.UrlUtils
 import com.example.data.ShortcutEntity
 import com.example.engine.ContextMenuRequest
 import com.example.engine.PendingAddonInstall
@@ -1425,8 +1428,6 @@ fun AppUpdateDialog(
     onOpenUnknownAppsSettings: () -> Unit,
     onInstallReadyApk: () -> Unit
 ) {
-    val installedBuildDate = remember { AppUpdater.formatReleaseDate(BuildConfig.BUILD_TIME_MILLIS) }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -1445,40 +1446,41 @@ fun AppUpdateDialog(
                     label = "Installed version",
                     value = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
                 )
-                if (installedBuildDate.isNotBlank()) {
-                    ShieldStatRow(label = "Installed build", value = installedBuildDate)
-                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
                 when (state) {
                     AppUpdateState.Idle,
                     AppUpdateState.Checking -> {
                         Text(
-                            text = "Checking GitHub releases for LumaBrowser...",
+                            text = "Checking for the latest LumaBrowser release...",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     is AppUpdateState.UpToDate -> {
                         Text(
-                            text = "LumaBrowser is up to date with the latest GitHub build.",
+                            text = "LumaBrowser is up to date.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
                     is AppUpdateState.Available -> {
                         val release = state.release
-                        val releaseDate = AppUpdater.formatReleaseDate(release.updatedAtMillis)
-                        val assetSize = AppUpdater.formatBytes(release.sizeBytes)
                         Text(
-                            text = "A newer build is ready to download from GitHub.",
+                            text = "Version ${release.versionName} is available to download.",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
+                        ShieldStatRow(
+                            label = "New version",
+                            value = "v${release.versionName} (${release.remoteVersionCode})"
+                        )
                         ShieldStatRow(label = "Package", value = release.assetName)
-                        if (releaseDate.isNotBlank()) {
-                            ShieldStatRow(label = "Released", value = releaseDate)
+                        if (release.commit.isNotBlank()) {
+                            ShieldStatRow(label = "Build commit", value = release.commit.take(7))
                         }
-                        ShieldStatRow(label = "Download size", value = assetSize)
+                        if (release.sizeBytes > 0L) {
+                            ShieldStatRow(label = "Download size", value = AppUpdater.formatBytes(release.sizeBytes))
+                        }
                         Text(
                             text = "Your tabs, bookmarks, history, add-ons, and settings stay intact.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1494,7 +1496,7 @@ fun AppUpdateDialog(
                             null
                         }
                         Text(
-                            text = "Downloading ${state.release.assetName}...",
+                            text = "Downloading v${state.release.versionName}...",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         if (progress != null) {
@@ -1507,18 +1509,24 @@ fun AppUpdateDialog(
                         }
                         ShieldStatRow(
                             label = "Progress",
-                            value = "${AppUpdater.formatBytes(downloaded)} / ${AppUpdater.formatBytes(total)}"
+                            value = if (total > 0L) {
+                                "${AppUpdater.formatBytes(downloaded)} / ${AppUpdater.formatBytes(total)}"
+                            } else {
+                                AppUpdater.formatBytes(downloaded)
+                            }
                         )
                     }
                     is AppUpdateState.ReadyToInstall -> {
+                        val fileSize = state.apkFile.length().takeIf { it > 0L }
+                        val sizeSuffix = if (fileSize != null) " (${AppUpdater.formatBytes(fileSize)})" else ""
                         if (state.needsUnknownAppsPermission) {
                             Text(
-                                text = "Update verified and saved (${AppUpdater.formatBytes(state.release.sizeBytes)}). Allow LumaBrowser to install unknown apps in Android Settings, then return here to finish installing.",
+                                text = "Version ${state.release.versionName} verified and saved$sizeSuffix. Allow LumaBrowser to install unknown apps in Android Settings, then return here to finish installing.",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         } else {
                             Text(
-                                text = "Update verified and ready to install. All user data will be preserved.",
+                                text = "Version ${state.release.versionName} verified and ready to install$sizeSuffix. All user data will be preserved.",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -1603,4 +1611,144 @@ fun AppUpdateDialog(
         }
     )
 }
+
+@Composable
+fun BlockedPopupsDialog(
+    sourceHost: String,
+    blockedEntries: List<BlockedPopupEntry>,
+    isSiteAllowed: Boolean,
+    onToggleAllowSite: (Boolean) -> Unit,
+    onOpenBlockedUrlOnce: (String) -> Unit,
+    onOpenPopupSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Block,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = if (sourceHost.isNotBlank()) "Blocked on $sourceHost" else "Blocked popups",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (sourceHost.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Allow popups for this site",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Applies only to $sourceHost and is remembered.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = isSiteAllowed,
+                            onCheckedChange = onToggleAllowSite,
+                            modifier = Modifier.testTag("allow_popups_for_site_switch")
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                }
+
+                if (blockedEntries.isEmpty()) {
+                    Text(
+                        text = "No blocked popups on this page.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "Blocked items (${blockedEntries.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(blockedEntries, key = { it.id }) { entry ->
+                            val displayHost = UrlUtils.extractHost(entry.targetUrl)
+                                .ifBlank { entry.targetUrl.take(64) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = displayHost,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = entry.reason.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (entry.targetUrl.isNotBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenBlockedUrlOnce(entry.targetUrl)
+                                        },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Text("Open")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onOpenPopupSettings()
+                },
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Popup settings")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Close")
+            }
+        }
+    )
+}
+
 

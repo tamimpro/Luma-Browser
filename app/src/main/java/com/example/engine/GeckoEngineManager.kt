@@ -9,6 +9,7 @@ import com.example.core.GoogleDomainPolicy
 import com.example.core.LumaThemeMode
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
+import com.example.core.UserTapContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +71,14 @@ object GeckoEngineManager {
     private var lastAppliedLocales: Array<String> = emptyArray()
     private var temporaryHttpsBypassActive: Boolean = false
     private val dohExcludedDomains = LinkedHashSet<String>()
+    @Volatile
+    private var lastUserTapContext: UserTapContext? = null
+
+    fun latestUserTapContext(): UserTapContext? = lastUserTapContext
+
+    internal fun recordUserTapContext(context: UserTapContext) {
+        lastUserTapContext = context
+    }
 
     private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
     val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
@@ -271,6 +280,9 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("privacy.resistFingerprinting.pbmode", isStrict, branch)
             GeckoPreferenceController.setGeckoPref("privacy.fingerprintingProtection", isStrict, branch)
             GeckoPreferenceController.setGeckoPref("privacy.baselineFingerprintingProtection", isStrict, branch)
+            GeckoPreferenceController.setGeckoPref("dom.disable_open_during_load", settings.blockPopupsEnabled, branch)
+            GeckoPreferenceController.setGeckoPref("dom.popup_maximum", 3, branch)
+            GeckoPreferenceController.setGeckoPref("dom.popup_allowed_events", "click dblclick", branch)
         }
     }
 
@@ -519,6 +531,25 @@ object GeckoEngineManager {
                                 SafeUtils.safeRun(TAG) {
                                     if (port.name == "lumaHelper") {
                                         helperPort = port
+                                        port.setDelegate(object : WebExtension.PortDelegate {
+                                            override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                                SafeUtils.safeRun(TAG) {
+                                                    val obj = message as? JSONObject ?: return@safeRun
+                                                    if (obj.optString("type") == "user_tap_context") {
+                                                        recordUserTapContext(
+                                                            UserTapContext(
+                                                                pageUrl = obj.optString("pageUrl", ""),
+                                                                href = obj.optString("href", ""),
+                                                                isVisibleLink = obj.optBoolean("isVisibleLink", false),
+                                                                isOverlayTrap = obj.optBoolean("isOverlayTrap", false),
+                                                                isInteractiveButton = obj.optBoolean("isInteractiveButton", false),
+                                                                timestampMs = System.currentTimeMillis()
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        })
                                         pushPrivacyToExtension(lastAppliedSettings)
                                     }
                                 }
@@ -615,6 +646,9 @@ object GeckoEngineManager {
             appendLine("  privacy.sanitize.sanitizeOnShutdown: false")
             appendLine("  network.prefetch-next: false")
             appendLine("  network.predictor.enabled: false")
+            appendLine("  dom.disable_open_during_load: ${settings.blockPopupsEnabled}")
+            appendLine("  dom.popup_maximum: 3")
+            appendLine("  dom.popup_allowed_events: \"click dblclick\"")
         }
     }
 

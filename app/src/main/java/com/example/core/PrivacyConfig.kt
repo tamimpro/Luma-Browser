@@ -99,6 +99,8 @@ data class BrowserSettings(
     val dohProvider: DohProvider = DohProvider.CLOUDFLARE,
     val customDohUri: String = "",
     val httpsOnlyEnabled: Boolean = true,
+    val blockPopupsEnabled: Boolean = true,
+    val popupAllowedSites: Set<String> = emptySet(),
     val themeMode: LumaThemeMode = LumaThemeMode.DEEP_SPACE,
     val defaultTextZoomPercent: Int = 100
 ) {

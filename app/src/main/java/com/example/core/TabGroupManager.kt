@@ -45,7 +45,11 @@ data class BrowserTab(
     val thumbnailPath: String? = null,
     val hasCrashed: Boolean = false,
     val hasFirstPaint: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val openerTabId: String? = null,
+    val isPopupTab: Boolean = false,
+    val hasPopupUserHistory: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val lastActiveAt: Long = createdAt
 ) {
     val isHomepage: Boolean get() = url.isBlank()
     val host: String get() = if (url.isBlank()) "Luma Home" else UrlUtils.extractHost(url)
@@ -131,6 +135,55 @@ object TabGroupManager {
         return state.copy(
             tabs = mutable,
             activeTabId = if (switchToTab) newTab.id else state.activeTabId
+        )
+    }
+
+    /**
+     * Opens a popup tab (from GeckoSession onNewSession / window.open / target=_blank)
+     * and remembers its openerTabId so closing it returns focus directly to the opener.
+     */
+    fun openPopupTab(
+        state: TabClusterState,
+        openerTabId: String?,
+        url: String,
+        isPrivate: Boolean,
+        newTabId: String = UUID.randomUUID().toString(),
+        nowMs: Long = System.currentTimeMillis()
+    ): TabClusterState {
+        val sourceIndex = state.tabs.indexOfFirst { it.id == openerTabId }
+        val newTab = BrowserTab(
+            id = newTabId,
+            url = url,
+            title = UrlUtils.extractHost(url).ifBlank { url },
+            isPrivate = isPrivate,
+            groupId = null,
+            openerTabId = openerTabId,
+            isPopupTab = true,
+            hasPopupUserHistory = false,
+            createdAt = nowMs,
+            lastActiveAt = nowMs
+        )
+        val mutable = state.tabs.toMutableList()
+        if (sourceIndex >= 0) {
+            mutable.add(sourceIndex + 1, newTab)
+        } else {
+            mutable.add(newTab)
+        }
+        return state.copy(
+            tabs = mutable,
+            activeTabId = newTab.id
+        )
+    }
+
+    fun markTabActive(
+        state: TabClusterState,
+        tabId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): TabClusterState {
+        if (state.tabs.none { it.id == tabId }) return state
+        return state.copy(
+            tabs = state.tabs.map { if (it.id == tabId) it.copy(lastActiveAt = nowMs) else it },
+            activeTabId = tabId
         )
     }
 
@@ -315,6 +368,16 @@ object TabGroupManager {
         val nextActiveId = if (state.activeTabId == tabId) {
             if (remaining.isEmpty()) {
                 null
+            } else if (closedTab.isPopupTab) {
+                val openerStillOpen = closedTab.openerTabId?.let { openerId ->
+                    remaining.firstOrNull { it.id == openerId }?.id
+                }
+                openerStillOpen
+                    ?: remaining
+                        .filter { it.isPrivate == closedTab.isPrivate }
+                        .maxByOrNull { it.lastActiveAt }
+                        ?.id
+                    ?: remaining.maxByOrNull { it.lastActiveAt }?.id
             } else if (closedGroupId != null) {
                 val oldMembers = state.tabs.filter { it.groupId == closedGroupId }
                 val posInGroup = oldMembers.indexOfFirst { it.id == tabId }

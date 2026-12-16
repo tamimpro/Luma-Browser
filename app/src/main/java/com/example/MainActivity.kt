@@ -42,14 +42,24 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -57,6 +67,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,8 +79,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -80,6 +95,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.example.core.FullscreenEffect
 import com.example.core.FullscreenStateMachine
+import com.example.core.PopupBlockerPolicy
 import com.example.core.SafeUtils
 import com.example.data.ShortcutEntity
 import com.example.engine.AndroidPermRequest
@@ -97,6 +113,7 @@ import com.example.ui.components.TabCountPillButton
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.dialogs.AddonInstallPromptDialog
 import com.example.ui.dialogs.AppUpdateDialog
+import com.example.ui.dialogs.BlockedPopupsDialog
 import com.example.ui.dialogs.BrowserMenuSheet
 import com.example.ui.dialogs.ContextMenuSheet
 import com.example.ui.dialogs.FindInPageBar
@@ -407,10 +424,13 @@ private fun LumaBrowserRoot(
     val contextMenuRequest by viewModel.contextMenuRequest.collectAsStateWithLifecycle()
     val webPrompt by viewModel.webPrompt.collectAsStateWithLifecycle()
     val sitePermission by viewModel.sitePermission.collectAsStateWithLifecycle()
+    val blockedPopupsByTab by viewModel.blockedPopupsByTab.collectAsStateWithLifecycle()
+    val externalAppNotice by viewModel.externalAppNotice.collectAsStateWithLifecycle()
 
     val reducedMotion = rememberReducedMotion()
     var showMenuSheet by remember { mutableStateOf(false) }
     var showShieldDialog by remember { mutableStateOf(false) }
+    var showBlockedPopupsDialog by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<com.example.core.TabGroup?>(null) }
     var movingTabId by remember { mutableStateOf<String?>(null) }
     var shortcutActionsTarget by remember { mutableStateOf<ShortcutEntity?>(null) }
@@ -420,6 +440,12 @@ private fun LumaBrowserRoot(
     var pendingAndroidPermRequest by remember { mutableStateOf<AndroidPermRequest?>(null) }
 
     val activeTab = cluster.tabs.firstOrNull { it.id == cluster.activeTabId } ?: cluster.tabs.firstOrNull()
+    val activeTabBlockedPopups = remember(blockedPopupsByTab, activeTab?.id) {
+        activeTab?.let { blockedPopupsByTab[it.id].orEmpty() }.orEmpty()
+    }
+    val activeSiteCanonicalHost = remember(activeTab?.url) {
+        PopupBlockerPolicy.canonicalSiteHost(activeTab?.url.orEmpty())
+    }
     val activeGroup = activeTab?.groupId?.let { gid -> cluster.groups.firstOrNull { it.id == gid } }
     val groupTabs = remember(cluster.tabs, activeGroup?.id, activeTab?.isPrivate) {
         if (activeGroup == null) emptyList()
@@ -521,6 +547,7 @@ private fun LumaBrowserRoot(
         enabled = fullscreenState.isFullscreen ||
             showMenuSheet ||
             showShieldDialog ||
+            showBlockedPopupsDialog ||
             showUpdateDialog ||
             contextMenuRequest != null ||
             editingGroup != null ||
@@ -530,12 +557,13 @@ private fun LumaBrowserRoot(
             showFindBar ||
             addressBar.isEditing ||
             activePanel != ActivePanel.None ||
-            (activeTab != null && !activeTab.isHomepage)
+            (activeTab != null && (!activeTab.isHomepage || (activeTab.isPopupTab && cluster.tabs.size > 1)))
     ) {
         when {
             fullscreenState.isFullscreen -> viewModel.goBack()
             showMenuSheet -> showMenuSheet = false
             showShieldDialog -> showShieldDialog = false
+            showBlockedPopupsDialog -> showBlockedPopupsDialog = false
             showUpdateDialog -> viewModel.dismissUpdateDialog()
             contextMenuRequest != null -> viewModel.dismissContextMenu()
             editingGroup != null -> editingGroup = null
@@ -699,15 +727,124 @@ private fun LumaBrowserRoot(
                         animationSpec = LumaMotion.springSnappy(reducedMotion)
                     ) + fadeOut(LumaMotion.spec(reducedMotion, 150))
                 ) {
-                    FloatingAddressBar(
-                        tab = activeTab,
-                        activeGroup = activeGroup,
-                        groupTabs = groupTabs,
-                        otherGroups = otherGroups,
-                        tabCountInMode = tabCountInMode,
-                        addressBarState = addressBar,
-                        suggestions = suggestions,
-                        voiceAvailable = voiceAvailable,
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val activeExtNotice = externalAppNotice?.takeIf { it.tabId == activeTab?.id }
+                        if (!addressBar.isEditing && activeExtNotice != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                tonalElevation = 4.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .testTag("external_app_blocked_notice")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(start = 12.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Block,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Blocked opening ${activeExtNotice.displayTarget}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { viewModel.allowExternalAppOnce() },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("external_app_allow_once_button")
+                                    ) {
+                                        Text("Allow once")
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.dismissExternalAppNotice() },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("external_app_dismiss_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Dismiss external app notice",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!addressBar.isEditing && activeTab != null && !activeTab.isHomepage && activeTabBlockedPopups.isNotEmpty()) {
+                            val blockedCount = activeTabBlockedPopups.size
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                tonalElevation = 3.dp,
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable { showBlockedPopupsDialog = true }
+                                    .testTag("blocked_popups_indicator")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Block,
+                                        contentDescription = "Blocked popups",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (blockedCount == 1) "Blocked 1 popup" else "Blocked $blockedCount popups",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "Manage",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+
+                        FloatingAddressBar(
+                            tab = activeTab,
+                            activeGroup = activeGroup,
+                            groupTabs = groupTabs,
+                            otherGroups = otherGroups,
+                            tabCountInMode = tabCountInMode,
+                            addressBarState = addressBar,
+                            suggestions = suggestions,
+                            voiceAvailable = voiceAvailable,
                         onTapBar = { viewModel.onTapAddressBar() },
                         onSelectionApplied = { viewModel.onAddressSelectionApplied() },
                         onTextChange = { viewModel.onAddressTextChanged(it) },
@@ -746,10 +883,11 @@ private fun LumaBrowserRoot(
                         onRemoveTabFromGroup = { tid -> viewModel.removeTabFromGroup(tid) },
                         onMoveTabToGroup = { tid -> movingTabId = tid },
                         onDuplicateTabFromStrip = { tid -> viewModel.duplicateTab(tid) },
-                        onReorderGroupTab = { gid, fromId, toId ->
-                            viewModel.reorderGroupTab(gid, fromId, toId)
-                        }
-                    )
+                            onReorderGroupTab = { gid, fromId, toId ->
+                                viewModel.reorderGroupTab(gid, fromId, toId)
+                            }
+                        )
+                    }
                 }
             }
 
@@ -893,6 +1031,9 @@ private fun LumaBrowserRoot(
                             onDeleteSiteControl = { host ->
                                 viewModel.deleteSiteControl(host)
                             },
+                            onSetBlockPopups = { enabled -> viewModel.setBlockPopupsEnabled(enabled) },
+                            onAllowPopupsForSite = { host -> viewModel.allowPopupsForSite(host) },
+                            onDisallowPopupsForSite = { host -> viewModel.disallowPopupsForSite(host) },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
@@ -968,6 +1109,25 @@ private fun LumaBrowserRoot(
             },
             onDismiss = { showShieldDialog = false },
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
+        )
+    }
+
+    if (showBlockedPopupsDialog) {
+        val siteAllowed = PopupBlockerPolicy.isSitePopupAllowed(activeSiteCanonicalHost, settings.popupAllowedSites)
+        BlockedPopupsDialog(
+            sourceHost = activeSiteCanonicalHost,
+            blockedEntries = activeTabBlockedPopups,
+            isSiteAllowed = siteAllowed,
+            onToggleAllowSite = { allow ->
+                if (allow) {
+                    viewModel.allowPopupsForSite(activeSiteCanonicalHost)
+                } else {
+                    viewModel.disallowPopupsForSite(activeSiteCanonicalHost)
+                }
+            },
+            onOpenBlockedUrlOnce = { url -> viewModel.openBlockedPopupOnce(url) },
+            onOpenPopupSettings = { viewModel.setActivePanel(ActivePanel.Settings) },
+            onDismiss = { showBlockedPopupsDialog = false }
         )
     }
 

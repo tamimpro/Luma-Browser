@@ -4,10 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import com.example.core.BlockedPopupReason
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
 import com.example.core.DohProvider
+import com.example.core.ExternalAppDecision
 import com.example.core.GoogleDomainPolicy
+import com.example.core.PopupBlockerPolicy
+import com.example.core.PopupDecision
 import com.example.core.SafeUtils
 import com.example.core.SiteControlRule
 import com.example.core.UrlUtils
@@ -50,6 +54,8 @@ interface SessionHostCallbacks {
     fun onRequestAndroidPermissions(request: AndroidPermRequest)
     fun onShowToast(message: String)
     fun onDownloadResponse(response: WebResponse)
+    fun onPopupBlocked(tabId: String, sourceHost: String, targetUrl: String, reason: BlockedPopupReason)
+    fun onExternalAppBlocked(tabId: String, sourceHost: String, targetUri: String, displayTarget: String)
 }
 
 /**
@@ -62,13 +68,24 @@ class TabSessionManager(
     private val scope: CoroutineScope,
     private val callbacks: SessionHostCallbacks
 ) {
+    private data class AllowedNewSessionHint(
+        val uri: String,
+        val hasUserGesture: Boolean,
+        val timestampMs: Long
+    )
+
     private val sessions = mutableMapOf<String, GeckoSession>()
     private val mediaSessions = mutableMapOf<String, MediaSession>()
     private val allowHttpOnceHosts = mutableSetOf<String>()
+    private val allowExternalOnceUris = mutableSetOf<String>()
     private val lastCapturedUrlByTab = mutableMapOf<String, String>()
     private val lastCommittedUrlByTab = mutableMapOf<String, String>()
     private val titleMatchedUrlByTab = mutableMapOf<String, String>()
     private val lastHistoryJobByTab = mutableMapOf<String, Job>()
+    private val allowedNewSessionHintsByTab = mutableMapOf<String, AllowedNewSessionHint>()
+    private val popupInitialCommittedByTab = mutableSetOf<String>()
+    private val popupUserNavDepthByTab = mutableMapOf<String, Int>()
+    private val pendingPopupUserNavByTab = mutableSetOf<String>()
     private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
     private val retriedSystemDnsUrls = ConcurrentHashMap.newKeySet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -184,7 +201,28 @@ class TabSessionManager(
     }
 
     fun goBack(tabId: String) {
-        SafeUtils.safeRun("TabSessionManager") { sessions[tabId]?.goBack() }
+        SafeUtils.safeRun("TabSessionManager") {
+            val tab = callbacks.currentTab(tabId)
+            if (tab?.isPopupTab == true) {
+                val nextDepth = ((popupUserNavDepthByTab[tabId] ?: 0) - 1).coerceAtLeast(0)
+                popupUserNavDepthByTab[tabId] = nextDepth
+                callbacks.onTabMetaUpdated(tabId) { it.copy(hasPopupUserHistory = nextDepth > 0) }
+            }
+            sessions[tabId]?.goBack()
+        }
+    }
+
+    fun allowExternalUriOnce(tab: BrowserTab?, uri: String) {
+        val trimmed = uri.trim()
+        if (trimmed.isBlank()) return
+        SafeUtils.safeRun("TabSessionManager") {
+            if (UrlUtils.isExternalScheme(trimmed)) {
+                ExternalSchemeHandler.openExternalUri(context, trimmed, callbacks::onShowToast)
+            } else if (tab != null) {
+                allowExternalOnceUris.add(trimmed)
+                loadUrl(tab, trimmed)
+            }
+        }
     }
 
     fun goForward(tabId: String) {
@@ -294,6 +332,10 @@ class TabSessionManager(
         lastCommittedUrlByTab.remove(tabId)
         titleMatchedUrlByTab.remove(tabId)
         lastHistoryJobByTab.remove(tabId)
+        allowedNewSessionHintsByTab.remove(tabId)
+        popupInitialCommittedByTab.remove(tabId)
+        popupUserNavDepthByTab.remove(tabId)
+        pendingPopupUserNavByTab.remove(tabId)
         SafeUtils.safeRun("TabSessionManager") {
             session?.close()
         }
@@ -383,10 +425,11 @@ class TabSessionManager(
             ): GeckoResult<AllowOrDeny> {
                 return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue(AllowOrDeny.ALLOW)) {
                     val uri = request.uri
-                    if (UrlUtils.isExternalScheme(uri)) {
-                        ExternalSchemeHandler.openExternalUri(context, uri, callbacks::onShowToast)
-                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
-                    }
+                    val settings = callbacks.currentSettings()
+                    val tab = callbacks.currentTab(tabId)
+                    val currentPageUrl = tab?.url.orEmpty().ifBlank { request.triggerUri.orEmpty() }
+                    val sourceHost = PopupBlockerPolicy.canonicalSiteHost(currentPageUrl)
+
                     if (uri.startsWith("luma-allow-http://")) {
                         val actual = "http://" + uri.removePrefix("luma-allow-http://")
                         val rawHost = UrlUtils.extractRawHost(actual)
@@ -397,7 +440,87 @@ class TabSessionManager(
                         session.loadUri(actual)
                         return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
-                    val tab = callbacks.currentTab(tabId)
+
+                    // External app schemes (market://, intent://, custom schemes) and Play Store app redirects
+                    if (PopupBlockerPolicy.isExternalOrStoreTarget(uri)) {
+                        val allowedOnce = allowExternalOnceUris.remove(uri)
+                        if (!allowedOnce) {
+                            when (
+                                val decision = PopupBlockerPolicy.evaluateExternalAppNavigation(
+                                    sourcePageUrl = currentPageUrl,
+                                    targetUri = uri,
+                                    hasUserGesture = request.hasUserGesture,
+                                    isRedirect = request.isRedirect,
+                                    isDirectNavigation = request.isDirectNavigation,
+                                    lastTap = GeckoEngineManager.latestUserTapContext()
+                                )
+                            ) {
+                                is ExternalAppDecision.Block -> {
+                                    callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.EXTERNAL_APP)
+                                    callbacks.onExternalAppBlocked(tabId, sourceHost, uri, decision.displayTarget)
+                                    return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                                }
+                                ExternalAppDecision.Allow -> Unit
+                            }
+                        }
+                        if (UrlUtils.isExternalScheme(uri)) {
+                            ExternalSchemeHandler.openExternalUri(context, uri, callbacks::onShowToast)
+                            return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
+
+                    // New-window requests (target=_blank / window.open)
+                    if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                        when (
+                            val popupDecision = PopupBlockerPolicy.evaluateNewWindow(
+                                sourcePageUrl = currentPageUrl,
+                                targetUrl = uri,
+                                hasUserGesture = request.hasUserGesture,
+                                blockPopupsEnabled = settings.blockPopupsEnabled,
+                                allowedSites = settings.popupAllowedSites,
+                                lastTap = GeckoEngineManager.latestUserTapContext()
+                            )
+                        ) {
+                            is PopupDecision.Block -> {
+                                callbacks.onPopupBlocked(tabId, sourceHost, uri, popupDecision.reason)
+                                return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                            }
+                            PopupDecision.Allow -> {
+                                allowedNewSessionHintsByTab[tabId] = AllowedNewSessionHint(
+                                    uri = uri,
+                                    hasUserGesture = request.hasUserGesture,
+                                    timestampMs = System.currentTimeMillis()
+                                )
+                            }
+                        }
+                    } else if (!GoogleDomainPolicy.isYoutubeHost(currentPageUrl) &&
+                        !GoogleDomainPolicy.isYoutubeHost(uri)
+                    ) {
+                        // Block same-tab ad/popunder redirect hijacks on general websites
+                        if (PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
+                                currentPageUrl = currentPageUrl,
+                                targetUrl = uri,
+                                isDirectNavigation = request.isDirectNavigation,
+                                isRedirect = request.isRedirect,
+                                blockPopupsEnabled = settings.blockPopupsEnabled,
+                                allowedSites = settings.popupAllowedSites
+                            )
+                        ) {
+                            callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.AD_DOMAIN)
+                            return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
+
+                    // Track user-created navigation inside popup tabs (distinguished from automatic redirects)
+                    if (tab?.isPopupTab == true &&
+                        request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
+                        request.hasUserGesture &&
+                        !request.isRedirect &&
+                        tabId in popupInitialCommittedByTab
+                    ) {
+                        pendingPopupUserNavByTab.add(tabId)
+                    }
+
                     val siteRule = callbacks.siteRuleForUrl(uri)
                     val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
                     if (request.isDirectNavigation && UrlUtils.isYoutubeUrl(uri)) {
@@ -413,7 +536,7 @@ class TabSessionManager(
                         GeckoEngineManager.setTemporaryHttpsOnlyBypass(true)
                     } else {
                         GeckoEngineManager.setTemporaryHttpsOnlyBypass(false)
-                        if (callbacks.currentSettings().httpsOnlyEnabled &&
+                        if (settings.httpsOnlyEnabled &&
                             uri.startsWith("http://") &&
                             host != "localhost" &&
                             !host.startsWith("127.") &&
@@ -425,6 +548,34 @@ class TabSessionManager(
                         }
                     }
                     applyPolicyToSession(tabId, isPrivate, session, uri, desktop)
+                    GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+            }
+
+            override fun onSubframeLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue(AllowOrDeny.ALLOW)) {
+                    val uri = request.uri
+                    val settings = callbacks.currentSettings()
+                    val currentUrl = callbacks.currentTab(tabId)?.url.orEmpty()
+                    val sourceHost = PopupBlockerPolicy.canonicalSiteHost(currentUrl)
+
+                    if (PopupBlockerPolicy.isExternalOrStoreTarget(uri)) {
+                        val display = PopupBlockerPolicy.describeExternalTarget(uri)
+                        callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.EXTERNAL_APP)
+                        callbacks.onExternalAppBlocked(tabId, sourceHost, uri, display)
+                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    if (settings.blockPopupsEnabled &&
+                        !GoogleDomainPolicy.isYoutubeHost(currentUrl) &&
+                        !GoogleDomainPolicy.isYoutubeHost(uri) &&
+                        !PopupBlockerPolicy.isSitePopupAllowed(currentUrl, settings.popupAllowedSites) &&
+                        PopupBlockerPolicy.isBlockedAdOrPopupDomain(uri)
+                    ) {
+                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
                     GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
             }
@@ -441,10 +592,21 @@ class TabSessionManager(
                         return@safeRun
                     }
                     val previousCommitted = lastCommittedUrlByTab[tabId]
-                    if (previousCommitted != cleanUrl) {
+                    val urlChanged = previousCommitted != cleanUrl
+                    if (urlChanged) {
                         lastCommittedUrlByTab[tabId] = cleanUrl
                         if (titleMatchedUrlByTab[tabId] != cleanUrl) {
                             titleMatchedUrlByTab.remove(tabId)
+                        }
+                    }
+                    val currentTab = callbacks.currentTab(tabId)
+                    if (currentTab?.isPopupTab == true) {
+                        if (tabId !in popupInitialCommittedByTab) {
+                            popupInitialCommittedByTab.add(tabId)
+                        } else if (urlChanged && (pendingPopupUserNavByTab.remove(tabId) || hasUserGesture)) {
+                            val nextDepth = (popupUserNavDepthByTab[tabId] ?: 0) + 1
+                            popupUserNavDepthByTab[tabId] = nextDepth
+                            callbacks.onTabMetaUpdated(tabId) { it.copy(hasPopupUserHistory = true) }
                         }
                     }
                     applyPolicyToSession(tabId, isPrivate, session, cleanUrl)
@@ -470,7 +632,15 @@ class TabSessionManager(
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
                 SafeUtils.safeRun("TabSessionManager") {
-                    callbacks.onTabMetaUpdated(tabId) { it.copy(canGoBack = canGoBack) }
+                    if (!canGoBack) {
+                        popupUserNavDepthByTab[tabId] = 0
+                    }
+                    callbacks.onTabMetaUpdated(tabId) {
+                        it.copy(
+                            canGoBack = canGoBack,
+                            hasPopupUserHistory = if (canGoBack) it.hasPopupUserHistory else false
+                        )
+                    }
                 }
             }
 
@@ -484,6 +654,54 @@ class TabSessionManager(
                 return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue(null)) {
                     val settings = callbacks.currentSettings()
                     val parentTab = callbacks.currentTab(tabId)
+                    val parentUrl = parentTab?.url.orEmpty()
+                    val sourceHost = PopupBlockerPolicy.canonicalSiteHost(parentUrl)
+                    val now = System.currentTimeMillis()
+                    val hint = allowedNewSessionHintsByTab.remove(tabId)
+                        ?.takeIf { (now - it.timestampMs) in 0..2000L && it.uri == uri }
+
+                    if (hint == null) {
+                        val lastTap = GeckoEngineManager.latestUserTapContext()
+                        val recentTap = lastTap?.takeIf {
+                            (now - it.timestampMs) in 0..PopupBlockerPolicy.USER_TAP_VALID_WINDOW_MS
+                        }
+                        // External app or Play Store targets triggered via window.open
+                        if (PopupBlockerPolicy.isExternalOrStoreTarget(uri)) {
+                            when (
+                                val extDecision = PopupBlockerPolicy.evaluateExternalAppNavigation(
+                                    sourcePageUrl = parentUrl,
+                                    targetUri = uri,
+                                    hasUserGesture = recentTap != null,
+                                    isRedirect = false,
+                                    isDirectNavigation = false,
+                                    lastTap = lastTap,
+                                    nowMs = now
+                                )
+                            ) {
+                                is ExternalAppDecision.Block -> {
+                                    callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.EXTERNAL_APP)
+                                    callbacks.onExternalAppBlocked(tabId, sourceHost, uri, extDecision.displayTarget)
+                                    return@safeCall GeckoResult.fromValue(null)
+                                }
+                                ExternalAppDecision.Allow -> Unit
+                            }
+                        }
+
+                        val popupDecision = PopupBlockerPolicy.evaluateNewWindow(
+                            sourcePageUrl = parentUrl,
+                            targetUrl = uri,
+                            hasUserGesture = recentTap != null,
+                            blockPopupsEnabled = settings.blockPopupsEnabled,
+                            allowedSites = settings.popupAllowedSites,
+                            lastTap = lastTap,
+                            nowMs = now
+                        )
+                        if (popupDecision is PopupDecision.Block) {
+                            callbacks.onPopupBlocked(tabId, sourceHost, uri, popupDecision.reason)
+                            return@safeCall GeckoResult.fromValue(null)
+                        }
+                    }
+
                     val siteRule = callbacks.siteRuleForUrl(uri)
                     val desktop = GoogleDomainPolicy.effectiveDesktopMode(parentTab?.desktopMode == true, siteRule)
                     val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(uri, settings.privacyLevel, siteRule)

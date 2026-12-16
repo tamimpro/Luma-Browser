@@ -14,15 +14,19 @@ import com.example.core.AddressBarFocusPolicy
 import com.example.core.AddressBarState
 import com.example.core.AstronomyCalculator
 import com.example.core.AstronomySnapshot
+import com.example.core.BlockedPopupEntry
+import com.example.core.BlockedPopupReason
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
 import com.example.core.DohProvider
+import com.example.core.ExternalAppBlockNotice
 import com.example.core.FullscreenState
 import com.example.core.FullscreenStateMachine
 import com.example.core.FullscreenTransition
 import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
 import com.example.core.LumaThemeMode
+import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
 import com.example.core.SearchEngine
@@ -201,6 +205,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _updateAvailableEvent = MutableSharedFlow<ReleaseAssetInfo>(extraBufferCapacity = 1)
     val updateAvailableEvent = _updateAvailableEvent.asSharedFlow()
 
+    private val _blockedPopupsByTab = MutableStateFlow<Map<String, List<BlockedPopupEntry>>>(emptyMap())
+    val blockedPopupsByTab: StateFlow<Map<String, List<BlockedPopupEntry>>> = _blockedPopupsByTab.asStateFlow()
+
+    private val _externalAppNotice = MutableStateFlow<ExternalAppBlockNotice?>(null)
+    val externalAppNotice: StateFlow<ExternalAppBlockNotice?> = _externalAppNotice.asStateFlow()
+
     private var lastReleaseAsset: ReleaseAssetInfo? = null
     private var updateDownloadJob: Job? = null
     private var updateDownloadCancelFlag: AtomicBoolean? = null
@@ -260,7 +270,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             delay(2600L)
             val lastCheck = settingsStore.getLastUpdateCheckMs()
             val now = System.currentTimeMillis()
-            if (now - lastCheck >= 24 * 60 * 60_000L) {
+            if (now - lastCheck >= AppUpdater.AUTO_CHECK_INTERVAL_MS) {
                 checkForUpdates(userInitiated = false)
             }
         }
@@ -371,8 +381,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 canGoBack = false,
                 canGoForward = false,
                 hasFirstPaint = false,
-                blockedTrackersCount = 0
+                blockedTrackersCount = 0,
+                isPopupTab = false,
+                openerTabId = null,
+                hasPopupUserHistory = false
             )
+        }
+        _blockedPopupsByTab.value = _blockedPopupsByTab.value - tab.id
+        if (_externalAppNotice.value?.tabId == tab.id) {
+            _externalAppNotice.value = null
         }
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
@@ -467,7 +484,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
             }
         }
-        _clusterState.value = _clusterState.value.copy(activeTabId = tabId)
+        _clusterState.value = TabGroupManager.markTabActive(_clusterState.value, tabId)
+        _externalAppNotice.value = null
         val next = _clusterState.value.tabs.firstOrNull { it.id == tabId }
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
@@ -611,6 +629,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
         }
         sessionManager.closeSession(tabId)
+        _blockedPopupsByTab.value = _blockedPopupsByTab.value - tabId
+        if (_externalAppNotice.value?.tabId == tabId) {
+            _externalAppNotice.value = null
+        }
         var next = TabGroupManager.closeTab(_clusterState.value, tabId)
         if (next.tabs.none { it.isPrivate }) {
             sessionManager.clearPrivatePermissions()
@@ -629,6 +651,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, active.url)
             }
+            _addressBarVisible.value = true
             sessionManager.setActiveTab(next.activeTabId)
             if (active != null && !active.isHomepage && sessionManager.getExistingSession(active.id) == null) {
                 loadUrlWhenSettingsReady(active, active.url, setActive = true)
@@ -644,6 +667,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         toClose.forEach { sessionManager.closeSession(it.id) }
         val next = TabGroupManager.closeOtherTabs(_clusterState.value, keepTabId)
+        val remainingIds = next.tabs.map { it.id }.toSet()
+        _blockedPopupsByTab.value = _blockedPopupsByTab.value.filterKeys { it in remainingIds }
         _clusterState.value = next
         val active = next.tabs.firstOrNull { it.id == next.activeTabId }
         suggestionJob?.cancel()
@@ -747,6 +772,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         val tab = activeTab() ?: return false
+        if (tab.isPopupTab) {
+            if (!tab.isHomepage && tab.canGoBack && tab.hasPopupUserHistory) {
+                sessionManager.goBack(tab.id)
+                return true
+            }
+            if (_clusterState.value.tabs.size > 1) {
+                closeTab(tab.id)
+                return true
+            }
+        }
         if (!tab.isHomepage) {
             if (tab.canGoBack) {
                 sessionManager.goBack(tab.id)
@@ -969,6 +1004,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsStore.setDefaultTextZoom(percent) }
     }
 
+    fun setBlockPopupsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setBlockPopupsEnabled(enabled) }
+    }
+
+    fun allowPopupsForSite(rawHostOrUrl: String) {
+        val host = PopupBlockerPolicy.canonicalSiteHost(rawHostOrUrl)
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            settingsStore.allowPopupsForSite(host)
+            showToast("Popups allowed for $host")
+        }
+    }
+
+    fun disallowPopupsForSite(rawHostOrUrl: String) {
+        val host = PopupBlockerPolicy.canonicalSiteHost(rawHostOrUrl)
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            settingsStore.disallowPopupsForSite(host)
+            showToast("Popups blocked for $host")
+        }
+    }
+
+    fun dismissExternalAppNotice() {
+        _externalAppNotice.value = null
+    }
+
+    fun allowExternalAppOnce() {
+        val notice = _externalAppNotice.value ?: return
+        _externalAppNotice.value = null
+        val tab = currentTab(notice.tabId) ?: activeTab() ?: return
+        sessionManager.allowExternalUriOnce(tab, notice.targetUri)
+    }
+
+    fun openBlockedPopupOnce(url: String) {
+        val active = activeTab() ?: return
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        if (UrlUtils.isExternalScheme(clean)) {
+            sessionManager.allowExternalUriOnce(active, clean)
+            return
+        }
+        openLinkInNewTab(clean, isPrivate = active.isPrivate, switchTo = true)
+    }
+
     fun clearBrowsingData(
         clearHistory: Boolean,
         clearCookies: Boolean,
@@ -1014,9 +1093,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         _updateState.value = AppUpdateState.Checking
         viewModelScope.launch {
-            when (val outcome = AppUpdater.checkLatestRelease(app)) {
+            val (cachedEtag, cachedJson) = settingsStore.getUpdateCache()
+            when (
+                val outcome = AppUpdater.checkLatestRelease(
+                    context = app,
+                    cachedEtag = cachedEtag,
+                    cachedJson = cachedJson
+                )
+            ) {
                 is ReleaseCheckOutcome.Success -> {
                     settingsStore.setLastUpdateCheckMs(System.currentTimeMillis())
+                    settingsStore.saveUpdateCache(outcome.etag, outcome.rawJson)
                     lastReleaseAsset = outcome.release
                     if (outcome.release.isUpdateAvailable) {
                         _updateState.value = AppUpdateState.Available(outcome.release)
@@ -1261,6 +1348,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     override fun onPageCommitted(tabId: String, url: String) {
         val active = isActiveTab(tabId)
         val wasTab = currentTab(tabId)
+        val prevHost = PopupBlockerPolicy.canonicalSiteHost(wasTab?.url.orEmpty())
+        val nextHost = PopupBlockerPolicy.canonicalSiteHost(url)
+        if (prevHost.isNotBlank() && nextHost.isNotBlank() && prevHost != nextHost) {
+            _blockedPopupsByTab.value = _blockedPopupsByTab.value - tabId
+            if (_externalAppNotice.value?.tabId == tabId) {
+                _externalAppNotice.value = null
+            }
+        }
         if (wasTab != null && wasTab.url != url) {
             if (_fullscreenState.value.isFullscreen && _fullscreenState.value.fullscreenTabId == tabId) {
                 exitFullscreen { FullscreenStateMachine.onPageLoadStarted(it, tabId) }
@@ -1295,15 +1390,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         url: String
     ) {
         val newId = UUID.randomUUID().toString()
-        val next = TabGroupManager.openLinkInNewTab(
+        val next = TabGroupManager.openPopupTab(
             state = _clusterState.value,
-            sourceTabId = sourceTabId,
+            openerTabId = sourceTabId,
             url = url,
             isPrivate = isPrivate,
-            switchToTab = true,
             newTabId = newId
         )
         _clusterState.value = next
+        _externalAppNotice.value = null
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, url)
@@ -1385,6 +1480,39 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             scope = viewModelScope,
             response = response,
             onStatusMessage = ::showToast
+        )
+    }
+
+    override fun onPopupBlocked(
+        tabId: String,
+        sourceHost: String,
+        targetUrl: String,
+        reason: BlockedPopupReason
+    ) {
+        val entry = BlockedPopupEntry(
+            id = UUID.randomUUID().toString(),
+            sourceHost = sourceHost,
+            targetUrl = targetUrl,
+            reason = reason
+        )
+        val current = _blockedPopupsByTab.value[tabId].orEmpty()
+        val updated = (listOf(entry) + current).take(30)
+        _blockedPopupsByTab.value = _blockedPopupsByTab.value + (tabId to updated)
+    }
+
+    override fun onExternalAppBlocked(
+        tabId: String,
+        sourceHost: String,
+        targetUri: String,
+        displayTarget: String
+    ) {
+        if (!isActiveTab(tabId)) return
+        _externalAppNotice.value = ExternalAppBlockNotice(
+            id = UUID.randomUUID().toString(),
+            tabId = tabId,
+            sourceHost = sourceHost,
+            targetUri = targetUri,
+            displayTarget = displayTarget
         )
     }
 

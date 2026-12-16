@@ -26,6 +26,13 @@
     },
     {
       "matches": ["<all_urls>"],
+      "exclude_matches": ["*://m.youtube.com/*", "*://www.youtube.com/*"],
+      "js": ["popup_guard.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
       "js": ["reader_content.js"],
       "run_at": "document_idle"
     }

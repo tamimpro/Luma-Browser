@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
@@ -74,6 +75,7 @@ import com.example.core.BrowserSettings
 import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
 import com.example.core.LumaThemeMode
+import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SearchEngine
 import com.example.core.SiteTrackingPolicy
@@ -107,6 +109,9 @@ fun SettingsScreen(
     onClearSitePermissions: () -> Unit,
     onUpsertSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onDeleteSiteControl: (host: String) -> Unit = {},
+    onSetBlockPopups: (Boolean) -> Unit = {},
+    onAllowPopupsForSite: (String) -> Unit = {},
+    onDisallowPopupsForSite: (String) -> Unit = {},
     onClearData: (history: Boolean, cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
     onCheckForUpdates: () -> Unit = {},
     onOpenAddons: () -> Unit,
@@ -118,6 +123,7 @@ fun SettingsScreen(
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showSitePermissionsDialog by remember { mutableStateOf(false) }
     var showAddSiteControlDialog by remember { mutableStateOf(false) }
+    var showAddPopupSiteDialog by remember { mutableStateOf(false) }
 
     LibraryScaffold(title = "Settings", onBack = onBack) {
         LazyColumn(
@@ -351,6 +357,96 @@ fun SettingsScreen(
 
             item {
                 SettingsSectionCard(
+                    title = "Popups & Redirects",
+                    icon = Icons.Rounded.Block
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Block popups", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Blocks script, overlay, and ad popups by default. Real link taps, login popups, payments, and downloads still work.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.blockPopupsEnabled,
+                            onCheckedChange = onSetBlockPopups,
+                            modifier = Modifier.testTag("block_popups_switch")
+                        )
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    )
+
+                    Text(
+                        text = "Sites allowed to open popups (${settings.popupAllowedSites.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val allowedSites = remember(settings.popupAllowedSites) {
+                        settings.popupAllowedSites.sorted()
+                    }
+                    if (allowedSites.isEmpty()) {
+                        Text(
+                            text = "No sites in allow list. Tap the blocked popup indicator on any site to allow it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        allowedSites.forEach { host ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = host,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onDisallowPopupsForSite(host) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Remove allowed popup site"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { showAddPopupSiteDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("add_popup_allowed_site_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Allow popups for a site")
+                    }
+                }
+            }
+
+            item {
+                SettingsSectionCard(
                     title = "WebRTC (video calls)",
                     icon = Icons.Rounded.Videocam
                 ) {
@@ -493,10 +589,10 @@ fun SettingsScreen(
                         onClick = { showClearDataDialog = true }
                     )
                     val updateSubtitle = when (updateState) {
-                        is AppUpdateState.Available -> "Update available (${AppUpdater.formatBytes(updateState.release.sizeBytes)})"
+                        is AppUpdateState.Available -> "Update available (v${updateState.release.versionName})"
                         is AppUpdateState.Downloading -> "Downloading update..."
                         is AppUpdateState.ReadyToInstall -> "Ready to install"
-                        is AppUpdateState.Checking -> "Checking GitHub..."
+                        is AppUpdateState.Checking -> "Checking for updates..."
                         is AppUpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) is up to date"
                         else -> "Current v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
                     }
@@ -691,6 +787,42 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddSiteControlDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAddPopupSiteDialog) {
+        val suggested = PopupBlockerPolicy.canonicalSiteHost(currentSiteHost)
+        var domainInput by remember { mutableStateOf(suggested) }
+        AlertDialog(
+            onDismissRequest = { showAddPopupSiteDialog = false },
+            title = { Text("Allow Popups for Site") },
+            text = {
+                OutlinedTextField(
+                    value = domainInput,
+                    onValueChange = { domainInput = it },
+                    label = { Text("Domain (example.com)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val normalized = PopupBlockerPolicy.canonicalSiteHost(domainInput)
+                        if (normalized.isNotBlank()) {
+                            onAllowPopupsForSite(normalized)
+                        }
+                        showAddPopupSiteDialog = false
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAddPopupSiteDialog = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) { Text("Cancel") }
             }
         )
     }

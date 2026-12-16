@@ -40,6 +40,14 @@ try {
       } catch (_) {}
     }
   });
+
+  browser.runtime.onMessage.addListener((msg) => {
+    try {
+      if (msg && msg.type === "user_tap_context") {
+        port.postMessage(msg);
+      }
+    } catch (_) {}
+  });
 } catch (e) {
   // Native messaging unavailable
 }

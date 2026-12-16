@@ -20,22 +20,16 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import java.security.MessageDigest
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 data class ReleaseAssetInfo(
-    val assetName: String,
+    val versionName: String,
+    val remoteVersionCode: Int,
+    val commit: String,
     val downloadUrl: String,
-    val sizeBytes: Long,
-    val updatedAtIso: String,
-    val updatedAtMillis: Long,
-    val releaseName: String,
-    val releaseNotes: String,
-    val remoteVersionCode: Int?,
+    val assetName: String,
+    val sizeBytes: Long = -1L,
     val isUpdateAvailable: Boolean
 )
 
@@ -58,7 +52,12 @@ sealed interface AppUpdateState {
 }
 
 sealed interface ReleaseCheckOutcome {
-    data class Success(val release: ReleaseAssetInfo) : ReleaseCheckOutcome
+    data class Success(
+        val release: ReleaseAssetInfo,
+        val etag: String?,
+        val rawJson: String,
+        val fromCache: Boolean = false
+    ) : ReleaseCheckOutcome
     data class Failure(val message: String) : ReleaseCheckOutcome
 }
 
@@ -74,15 +73,13 @@ object AppUpdater {
     const val GITHUB_REPO = "Luma-Browser"
     const val RELEASE_TAG = "latest"
     const val EXPECTED_ASSET_NAME = "lumabrowser-debug.apk"
-    const val RELEASE_API_URL =
-        "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/tags/$RELEASE_TAG"
+    const val VERSION_JSON_URL =
+        "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/$RELEASE_TAG/version.json"
     const val ALLOWED_DOWNLOAD_URL =
         "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/$RELEASE_TAG/$EXPECTED_ASSET_NAME"
+    const val AUTO_CHECK_INTERVAL_MS = 60 * 60_000L
 
     private const val TAG = "AppUpdater"
-    // GitHub Actions compiles the APK shortly before uploading the release asset.
-    private const val BUILD_UPLOAD_GRACE_MS = 3 * 60_000L
-    private const val SAME_ASSET_WINDOW_MS = 20 * 60_000L
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val MAX_REDIRECTS = 6
@@ -94,151 +91,149 @@ object AppUpdater {
         val trimmed = url.trim()
         return trimmed == ALLOWED_DOWNLOAD_URL ||
             (trimmed.startsWith("https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/") &&
-                trimmed.endsWith("/$EXPECTED_ASSET_NAME"))
+                trimmed.endsWith(".apk"))
     }
 
     /**
-     * Parses the GitHub release JSON response and determines whether the asset is newer
-     * than the locally installed build.
+     * Parses version.json published directly in the GitHub release assets:
+     * {"versionCode": 5, "versionName": "1.0.4", "apk": "https://...", "commit": "..."}
      */
-    fun parseAndEvaluateRelease(
+    fun parseAndEvaluateVersionJson(
         jsonBody: String,
-        installedVersionCode: Int,
-        installedBuildTimeMillis: Long,
-        installedApkSizeBytes: Long
+        installedVersionCode: Int
     ): ReleaseCheckOutcome {
         return try {
             val root = JSONObject(jsonBody)
-            val releaseName = root.optString("name", "").trim()
-            val releaseBody = root.optString("body", "").trim()
-            val assets = root.optJSONArray("assets")
-                ?: return ReleaseCheckOutcome.Failure("No downloadable APK asset found in this release.")
-
-            var matchedAsset: JSONObject? = null
-            for (i in 0 until assets.length()) {
-                val item = assets.optJSONObject(i) ?: continue
-                if (item.optString("name") == EXPECTED_ASSET_NAME) {
-                    matchedAsset = item
-                    break
-                }
-            }
-            val asset = matchedAsset
-                ?: return ReleaseCheckOutcome.Failure("Release does not contain $EXPECTED_ASSET_NAME.")
-
-            val downloadUrl = asset.optString("browser_download_url", "").trim()
-            if (!isAllowedDownloadUrl(downloadUrl)) {
-                return ReleaseCheckOutcome.Failure("Release download URL did not match the trusted repository.")
+            val remoteVersionCode = root.optInt("versionCode", -1)
+            if (remoteVersionCode <= 0) {
+                return ReleaseCheckOutcome.Failure("Update information is incomplete. Please try again later.")
             }
 
-            val sizeBytes = asset.optLong("size", -1L)
-            if (sizeBytes <= 0L) {
-                return ReleaseCheckOutcome.Failure("Release APK reported an invalid file size.")
+            val versionName = root.optString("versionName", "").trim()
+            if (versionName.isBlank()) {
+                return ReleaseCheckOutcome.Failure("Update version name is missing. Please try again later.")
             }
 
-            val updatedAtIso = asset.optString("updated_at", "").trim()
-            val updatedAtMillis = try {
-                Instant.parse(updatedAtIso).toEpochMilli()
-            } catch (_: Throwable) {
-                return ReleaseCheckOutcome.Failure("Release build timestamp could not be read.")
+            val apkUrl = root.optString("apk", "").trim()
+            if (!isAllowedDownloadUrl(apkUrl)) {
+                return ReleaseCheckOutcome.Failure("Update download link did not match the trusted release location.")
             }
 
-            val remoteVersionCode = extractRemoteVersionCode("$releaseName\n$releaseBody")
-            val isUpdateAvailable = evaluateIsNewer(
-                remoteVersionCode = remoteVersionCode,
-                assetUpdatedAtMillis = updatedAtMillis,
-                assetSizeBytes = sizeBytes,
-                installedVersionCode = installedVersionCode,
-                installedBuildTimeMillis = installedBuildTimeMillis,
-                installedApkSizeBytes = installedApkSizeBytes
-            )
+            val commit = root.optString("commit", "").trim()
+            val assetName = apkUrl.substringAfterLast('/').ifBlank { EXPECTED_ASSET_NAME }
+            val sizeBytes = root.optLong("size", -1L).takeIf { it > 0L } ?: -1L
+            val isUpdateAvailable = remoteVersionCode > installedVersionCode
 
             ReleaseCheckOutcome.Success(
-                ReleaseAssetInfo(
-                    assetName = EXPECTED_ASSET_NAME,
-                    downloadUrl = downloadUrl,
-                    sizeBytes = sizeBytes,
-                    updatedAtIso = updatedAtIso,
-                    updatedAtMillis = updatedAtMillis,
-                    releaseName = releaseName.ifBlank { "Latest Build" },
-                    releaseNotes = releaseBody,
+                release = ReleaseAssetInfo(
+                    versionName = versionName,
                     remoteVersionCode = remoteVersionCode,
+                    commit = commit,
+                    downloadUrl = apkUrl,
+                    assetName = assetName,
+                    sizeBytes = sizeBytes,
                     isUpdateAvailable = isUpdateAvailable
-                )
+                ),
+                etag = null,
+                rawJson = jsonBody,
+                fromCache = false
             )
         } catch (t: Throwable) {
-            SafeUtils.safeLog(TAG, "Failed parsing GitHub release JSON", t)
-            ReleaseCheckOutcome.Failure("Received an unexpected response from GitHub.")
+            SafeUtils.safeLog(TAG, "Failed parsing version.json", t)
+            ReleaseCheckOutcome.Failure("Could not read update details. Please try again.")
         }
     }
 
-    internal fun evaluateIsNewer(
-        remoteVersionCode: Int?,
-        assetUpdatedAtMillis: Long,
-        assetSizeBytes: Long,
+    suspend fun checkLatestRelease(
+        context: Context,
+        cachedEtag: String? = null,
+        cachedJson: String? = null
+    ): ReleaseCheckOutcome = withContext(Dispatchers.IO) {
+        fetchVersionJson(
+            url = VERSION_JSON_URL,
+            cachedEtag = cachedEtag,
+            cachedJson = cachedJson,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            allowLoopbackHttp = false
+        )
+    }
+
+    internal fun fetchVersionJson(
+        url: String,
+        cachedEtag: String?,
+        cachedJson: String?,
         installedVersionCode: Int,
-        installedBuildTimeMillis: Long,
-        installedApkSizeBytes: Long
-    ): Boolean {
-        if (remoteVersionCode != null) {
-            if (remoteVersionCode > installedVersionCode) return true
-            if (remoteVersionCode < installedVersionCode) return false
-        }
-        if (installedApkSizeBytes > 0L &&
-            assetSizeBytes == installedApkSizeBytes &&
-            abs(assetUpdatedAtMillis - installedBuildTimeMillis) <= SAME_ASSET_WINDOW_MS
-        ) {
-            return false
-        }
-        return assetUpdatedAtMillis > (installedBuildTimeMillis + BUILD_UPLOAD_GRACE_MS)
-    }
-
-    internal fun extractRemoteVersionCode(text: String): Int? {
-        val match = Regex("""versionCode\s*[:=]\s*(\d+)""", RegexOption.IGNORE_CASE).find(text)
-        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
-    }
-
-    suspend fun checkLatestRelease(context: Context): ReleaseCheckOutcome = withContext(Dispatchers.IO) {
+        allowLoopbackHttp: Boolean
+    ): ReleaseCheckOutcome {
         var conn: HttpURLConnection? = null
         try {
-            val url = URL(RELEASE_API_URL)
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("User-Agent", userAgent)
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            }
+            val useEtag = cachedEtag?.takeIf { it.isNotBlank() && !cachedJson.isNullOrBlank() }
+            conn = openHttpWithRedirects(
+                startUrl = url,
+                ifNoneMatch = useEtag,
+                allowLoopbackHttp = allowLoopbackHttp
+            ) ?: return ReleaseCheckOutcome.Failure("Could not reach update server. Check your connection and retry.")
 
             val code = conn.responseCode
-            when {
-                code == 200 -> {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val installedSize = resolveInstalledApkSize(context)
-                    parseAndEvaluateRelease(
-                        jsonBody = body,
-                        installedVersionCode = BuildConfig.VERSION_CODE,
-                        installedBuildTimeMillis = BuildConfig.BUILD_TIME_MILLIS,
-                        installedApkSizeBytes = installedSize
+            val responseEtag = conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotBlank() }
+
+            when (code) {
+                HttpURLConnection.HTTP_NOT_MODIFIED -> {
+                    if (!cachedJson.isNullOrBlank()) {
+                        return when (val parsed = parseAndEvaluateVersionJson(cachedJson, installedVersionCode)) {
+                            is ReleaseCheckOutcome.Success -> parsed.copy(
+                                etag = responseEtag ?: cachedEtag,
+                                rawJson = cachedJson,
+                                fromCache = true
+                            )
+                            is ReleaseCheckOutcome.Failure -> {
+                                conn.disconnect()
+                                conn = null
+                                fetchVersionJson(
+                                    url = url,
+                                    cachedEtag = null,
+                                    cachedJson = null,
+                                    installedVersionCode = installedVersionCode,
+                                    allowLoopbackHttp = allowLoopbackHttp
+                                )
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                    conn = null
+                    return fetchVersionJson(
+                        url = url,
+                        cachedEtag = null,
+                        cachedJson = null,
+                        installedVersionCode = installedVersionCode,
+                        allowLoopbackHttp = allowLoopbackHttp
                     )
                 }
-                code == 403 || code == 429 -> {
-                    ReleaseCheckOutcome.Failure("GitHub rate limit reached. Please try again later.")
+                HttpURLConnection.HTTP_OK -> {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    return when (val parsed = parseAndEvaluateVersionJson(body, installedVersionCode)) {
+                        is ReleaseCheckOutcome.Success -> parsed.copy(
+                            etag = responseEtag,
+                            rawJson = body,
+                            fromCache = false
+                        )
+                        is ReleaseCheckOutcome.Failure -> parsed
+                    }
                 }
-                code == 404 -> {
-                    ReleaseCheckOutcome.Failure("No release build is published on GitHub yet.")
+                HttpURLConnection.HTTP_NOT_FOUND -> {
+                    return ReleaseCheckOutcome.Failure("No update file is published right now. Please try again later.")
                 }
                 else -> {
-                    ReleaseCheckOutcome.Failure("GitHub update check failed (HTTP $code). Please retry.")
+                    return ReleaseCheckOutcome.Failure("Could not check for updates right now. Please try again.")
                 }
             }
         } catch (_: UnknownHostException) {
-            ReleaseCheckOutcome.Failure("You appear to be offline. Connect to the internet and retry.")
+            return ReleaseCheckOutcome.Failure("You appear to be offline. Connect to the internet and retry.")
         } catch (_: SocketTimeoutException) {
-            ReleaseCheckOutcome.Failure("Connection to GitHub timed out. Please retry.")
+            return ReleaseCheckOutcome.Failure("Connection timed out while checking for updates. Please retry.")
         } catch (t: Throwable) {
             SafeUtils.safeLog(TAG, "Update check failed", t)
-            ReleaseCheckOutcome.Failure("Could not check for updates right now. Please retry.")
+            return ReleaseCheckOutcome.Failure("Could not check for updates right now. Please retry.")
         } finally {
             conn?.disconnect()
         }
@@ -260,15 +255,19 @@ object AppUpdater {
 
         var activeConn: HttpURLConnection? = null
         try {
-            activeConn = openHttpsWithRedirects(release.downloadUrl)
-                ?: return@withContext ApkDownloadOutcome.Failure("Download blocked because of an unsafe or invalid redirect.")
+            activeConn = openHttpWithRedirects(
+                startUrl = release.downloadUrl,
+                ifNoneMatch = null,
+                allowLoopbackHttp = false
+            ) ?: return@withContext ApkDownloadOutcome.Failure("Download blocked because of an unsafe or invalid redirect.")
 
             val code = activeConn.responseCode
             if (code !in 200..299) {
-                return@withContext ApkDownloadOutcome.Failure("Failed to download APK (HTTP $code).")
+                return@withContext ApkDownloadOutcome.Failure("Failed to download update file. Please retry.")
             }
 
-            val total = activeConn.contentLengthLong.takeIf { it > 0L } ?: release.sizeBytes
+            val contentLength = activeConn.contentLengthLong.takeIf { it > 0L } ?: -1L
+            val reportedTotal = if (contentLength > 0L) contentLength else release.sizeBytes
             var downloaded = 0L
 
             activeConn.inputStream.use { input ->
@@ -286,23 +285,28 @@ object AppUpdater {
                         downloaded += read
                         val now = System.currentTimeMillis()
                         if (now - lastEmitMs >= 120L) {
-                            onProgress(downloaded, total)
+                            onProgress(downloaded, reportedTotal)
                             lastEmitMs = now
                         }
                     }
                     output.flush()
                 }
             }
-            onProgress(downloaded, total)
+            onProgress(downloaded, if (reportedTotal > 0L) reportedTotal else downloaded)
 
             if (cancelled.get()) {
                 SafeUtils.safeRun(TAG) { targetFile.delete() }
                 return@withContext ApkDownloadOutcome.Cancelled
             }
 
-            if (release.sizeBytes > 0L && targetFile.length() != release.sizeBytes) {
+            if (targetFile.length() <= 0L) {
                 SafeUtils.safeRun(TAG) { targetFile.delete() }
-                return@withContext ApkDownloadOutcome.Failure("Downloaded APK size did not match GitHub release.")
+                return@withContext ApkDownloadOutcome.Failure("Downloaded update file was empty. Please retry.")
+            }
+
+            if (contentLength > 0L && targetFile.length() != contentLength) {
+                SafeUtils.safeRun(TAG) { targetFile.delete() }
+                return@withContext ApkDownloadOutcome.Failure("Downloaded file was incomplete. Please retry.")
             }
 
             val verifyError = verifyDownloadedApkMatchesApp(context, targetFile)
@@ -321,17 +325,25 @@ object AppUpdater {
         } catch (t: Throwable) {
             SafeUtils.safeLog(TAG, "APK download failed", t)
             SafeUtils.safeRun(TAG) { targetFile.delete() }
-            ApkDownloadOutcome.Failure("Download failed cleanly without altering your installed browser.")
+            ApkDownloadOutcome.Failure("Download failed without altering your installed browser.")
         } finally {
             activeConn?.disconnect()
         }
     }
 
-    private fun openHttpsWithRedirects(startUrl: String): HttpURLConnection? {
+    private fun openHttpWithRedirects(
+        startUrl: String,
+        ifNoneMatch: String?,
+        allowLoopbackHttp: Boolean
+    ): HttpURLConnection? {
         var currentUrl = startUrl
         repeat(MAX_REDIRECTS) {
             val parsed = URL(currentUrl)
-            if (!parsed.protocol.equals("https", ignoreCase = true)) {
+            val isHttps = parsed.protocol.equals("https", ignoreCase = true)
+            val isAllowedLoopback = allowLoopbackHttp &&
+                parsed.protocol.equals("http", ignoreCase = true) &&
+                (parsed.host == "127.0.0.1" || parsed.host == "localhost")
+            if (!isHttps && !isAllowedLoopback) {
                 return null
             }
             val conn = (parsed.openConnection() as HttpURLConnection).apply {
@@ -340,6 +352,10 @@ object AppUpdater {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Accept", "application/json, */*")
+                if (!ifNoneMatch.isNullOrBlank()) {
+                    setRequestProperty("If-None-Match", ifNoneMatch)
+                }
             }
             val status = conn.responseCode
             if (status in listOf(301, 302, 303, 307, 308)) {
@@ -347,7 +363,11 @@ object AppUpdater {
                 conn.disconnect()
                 if (location.isNullOrBlank()) return null
                 val next = URL(parsed, location)
-                if (!next.protocol.equals("https", ignoreCase = true)) {
+                val nextHttps = next.protocol.equals("https", ignoreCase = true)
+                val nextLoopback = allowLoopbackHttp &&
+                    next.protocol.equals("http", ignoreCase = true) &&
+                    (next.host == "127.0.0.1" || next.host == "localhost")
+                if (!nextHttps && !nextLoopback) {
                     return null
                 }
                 currentUrl = next.toString()
@@ -391,8 +411,8 @@ object AppUpdater {
             val installedInfo = pm.getPackageInfo(context.packageName, flags)
             val installedDigests = extractSigningCertSha256(installedInfo)
             val archiveDigests = extractSigningCertSha256(archiveInfo)
-            if (installedDigests.isNotEmpty() && archiveDigests.isNotEmpty() &&
-                installedDigests.intersect(archiveDigests).isEmpty()
+            if (installedDigests.isNotEmpty() &&
+                (archiveDigests.isEmpty() || installedDigests.intersect(archiveDigests).isEmpty())
             ) {
                 return "Refused update: APK signing key differs from installed app. Upgrading would fail or lose data."
             }
@@ -485,25 +505,9 @@ object AppUpdater {
         }
     }
 
-    fun resolveInstalledApkSize(context: Context): Long {
-        return SafeUtils.safeCall(TAG, -1L) {
-            val path = context.applicationInfo.sourceDir ?: return@safeCall -1L
-            File(path).length()
-        }
-    }
-
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0L) return "Unknown size"
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(Locale.US, "%.1f MB", mb)
-    }
-
-    fun formatReleaseDate(millis: Long): String {
-        return try {
-            val zdt = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
-            zdt.format(DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm", Locale.getDefault()))
-        } catch (_: Throwable) {
-            ""
-        }
     }
 }
