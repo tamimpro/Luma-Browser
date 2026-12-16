@@ -6,7 +6,10 @@ import android.os.Handler
 import android.os.Looper
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
+import com.example.core.DohProvider
+import com.example.core.GoogleDomainPolicy
 import com.example.core.SafeUtils
+import com.example.core.SiteControlRule
 import com.example.core.UrlUtils
 import com.example.data.BrowserRepository
 import com.example.data.SitePermissionType
@@ -30,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 interface SessionHostCallbacks {
     fun currentSettings(): BrowserSettings
+    fun siteRuleForUrl(url: String): SiteControlRule?
     fun currentTab(tabId: String): BrowserTab?
     fun isActiveTab(tabId: String): Boolean
     fun onTabMetaUpdated(tabId: String, transform: (BrowserTab) -> BrowserTab)
@@ -62,6 +66,7 @@ class TabSessionManager(
     private val allowHttpOnceHosts = mutableSetOf<String>()
     private val lastCapturedUrlByTab = mutableMapOf<String, String>()
     private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
+    private val retriedSystemDnsUrls = ConcurrentHashMap.newKeySet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun clearPrivatePermissions() {
@@ -72,15 +77,23 @@ class TabSessionManager(
 
     fun getOrCreateSession(tab: BrowserTab): GeckoSession? {
         sessions[tab.id]?.let { return it }
-        val runtime = GeckoEngineManager.getOrCreateRuntime(context, callbacks.currentSettings())
+        val settings = callbacks.currentSettings()
+        val runtime = GeckoEngineManager.getOrCreateRuntime(context, settings)
             ?: return null
 
         return SafeUtils.safeCall("TabSessionManager", null) {
+            val siteRule = callbacks.siteRuleForUrl(tab.url)
+            val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(
+                urlOrHost = tab.url,
+                globalPrivacy = settings.privacyLevel,
+                siteRule = siteRule
+            )
+            val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
             val sessionSettings = GeckoSessionSettings.Builder()
                 .usePrivateMode(tab.isPrivate)
-                .useTrackingProtection(true)
+                .useTrackingProtection(useTp)
                 .userAgentMode(
-                    if (tab.desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                    if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                     else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
                 )
                 .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
@@ -133,8 +146,28 @@ class TabSessionManager(
     fun loadUrl(tab: BrowserTab, rawUrl: String) {
         val session = getOrCreateSession(tab) ?: return
         SafeUtils.safeRun("TabSessionManager") {
-            val normalized = prepareUrl(rawUrl, tab.desktopMode)
+            val siteRule = callbacks.siteRuleForUrl(rawUrl)
+            val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
+            val normalized = prepareUrl(rawUrl, desktop)
+            applyPolicyToSession(tab.id, tab.isPrivate, session, normalized, tabDesktopOverride = desktop)
             session.loadUri(normalized)
+        }
+    }
+
+    fun refreshPolicyForHost(hostOrUrl: String, reloadMatching: Boolean = true) {
+        val canonicalTarget = GoogleDomainPolicy.canonicalControlHost(hostOrUrl)
+        if (canonicalTarget.isBlank()) return
+        sessions.forEach { (tabId, session) ->
+            val tab = callbacks.currentTab(tabId) ?: return@forEach
+            if (tab.isHomepage) return@forEach
+            if (GoogleDomainPolicy.canonicalControlHost(tab.url) == canonicalTarget) {
+                val siteRule = callbacks.siteRuleForUrl(tab.url)
+                val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
+                applyPolicyToSession(tabId, tab.isPrivate, session, tab.url, tabDesktopOverride = desktop)
+                if (reloadMatching) {
+                    SafeUtils.safeRun("TabSessionManager") { session.reload() }
+                }
+            }
         }
     }
 
@@ -157,6 +190,7 @@ class TabSessionManager(
     fun setDesktopMode(tab: BrowserTab, desktop: Boolean) {
         val session = sessions[tab.id] ?: return
         SafeUtils.safeRun("TabSessionManager") {
+            session.settings.userAgentOverride = null
             session.settings.userAgentMode = if (desktop) {
                 GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
             } else {
@@ -292,6 +326,41 @@ class TabSessionManager(
         return UrlUtils.applyYoutubeMobilePreference(stripped, desktopMode)
     }
 
+    private fun applyPolicyToSession(
+        tabId: String,
+        isPrivate: Boolean,
+        session: GeckoSession,
+        url: String,
+        tabDesktopOverride: Boolean? = null
+    ) {
+        if (url.isBlank() || url.startsWith("data:") || url.startsWith("about:")) return
+        SafeUtils.safeRun("TabSessionManager") {
+            val settings = callbacks.currentSettings()
+            val siteRule = callbacks.siteRuleForUrl(url)
+            val tab = callbacks.currentTab(tabId)
+            val desktop = tabDesktopOverride ?: GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
+            val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(url, settings.privacyLevel, siteRule)
+            session.settings.useTrackingProtection = useTp
+            session.settings.userAgentOverride = null
+            session.settings.userAgentMode = if (desktop) {
+                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            } else {
+                GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            }
+            if (!isPrivate && siteRule != null && !siteRule.cookiesAllowed) {
+                GeckoEngineManager.clearCookiesForHost(url)
+            }
+        }
+    }
+
+    private fun isDnsOrNetworkRecoverableError(code: Int): Boolean {
+        return code == WebRequestError.ERROR_UNKNOWN_HOST ||
+            code == WebRequestError.ERROR_NET_TIMEOUT ||
+            code == WebRequestError.ERROR_CONNECTION_REFUSED ||
+            code == WebRequestError.ERROR_NET_RESET ||
+            code == WebRequestError.ERROR_NET_INTERRUPT
+    }
+
     private fun wireDelegates(tabId: String, isPrivate: Boolean, session: GeckoSession) {
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
@@ -315,10 +384,12 @@ class TabSessionManager(
                         return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
                     val tab = callbacks.currentTab(tabId)
-                    val desktop = tab?.desktopMode == true
+                    val siteRule = callbacks.siteRuleForUrl(uri)
+                    val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
                     if (request.isDirectNavigation && UrlUtils.isYoutubeUrl(uri)) {
                         val preferred = UrlUtils.applyYoutubeMobilePreference(uri, desktop)
                         if (preferred != uri) {
+                            applyPolicyToSession(tabId, isPrivate, session, preferred, desktop)
                             session.loadUri(preferred)
                             return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                         }
@@ -339,6 +410,7 @@ class TabSessionManager(
                             return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                         }
                     }
+                    applyPolicyToSession(tabId, isPrivate, session, uri, desktop)
                     GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
             }
@@ -354,6 +426,7 @@ class TabSessionManager(
                     if (cleanUrl.startsWith("data:text/html") || cleanUrl == "about:blank") {
                         return@safeRun
                     }
+                    applyPolicyToSession(tabId, isPrivate, session, cleanUrl)
                     callbacks.onPageCommitted(tabId, cleanUrl)
                     callbacks.onTabMetaUpdated(tabId) {
                         it.copy(isSecure = cleanUrl.startsWith("https://", ignoreCase = true))
@@ -381,9 +454,19 @@ class TabSessionManager(
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
                 return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue(null)) {
+                    val settings = callbacks.currentSettings()
+                    val parentTab = callbacks.currentTab(tabId)
+                    val siteRule = callbacks.siteRuleForUrl(uri)
+                    val desktop = GoogleDomainPolicy.effectiveDesktopMode(parentTab?.desktopMode == true, siteRule)
+                    val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(uri, settings.privacyLevel, siteRule)
                     val newSettings = GeckoSessionSettings.Builder()
                         .usePrivateMode(isPrivate)
-                        .useTrackingProtection(true)
+                        .useTrackingProtection(useTp)
+                        .userAgentMode(
+                            if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                        )
+                        .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
                         .suspendMediaWhenInactive(false)
                         .build()
                     val child = GeckoSession(newSettings)
@@ -399,6 +482,25 @@ class TabSessionManager(
             ): GeckoResult<String> {
                 return SafeUtils.safeCall("TabSessionManager", GeckoResult.fromValue("")) {
                     val safeUri = uri ?: ""
+                    val settings = callbacks.currentSettings()
+                    if (settings.dohProvider != DohProvider.OFF &&
+                        isDnsOrNetworkRecoverableError(error.code) &&
+                        GoogleDomainPolicy.isGoogleDohFallbackHost(safeUri) &&
+                        retriedSystemDnsUrls.add(safeUri)
+                    ) {
+                        GeckoEngineManager.excludeHostFromDoh(safeUri)
+                        mainHandler.post {
+                            SafeUtils.safeRun("TabSessionManager") {
+                                session.load(
+                                    GeckoSession.Loader()
+                                        .uri(safeUri)
+                                        .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                                )
+                            }
+                        }
+                        return@safeCall GeckoResult.fromValue("")
+                    }
+
                     if (safeUri.startsWith("http://") || safeUri.startsWith("https://")) {
                         callbacks.onPageCommitted(tabId, safeUri)
                     }
@@ -421,6 +523,7 @@ class TabSessionManager(
             override fun onPageStart(session: GeckoSession, url: String) {
                 SafeUtils.safeRun("TabSessionManager") {
                     lastCapturedUrlByTab.remove(tabId)
+                    applyPolicyToSession(tabId, isPrivate, session, url)
                     if (url.startsWith("http://") || url.startsWith("https://")) {
                         callbacks.onPageCommitted(tabId, url)
                     }
@@ -445,6 +548,13 @@ class TabSessionManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    val currentUrl = callbacks.currentTab(tabId)?.url.orEmpty()
+                    if (!isPrivate && currentUrl.isNotBlank()) {
+                        val rule = callbacks.siteRuleForUrl(currentUrl)
+                        if (rule != null && !rule.cookiesAllowed) {
+                            GeckoEngineManager.clearCookiesForHost(currentUrl)
+                        }
+                    }
                     callbacks.onTabMetaUpdated(tabId) {
                         it.copy(isLoading = false, progress = 100, hasFirstPaint = true)
                     }

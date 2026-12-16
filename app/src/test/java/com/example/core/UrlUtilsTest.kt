@@ -44,9 +44,15 @@ class UrlUtilsTest {
     }
 
     @Test
-    fun `strips tracking params while preserving video id`() {
-        val cleaned = UrlUtils.stripTrackingParams("https://m.youtube.com/watch?v=xyz&utm_source=share&fbclid=12345")
+    fun `strips tracking params while preserving video id and narrow google auth params`() {
+        val cleaned = UrlUtils.stripTrackingParams("https://m.youtube.com/watch?v=xyz&utm_source=share&fbclid=12345&si=track")
         assertEquals("https://m.youtube.com/watch?v=xyz", cleaned)
+
+        val googleSignin = "https://accounts.google.com/v3/signin/identifier?continue=https://www.google.com&utm_source=keep&si=token123"
+        assertEquals(googleSignin, UrlUtils.stripTrackingParams(googleSignin))
+
+        val googleSearch = "https://www.google.com/search?q=luma&gs_lcrp=abc&si=xyz"
+        assertEquals(googleSearch, UrlUtils.stripTrackingParams(googleSearch))
     }
 
     @Test

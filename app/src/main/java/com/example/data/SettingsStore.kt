@@ -47,6 +47,7 @@ class SettingsStore(context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val TEXT_ZOOM = intPreferencesKey("default_text_zoom")
         val SHORTCUTS_SEEDED_ONCE = booleanPreferencesKey("shortcuts_seeded_once")
+        val SITE_SETTINGS_SEEDED_ONCE = booleanPreferencesKey("site_settings_seeded_once")
         val ACTIVE_TAB_ID = stringPreferencesKey("active_tab_id")
         val LAST_UPDATE_CHECK_MS = androidx.datastore.preferences.core.longPreferencesKey("last_update_check_ms")
     }
@@ -84,6 +85,14 @@ class SettingsStore(context: Context) {
 
     suspend fun markShortcutsSeeded() = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.SHORTCUTS_SEEDED_ONCE] = true }
+    }
+
+    suspend fun isSiteSettingsSeeded(): Boolean = SafeUtils.safeCall("SettingsStore", false) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.SITE_SETTINGS_SEEDED_ONCE] == true
+    }
+
+    suspend fun markSiteSettingsSeeded() = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.SITE_SETTINGS_SEEDED_ONCE] = true }
     }
 
     suspend fun getSavedActiveTabId(): String? = SafeUtils.safeCall("SettingsStore", null) {

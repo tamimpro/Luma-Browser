@@ -126,3 +126,22 @@ interface SitePermissionDao {
     @Query("DELETE FROM site_permissions")
     suspend fun clearAll()
 }
+
+@Dao
+interface SiteSettingsDao {
+    @Query("SELECT * FROM site_settings ORDER BY CASE WHEN host = 'google.com' THEN 0 ELSE 1 END, host ASC")
+    fun observeAll(): Flow<List<SiteSettingsEntity>>
+
+    @Query("SELECT * FROM site_settings WHERE host = :host LIMIT 1")
+    suspend fun find(host: String): SiteSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(setting: SiteSettingsEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(setting: SiteSettingsEntity)
+
+    @Query("DELETE FROM site_settings WHERE host = :host")
+    suspend fun delete(host: String)
+}
+

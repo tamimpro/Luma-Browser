@@ -97,7 +97,10 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
+import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
+import com.example.core.SiteControlRule
+import com.example.core.SiteTrackingPolicy
 import com.example.core.TabGroup
 import com.example.data.ShortcutEntity
 import com.example.engine.ContextMenuRequest
@@ -495,12 +498,24 @@ private fun MenuRow(
 fun SiteShieldDialog(
     tab: BrowserTab?,
     settings: BrowserSettings,
+    siteRule: SiteControlRule? = null,
+    onUpdateSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val onPage = tab != null && !tab.isHomepage
     val isHttps = onPage && tab.isSecure
     val host = if (onPage) tab.host else "LumaBrowser Home"
+    val controlHost = if (onPage) GoogleDomainPolicy.canonicalControlHost(tab.url) else ""
+    val isYt = onPage && GoogleDomainPolicy.isYoutubeHost(tab.url)
+    val effectiveTpEnabled = if (onPage) {
+        GoogleDomainPolicy.shouldEnableTrackingProtection(tab.url, settings.privacyLevel, siteRule)
+    } else {
+        true
+    }
+    val cookiesAllowed = siteRule?.cookiesAllowed ?: true
+    val policy = siteRule?.trackingPolicy ?: SiteTrackingPolicy.GLOBAL_DEFAULT
+    val desktop = siteRule?.desktopMode ?: (tab?.desktopMode == true)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -538,11 +553,95 @@ fun SiteShieldDialog(
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                ShieldStatRow("Tracking protection", settings.privacyLevel.title)
+                ShieldStatRow("Global privacy", settings.privacyLevel.title)
+                ShieldStatRow(
+                    "Site tracking shield",
+                    when {
+                        isYt -> "Strict (YouTube Ad-Free)"
+                        effectiveTpEnabled -> "Strict blocking"
+                        else -> "Allowed (Google-friendly)"
+                    }
+                )
                 ShieldStatRow("Trackers blocked (tab)", "${tab?.blockedTrackersCount ?: 0}")
                 ShieldStatRow("HTTPS-Only mode", if (settings.httpsOnlyEnabled) "On" else "Off")
                 ShieldStatRow("DNS-over-HTTPS", settings.dohProvider.displayName)
                 ShieldStatRow("WebRTC", if (settings.webRtcEnabled) "Enabled" else "Blocked")
+
+                if (onPage && controlHost.isNotBlank()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    Text(
+                        text = "Site Controls ($controlHost)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Allow cookies",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = cookiesAllowed,
+                            onCheckedChange = { allowed ->
+                                onUpdateSiteControl(controlHost, allowed, policy, desktop)
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Desktop mode",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = desktop,
+                            onCheckedChange = { desk ->
+                                onUpdateSiteControl(controlHost, cookiesAllowed, policy, desk)
+                            }
+                        )
+                    }
+                    if (!isYt) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                SiteTrackingPolicy.GLOBAL_DEFAULT to "Default",
+                                SiteTrackingPolicy.STANDARD to "Allow",
+                                SiteTrackingPolicy.STRICT to "Strict"
+                            ).forEach { (opt, label) ->
+                                val selected = policy == opt
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onUpdateSiteControl(controlHost, cookiesAllowed, opt, desktop)
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

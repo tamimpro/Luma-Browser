@@ -183,6 +183,7 @@ object UrlUtils {
 
     fun stripTrackingParams(url: String): String {
         if (!isHttpOrHttps(url) || !url.contains('?')) return url
+        if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(url)) return url
         return try {
             val uri = URI(url)
             val rawQuery = uri.rawQuery ?: return url

@@ -20,11 +20,14 @@ import com.example.core.DohProvider
 import com.example.core.FullscreenState
 import com.example.core.FullscreenStateMachine
 import com.example.core.FullscreenTransition
+import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
 import com.example.core.LumaThemeMode
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
 import com.example.core.SearchEngine
+import com.example.core.SiteControlRule
+import com.example.core.SiteTrackingPolicy
 import com.example.core.TabClusterState
 import com.example.core.TabGroup
 import com.example.core.TabGroupManager
@@ -36,6 +39,7 @@ import com.example.data.HistoryEntity
 import com.example.data.ShortcutEntity
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionType
+import com.example.data.SiteSettingsEntity
 import com.example.data.UrlSuggestion
 import com.example.engine.AddonInfo
 import com.example.engine.AndroidPermRequest
@@ -55,6 +59,7 @@ import com.example.update.AppUpdateState
 import com.example.update.AppUpdater
 import com.example.update.ReleaseAssetInfo
 import com.example.update.ReleaseCheckOutcome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -91,8 +96,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val repository = app.repository
     private val settingsStore = app.settingsStore
 
-    val settings: StateFlow<BrowserSettings> = settingsStore.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
+    private val _settings = MutableStateFlow(BrowserSettings())
+    val settings: StateFlow<BrowserSettings> = _settings.asStateFlow()
+
+    private val _settingsLoaded = MutableStateFlow(false)
+    val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
+
+    private val settingsReady = CompletableDeferred<BrowserSettings>()
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -108,6 +118,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val sitePermissions: StateFlow<List<SitePermissionEntity>> = repository.sitePermissionsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val siteSettings: StateFlow<List<SiteSettingsEntity>> = repository.siteSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val engineStatus: StateFlow<EngineStatus> = GeckoEngineManager.engineStatus
     val addons: StateFlow<List<AddonInfo>> = GeckoEngineManager.addons
@@ -194,6 +207,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private var geckoViewRef: WeakReference<GeckoView>? = null
     private var lastScrollY: Int = 0
+    private var suggestionJob: Job? = null
 
     val sessionManager = TabSessionManager(
         context = application.applicationContext,
@@ -204,7 +218,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
+            settingsStore.settingsFlow.collect { latest ->
+                _settings.value = latest
+                if (!settingsReady.isCompleted) {
+                    settingsReady.complete(latest)
+                    _settingsLoaded.value = true
+                }
+                GeckoEngineManager.applySettingsLive(latest)
+                _clusterState.value.tabs
+                    .filter { !it.isHomepage && it.url.isNotBlank() }
+                    .forEach { tab ->
+                        sessionManager.refreshPolicyForHost(tab.url, reloadMatching = false)
+                    }
+            }
+        }
+        viewModelScope.launch {
             repository.seedDefaultShortcutsIfNeeded()
+            repository.seedDefaultSiteSettingsIfNeeded()
             if (CrashHandler.consumeClearTabsOnLaunch(app)) {
                 repository.clearPersistedTabsOnCrashReset()
             } else {
@@ -216,12 +246,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         displayUrl = active?.url.orEmpty(),
                         editingText = active?.url.orEmpty()
                     )
+                    if (active != null && !active.isHomepage && active.url.isNotBlank()) {
+                        loadUrlWhenSettingsReady(active, active.url, setActive = true)
+                    }
                 }
-            }
-        }
-        viewModelScope.launch {
-            settings.collect { latest ->
-                GeckoEngineManager.applySettingsLive(latest)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -262,7 +290,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    private fun loadUrlWhenSettingsReady(tab: BrowserTab, url: String, setActive: Boolean = false) {
+        if (settingsReady.isCompleted) {
+            if (setActive) sessionManager.setActiveTab(tab.id)
+            sessionManager.loadUrl(tab, url)
+            if (setActive) sessionManager.setActiveTab(tab.id)
+        } else {
+            viewModelScope.launch {
+                settingsReady.await()
+                val latestTab = currentTab(tab.id) ?: tab
+                sessionManager.loadUrl(latestTab, url)
+                if (setActive && _clusterState.value.activeTabId == latestTab.id) {
+                    sessionManager.setActiveTab(latestTab.id)
+                }
+            }
+        }
+    }
+
     fun openUrlInActiveTab(rawInput: String) {
+        if (!settingsReady.isCompleted) {
+            viewModelScope.launch {
+                settingsReady.await()
+                openUrlInActiveTabImmediate(rawInput)
+            }
+            return
+        }
+        openUrlInActiveTabImmediate(rawInput)
+    }
+
+    private fun openUrlInActiveTabImmediate(rawInput: String) {
         val resolved = UrlUtils.resolveInput(rawInput, settings.value.searchEngine)
         if (resolved.isBlank()) return
         if (UrlUtils.isExternalScheme(resolved)) {
@@ -288,8 +344,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 hasCrashed = false
             )
         }
-        sessionManager.setActiveTab(tab.id)
-        sessionManager.loadUrl(tab.copy(url = prepared), prepared)
+        loadUrlWhenSettingsReady(tab.copy(url = prepared), prepared, setActive = true)
         persistNormalTabs()
     }
 
@@ -417,7 +472,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _showFindBar.value = false
         sessionManager.setActiveTab(tabId)
         if (next != null && !next.isHomepage && sessionManager.getExistingSession(next.id) == null) {
-            sessionManager.loadUrl(next, next.url)
+            loadUrlWhenSettingsReady(next, next.url, setActive = true)
         }
         persistNormalTabs()
     }
@@ -450,10 +505,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
         val created = nextState.tabs.firstOrNull { it.id == newId }
         if (created != null) {
-            sessionManager.loadUrl(created, url)
-            if (switchTo) {
-                sessionManager.setActiveTab(newId)
-            }
+            loadUrlWhenSettingsReady(created, url, setActive = switchTo)
         }
         showToast(if (isPrivate) "Opened in private tab" else "Opened in new tab")
         persistNormalTabs()
@@ -474,7 +526,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
         val created = nextState.tabs.firstOrNull { it.id == newId }
         if (created != null) {
-            sessionManager.loadUrl(created, url)
+            loadUrlWhenSettingsReady(created, url, setActive = false)
         }
         showToast("Opened in group tab")
         persistNormalTabs()
@@ -492,7 +544,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
         val created = nextState.tabs.firstOrNull { it.id == newId }
         if (created != null) {
-            sessionManager.loadUrl(created, url)
+            loadUrlWhenSettingsReady(created, url, setActive = false)
         }
         showToast("Added to group")
         persistNormalTabs()
@@ -566,7 +618,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
             sessionManager.setActiveTab(next.activeTabId)
             if (active != null && !active.isHomepage && sessionManager.getExistingSession(active.id) == null) {
-                sessionManager.loadUrl(active, active.url)
+                loadUrlWhenSettingsReady(active, active.url, setActive = true)
             }
         }
         persistNormalTabs()
@@ -604,9 +656,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             editingText = copy?.url.orEmpty()
         )
         if (copy != null && !copy.isHomepage) {
-            sessionManager.loadUrl(copy, copy.url)
+            loadUrlWhenSettingsReady(copy, copy.url, setActive = true)
+        } else {
+            sessionManager.setActiveTab(newId)
         }
-        sessionManager.setActiveTab(newId)
         persistNormalTabs()
     }
 
@@ -621,7 +674,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAddressTextChanged(newText: String) {
         _addressBar.value = AddressBarFocusPolicy.onUserTextChanged(_addressBar.value, newText)
-        viewModelScope.launch {
+        suggestionJob?.cancel()
+        if (newText.isBlank()) {
+            _suggestions.value = emptyList()
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            delay(130L)
             _suggestions.value = repository.searchSuggestions(newText)
         }
     }
@@ -806,6 +865,48 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun clearAllRememberedSitePermissions() {
         viewModelScope.launch(Dispatchers.IO) {
             repository.clearAllSitePermissions()
+        }
+    }
+
+    fun upsertSiteControl(
+        rawHostOrUrl: String,
+        cookiesAllowed: Boolean,
+        trackingPolicy: SiteTrackingPolicy,
+        desktopMode: Boolean
+    ) {
+        val canonical = GoogleDomainPolicy.canonicalControlHost(rawHostOrUrl)
+        if (canonical.isBlank()) return
+        val safePolicy = if (GoogleDomainPolicy.isYoutubeHost(canonical)) {
+            SiteTrackingPolicy.STRICT
+        } else {
+            trackingPolicy
+        }
+        viewModelScope.launch {
+            repository.upsertSiteControl(canonical, cookiesAllowed, safePolicy, desktopMode)
+            if (!cookiesAllowed) {
+                GeckoEngineManager.clearCookiesForHost(canonical)
+            }
+            val updatedTabs = _clusterState.value.tabs.map { tab ->
+                if (!tab.isHomepage && GoogleDomainPolicy.canonicalControlHost(tab.url) == canonical) {
+                    tab.copy(desktopMode = desktopMode)
+                } else {
+                    tab
+                }
+            }
+            _clusterState.value = _clusterState.value.copy(tabs = updatedTabs)
+            delay(40L)
+            sessionManager.refreshPolicyForHost(canonical, reloadMatching = true)
+            persistNormalTabs()
+        }
+    }
+
+    fun deleteSiteControl(host: String) {
+        val canonical = GoogleDomainPolicy.canonicalControlHost(host)
+        if (canonical.isBlank() || canonical == "google.com") return
+        viewModelScope.launch {
+            repository.deleteSiteControl(canonical)
+            delay(40L)
+            sessionManager.refreshPolicyForHost(canonical, reloadMatching = true)
         }
     }
 
@@ -1104,6 +1205,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // SessionHostCallbacks implementation
     override fun currentSettings(): BrowserSettings = settings.value
+
+    override fun siteRuleForUrl(url: String): SiteControlRule? {
+        val canonical = GoogleDomainPolicy.canonicalControlHost(url)
+        if (canonical.isBlank()) return null
+        val entity = siteSettings.value.firstOrNull { it.host == canonical } ?: return null
+        return SiteControlRule(
+            host = entity.host,
+            cookiesAllowed = entity.cookiesAllowed,
+            trackingPolicy = SiteTrackingPolicy.fromId(entity.trackingPolicy),
+            desktopMode = entity.desktopMode
+        )
+    }
 
     override fun currentTab(tabId: String): BrowserTab? =
         _clusterState.value.tabs.firstOrNull { it.id == tabId }

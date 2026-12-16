@@ -93,6 +93,7 @@ fun GeckoSurfaceContainer(
     engineStatus: EngineStatus,
     isFullscreen: Boolean,
     isInPip: Boolean,
+    settingsReady: Boolean,
     sessionManager: TabSessionManager,
     onAttachGeckoView: (GeckoView?) -> Unit,
     onRetryEngine: () -> Unit,
@@ -206,8 +207,8 @@ fun GeckoSurfaceContainer(
                 }
             }
         } else {
-            val session: GeckoSession? = remember(activeTab.id, engineStatus) {
-                sessionManager.getOrCreateSession(activeTab)
+            val session: GeckoSession? = remember(activeTab.id, engineStatus, settingsReady) {
+                if (settingsReady) sessionManager.getOrCreateSession(activeTab) else null
             }
 
             AndroidView(

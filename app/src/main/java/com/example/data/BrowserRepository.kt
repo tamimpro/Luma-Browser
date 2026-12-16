@@ -2,8 +2,11 @@ package com.example.data
 
 import androidx.room.withTransaction
 import com.example.core.BrowserTab
+import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
 import com.example.core.SafeUtils
+import com.example.core.SiteControlRule
+import com.example.core.SiteTrackingPolicy
 import com.example.core.TabClusterState
 import com.example.core.TabGroup
 import com.example.core.UrlUtils
@@ -24,6 +27,7 @@ class BrowserRepository(
     val downloadsFlow: Flow<List<DownloadEntity>> = db.downloadDao().observeAll()
     val shortcutsFlow: Flow<List<ShortcutEntity>> = db.shortcutDao().observeAll()
     val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = db.sitePermissionDao().observeAll()
+    val siteSettingsFlow: Flow<List<SiteSettingsEntity>> = db.siteSettingsDao().observeAll()
 
     suspend fun seedDefaultShortcutsIfNeeded() = SafeUtils.safeRun("BrowserRepository") {
         if (settingsStore.isShortcutsSeeded()) return@safeRun
@@ -106,6 +110,68 @@ class BrowserRepository(
     suspend fun clearAllSitePermissions() {
         SafeUtils.safeRun("BrowserRepository") {
             db.sitePermissionDao().clearAll()
+        }
+    }
+
+    suspend fun seedDefaultSiteSettingsIfNeeded() = SafeUtils.safeRun("BrowserRepository") {
+        if (settingsStore.isSiteSettingsSeeded()) return@safeRun
+        db.siteSettingsDao().insertIfAbsent(
+            SiteSettingsEntity(
+                host = "google.com",
+                cookiesAllowed = true,
+                trackingPolicy = SiteTrackingPolicy.STANDARD.id,
+                desktopMode = false
+            )
+        )
+        settingsStore.markSiteSettingsSeeded()
+    }
+
+    suspend fun upsertSiteControl(
+        rawHostOrUrl: String,
+        cookiesAllowed: Boolean,
+        trackingPolicy: SiteTrackingPolicy,
+        desktopMode: Boolean
+    ) {
+        val canonical = GoogleDomainPolicy.canonicalControlHost(rawHostOrUrl)
+        if (canonical.isBlank()) return
+        val safePolicy = if (GoogleDomainPolicy.isYoutubeHost(canonical)) {
+            SiteTrackingPolicy.STRICT
+        } else {
+            trackingPolicy
+        }
+        SafeUtils.safeRun("BrowserRepository") {
+            db.siteSettingsDao().upsert(
+                SiteSettingsEntity(
+                    host = canonical,
+                    cookiesAllowed = cookiesAllowed,
+                    trackingPolicy = safePolicy.id,
+                    desktopMode = desktopMode,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun deleteSiteControl(host: String) {
+        val canonical = GoogleDomainPolicy.canonicalControlHost(host)
+        if (canonical.isBlank() || canonical == "google.com") return
+        SafeUtils.safeRun("BrowserRepository") {
+            db.siteSettingsDao().delete(canonical)
+        }
+    }
+
+    suspend fun getSiteControlRule(urlOrHost: String): SiteControlRule? {
+        val canonical = GoogleDomainPolicy.canonicalControlHost(urlOrHost)
+        if (canonical.isBlank()) return null
+        return SafeUtils.safeCall("BrowserRepository", null) {
+            db.siteSettingsDao().find(canonical)?.let { entity ->
+                SiteControlRule(
+                    host = entity.host,
+                    cookiesAllowed = entity.cookiesAllowed,
+                    trackingPolicy = SiteTrackingPolicy.fromId(entity.trackingPolicy),
+                    desktopMode = entity.desktopMode
+                )
+            }
         }
     }
 

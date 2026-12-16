@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -39,6 +41,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,11 +72,14 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.core.BrowserSettings
 import com.example.core.DohProvider
+import com.example.core.GoogleDomainPolicy
 import com.example.core.LumaThemeMode
 import com.example.core.PrivacyLevel
 import com.example.core.SearchEngine
+import com.example.core.SiteTrackingPolicy
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionType
+import com.example.data.SiteSettingsEntity
 import com.example.engine.AddonInfo
 import com.example.engine.GeckoEngineManager
 import com.example.ui.components.pressScale
@@ -85,6 +92,8 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: BrowserSettings,
     sitePermissions: List<SitePermissionEntity>,
+    siteSettings: List<SiteSettingsEntity> = emptyList(),
+    currentSiteHost: String = "",
     updateState: AppUpdateState = AppUpdateState.Idle,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onSelectPrivacyLevel: (PrivacyLevel) -> Unit,
@@ -96,6 +105,8 @@ fun SettingsScreen(
     onToggleSitePermission: (host: String, typeName: String, granted: Boolean) -> Unit,
     onDeleteSitePermission: (host: String, typeName: String) -> Unit,
     onClearSitePermissions: () -> Unit,
+    onUpsertSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
+    onDeleteSiteControl: (host: String) -> Unit = {},
     onClearData: (history: Boolean, cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
     onCheckForUpdates: () -> Unit = {},
     onOpenAddons: () -> Unit,
@@ -106,6 +117,7 @@ fun SettingsScreen(
     var showCustomDohDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showSitePermissionsDialog by remember { mutableStateOf(false) }
+    var showAddSiteControlDialog by remember { mutableStateOf(false) }
 
     LibraryScaffold(title = "Settings", onBack = onBack) {
         LazyColumn(
@@ -198,6 +210,141 @@ fun SettingsScreen(
                             checked = settings.httpsOnlyEnabled,
                             onCheckedChange = onSetHttpsOnly
                         )
+                    }
+                }
+            }
+
+            item {
+                SettingsSectionCard(
+                    title = "Per-Site Controls",
+                    icon = Icons.Rounded.Tune
+                ) {
+                    Text(
+                        text = "Override cookies, tracking protection, and desktop mode per site. YouTube always keeps strict ad and tracker blocking active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val displayedRules = remember(siteSettings) {
+                        if (siteSettings.any { it.host == "google.com" }) {
+                            siteSettings
+                        } else {
+                            listOf(
+                                SiteSettingsEntity(
+                                    host = "google.com",
+                                    cookiesAllowed = true,
+                                    trackingPolicy = SiteTrackingPolicy.STANDARD.id,
+                                    desktopMode = false
+                                )
+                            ) + siteSettings
+                        }
+                    }
+                    displayedRules.forEachIndexed { idx, rule ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                            )
+                        }
+                        val policy = SiteTrackingPolicy.fromId(rule.trackingPolicy)
+                        val isYt = GoogleDomainPolicy.isYoutubeHost(rule.host)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = rule.host,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (rule.host != "google.com") {
+                                    IconButton(
+                                        onClick = { onDeleteSiteControl(rule.host) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Remove site rule"
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Allow cookies",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = rule.cookiesAllowed,
+                                    onCheckedChange = { allowed ->
+                                        onUpsertSiteControl(rule.host, allowed, policy, rule.desktopMode)
+                                    }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Desktop mode",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = rule.desktopMode,
+                                    onCheckedChange = { desk ->
+                                        onUpsertSiteControl(rule.host, rule.cookiesAllowed, policy, desk)
+                                    }
+                                )
+                            }
+                            Text(
+                                text = if (isYt) "Tracking & ad blocking (Always Strict on YouTube)" else "Tracking protection",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val options = if (isYt) {
+                                    listOf(SiteTrackingPolicy.STRICT)
+                                } else {
+                                    SiteTrackingPolicy.entries
+                                }
+                                options.forEach { opt ->
+                                    val label = when (opt) {
+                                        SiteTrackingPolicy.GLOBAL_DEFAULT -> "Default"
+                                        SiteTrackingPolicy.STANDARD -> "Google-friendly"
+                                        SiteTrackingPolicy.STRICT -> "Strict"
+                                    }
+                                    FilterChip(
+                                        selected = if (isYt) opt == SiteTrackingPolicy.STRICT else policy == opt,
+                                        onClick = {
+                                            onUpsertSiteControl(rule.host, rule.cookiesAllowed, opt, rule.desktopMode)
+                                        },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { showAddSiteControlDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("add_site_control_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Add site control")
                     }
                 }
             }
@@ -507,6 +654,43 @@ fun SettingsScreen(
                 if (sitePermissions.isNotEmpty()) {
                     TextButton(onClick = onClearSitePermissions) { Text("Clear all") }
                 }
+            }
+        )
+    }
+
+    if (showAddSiteControlDialog) {
+        val suggested = GoogleDomainPolicy.canonicalControlHost(currentSiteHost)
+        var domainInput by remember { mutableStateOf(suggested) }
+        AlertDialog(
+            onDismissRequest = { showAddSiteControlDialog = false },
+            title = { Text("Add Site Control") },
+            text = {
+                OutlinedTextField(
+                    value = domainInput,
+                    onValueChange = { domainInput = it },
+                    label = { Text("Domain (example.com)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val normalized = GoogleDomainPolicy.canonicalControlHost(domainInput)
+                        if (normalized.isNotBlank()) {
+                            onUpsertSiteControl(
+                                normalized,
+                                true,
+                                SiteTrackingPolicy.GLOBAL_DEFAULT,
+                                false
+                            )
+                        }
+                        showAddSiteControlDialog = false
+                    }
+                ) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddSiteControlDialog = false }) { Text("Cancel") }
             }
         )
     }

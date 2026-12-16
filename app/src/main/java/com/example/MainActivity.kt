@@ -374,6 +374,7 @@ private fun LumaBrowserRoot(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val settingsLoaded by viewModel.settingsLoaded.collectAsStateWithLifecycle()
     val cluster by viewModel.clusterState.collectAsStateWithLifecycle()
     val addressBar by viewModel.addressBar.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
@@ -396,6 +397,7 @@ private fun LumaBrowserRoot(
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
     val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
+    val siteSettings by viewModel.siteSettings.collectAsStateWithLifecycle()
     val addons by viewModel.addons.collectAsStateWithLifecycle()
     val pendingAddonInstall by viewModel.pendingAddonInstall.collectAsStateWithLifecycle()
 
@@ -599,6 +601,7 @@ private fun LumaBrowserRoot(
                             engineStatus = engineStatus,
                             isFullscreen = fullscreenState.isFullscreen,
                             isInPip = isInPipMode,
+                            settingsReady = settingsLoaded,
                             sessionManager = viewModel.sessionManager,
                             onAttachGeckoView = { viewModel.attachGeckoView(it) },
                             onRetryEngine = { viewModel.retryEngineAndReload() },
@@ -850,6 +853,8 @@ private fun LumaBrowserRoot(
                         SettingsScreen(
                             settings = settings,
                             sitePermissions = sitePermissions,
+                            siteSettings = siteSettings,
+                            currentSiteHost = activeTab?.takeIf { !it.isHomepage }?.url.orEmpty(),
                             updateState = updateState,
                             onSelectSearchEngine = { viewModel.setSearchEngine(it) },
                             onSelectPrivacyLevel = { viewModel.setPrivacyLevel(it) },
@@ -865,6 +870,12 @@ private fun LumaBrowserRoot(
                                 viewModel.deleteRememberedSitePermission(host, type)
                             },
                             onClearSitePermissions = { viewModel.clearAllRememberedSitePermissions() },
+                            onUpsertSiteControl = { host, cookies, tracking, desktop ->
+                                viewModel.upsertSiteControl(host, cookies, tracking, desktop)
+                            },
+                            onDeleteSiteControl = { host ->
+                                viewModel.deleteSiteControl(host)
+                            },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
@@ -930,9 +941,14 @@ private fun LumaBrowserRoot(
 
     // Sheets & Dialogs
     if (showShieldDialog) {
+        val currentRule = activeTab?.takeIf { !it.isHomepage }?.let { viewModel.siteRuleForUrl(it.url) }
         SiteShieldDialog(
             tab = activeTab,
             settings = settings,
+            siteRule = currentRule,
+            onUpdateSiteControl = { host, cookies, tracking, desktop ->
+                viewModel.upsertSiteControl(host, cookies, tracking, desktop)
+            },
             onDismiss = { showShieldDialog = false },
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
         )

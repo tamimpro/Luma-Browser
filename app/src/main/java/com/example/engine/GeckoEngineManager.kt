@@ -1,9 +1,11 @@
 package com.example.engine
 
 import android.content.Context
+import android.os.LocaleList
 import android.os.Looper
 import com.example.core.BrowserSettings
 import com.example.core.DohProvider
+import com.example.core.GoogleDomainPolicy
 import com.example.core.LumaThemeMode
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
@@ -11,11 +13,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
-import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
@@ -23,6 +26,7 @@ import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebRequest
 import org.mozilla.geckoview.WebResponse
 import java.io.File
+import java.util.Locale
 
 sealed interface EngineStatus {
     data object Uninitialized : EngineStatus
@@ -59,8 +63,10 @@ object GeckoEngineManager {
         "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
 
     private var runtime: GeckoRuntime? = null
+    private var appContextRef: Context? = null
     private var helperPort: WebExtension.Port? = null
     private var lastAppliedSettings: BrowserSettings = BrowserSettings()
+    private val dohExcludedDomains = LinkedHashSet<String>()
 
     private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
     val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
@@ -71,7 +77,40 @@ object GeckoEngineManager {
     private val _pendingInstall = MutableStateFlow<PendingAddonInstall?>(null)
     val pendingInstall: StateFlow<PendingAddonInstall?> = _pendingInstall.asStateFlow()
 
+    fun resolveSystemLocaleTags(): Array<String> {
+        val tags = LinkedHashSet<String>()
+        val list = LocaleList.getDefault()
+        for (i in 0 until list.size()) {
+            val locale = list.get(i) ?: continue
+            val tag = locale.toLanguageTag()
+            if (tag.isNotBlank() && tag != "und") {
+                tags.add(tag)
+            }
+            if (locale.language.isNotBlank()) {
+                tags.add(locale.language)
+            }
+        }
+        if (tags.isEmpty()) {
+            val fallback = Locale.getDefault()
+            val tag = fallback.toLanguageTag()
+            if (tag.isNotBlank() && tag != "und") tags.add(tag)
+            if (fallback.language.isNotBlank()) tags.add(fallback.language)
+        }
+        if (tags.isEmpty()) {
+            tags.add("en-US")
+            tags.add("en")
+        }
+        return tags.toTypedArray()
+    }
+
+    fun getDefaultMobileUserAgent(): String {
+        return SafeUtils.safeCall(TAG, "Mozilla/5.0 (Android 14; Mobile; rv:147.0) Gecko/147.0 Firefox/147.0") {
+            GeckoSession.getDefaultUserAgent()
+        }
+    }
+
     fun getOrCreateRuntime(context: Context, settings: BrowserSettings): GeckoRuntime? {
+        appContextRef = context.applicationContext
         runtime?.let { return it }
 
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -83,16 +122,19 @@ object GeckoEngineManager {
 
         return try {
             lastAppliedSettings = settings
+            val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
             val configPath = writeRuntimeConfigYaml(context, settings)
             val contentBlocking = buildContentBlockingSettings(settings)
             val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(70, 170)) / 100f
+            val locales = resolveSystemLocaleTags()
             val builder = GeckoRuntimeSettings.Builder()
                 .javaScriptEnabled(true)
                 .webManifest(true)
-                .globalPrivacyControlEnabled(true)
+                .globalPrivacyControlEnabled(isStrict)
                 .automaticFontSizeAdjustment(false)
                 .fontSizeFactor(zoomFactor)
                 .enterpriseRootsEnabled(true)
+                .locales(locales)
                 .contentBlocking(contentBlocking)
                 .preferredColorScheme(resolveColorScheme(settings.themeMode))
                 .allowInsecureConnections(
@@ -108,9 +150,14 @@ object GeckoEngineManager {
             }
 
             val created = GeckoRuntime.create(context.applicationContext, builder.build())
-            created.settings.setFingerprintingProtection(settings.isFingerprintingProtectionEnabled)
-            created.settings.setFingerprintingProtectionPrivateBrowsing(true)
-            created.settings.setBaselineFingerprintingProtection(true)
+            created.settings.setGlobalPrivacyControl(isStrict)
+            created.settings.setFingerprintingProtection(isStrict)
+            created.settings.setFingerprintingProtectionPrivateBrowsing(isStrict)
+            created.settings.setBaselineFingerprintingProtection(isStrict)
+            if (dohExcludedDomains.isNotEmpty()) {
+                created.settings.setTrustedRecursiveResolverExcludedDomains(dohExcludedDomains.toList())
+            }
+            applyRuntimePrefs(settings)
             runtime = created
             setupWebExtensions(created)
             _engineStatus.value = EngineStatus.Ready(getGeckoVersion())
@@ -134,12 +181,15 @@ object GeckoEngineManager {
 
     fun applySettingsLive(settings: BrowserSettings) {
         lastAppliedSettings = settings
+        appContextRef?.let { writeRuntimeConfigYaml(it, settings) }
         val rt = runtime ?: return
         SafeUtils.safeRun(TAG) {
             val s = rt.settings
+            val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
             val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(70, 170)) / 100f
             s.setAutomaticFontSizeAdjustment(false)
             s.setFontSizeFactor(zoomFactor)
+            s.setLocales(resolveSystemLocaleTags())
             s.setPreferredColorScheme(resolveColorScheme(settings.themeMode))
             s.setAllowInsecureConnections(
                 if (settings.httpsOnlyEnabled) {
@@ -148,19 +198,63 @@ object GeckoEngineManager {
                     GeckoRuntimeSettings.ALLOW_ALL
                 }
             )
-            s.setFingerprintingProtection(settings.isFingerprintingProtectionEnabled)
+            s.setGlobalPrivacyControl(isStrict)
+            s.setFingerprintingProtection(isStrict)
+            s.setFingerprintingProtectionPrivateBrowsing(isStrict)
+            s.setBaselineFingerprintingProtection(isStrict)
+            applyRuntimePrefs(settings)
             s.setTrustedRecursiveResolverMode(resolveTrrMode(settings))
             if (settings.effectiveDohUri.isNotBlank()) {
                 s.setTrustedRecursiveResolverUri(settings.effectiveDohUri)
             }
             s.contentBlocking.setEnhancedTrackingProtectionLevel(
-                if (settings.privacyLevel == PrivacyLevel.STRICT) ContentBlocking.EtpLevel.STRICT
-                else ContentBlocking.EtpLevel.DEFAULT
+                if (isStrict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
             )
-            s.contentBlocking.setStrictSocialTrackingProtection(
-                settings.privacyLevel == PrivacyLevel.STRICT
-            )
+            s.contentBlocking.setAntiTracking(resolveAntiTrackingFlags(isStrict))
+            s.contentBlocking.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            s.contentBlocking.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            s.contentBlocking.setStrictSocialTrackingProtection(isStrict)
+            s.contentBlocking.setAllowListBaselineTrackingProtection(!isStrict)
+            s.contentBlocking.setAllowListConvenienceTrackingProtection(!isStrict)
+            s.contentBlocking.setQueryParameterStrippingEnabled(true)
+            s.contentBlocking.setQueryParameterStrippingPrivateBrowsingEnabled(true)
+            s.contentBlocking.setQueryParameterStrippingAllowList(*GoogleDomainPolicy.narrowFirstPartyAllowlistArray)
             pushPrivacyToExtension(settings)
+        }
+    }
+
+    fun excludeHostFromDoh(rawHost: String): Boolean {
+        val host = GoogleDomainPolicy.normalizeHost(rawHost)
+        if (host.isBlank()) return false
+        val addedHost = dohExcludedDomains.add(host)
+        val canonical = GoogleDomainPolicy.canonicalControlHost(host)
+        val addedCanonical = if (canonical.isNotBlank()) dohExcludedDomains.add(canonical) else false
+        runtime?.let { rt ->
+            SafeUtils.safeRun(TAG) {
+                rt.settings.setTrustedRecursiveResolverExcludedDomains(dohExcludedDomains.toList())
+            }
+        }
+        return addedHost || addedCanonical
+    }
+
+    fun clearCookiesForHost(rawHost: String) {
+        val host = GoogleDomainPolicy.normalizeHost(rawHost)
+        if (host.isBlank()) return
+        val rt = runtime ?: return
+        SafeUtils.safeRun(TAG) {
+            rt.storageController.clearDataFromBaseDomain(host, StorageController.ClearFlags.COOKIES)
+        }
+    }
+
+    private fun applyRuntimePrefs(settings: BrowserSettings) {
+        val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
+        SafeUtils.safeRun(TAG) {
+            val branch = GeckoPreferenceController.PREF_BRANCH_USER
+            GeckoPreferenceController.setGeckoPref("media.peerconnection.enabled", settings.webRtcEnabled, branch)
+            GeckoPreferenceController.setGeckoPref("privacy.resistFingerprinting", isStrict, branch)
+            GeckoPreferenceController.setGeckoPref("privacy.resistFingerprinting.pbmode", isStrict, branch)
+            GeckoPreferenceController.setGeckoPref("privacy.fingerprintingProtection", isStrict, branch)
+            GeckoPreferenceController.setGeckoPref("privacy.baselineFingerprintingProtection", isStrict, branch)
         }
     }
 
@@ -429,9 +523,8 @@ object GeckoEngineManager {
         }
     }
 
-    private fun buildContentBlockingSettings(settings: BrowserSettings): ContentBlocking.Settings {
-        val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
-        val antiTrackingFlags = if (isStrict) {
+    internal fun resolveAntiTrackingFlags(isStrict: Boolean): Int {
+        return if (isStrict) {
             ContentBlocking.AntiTracking.AD or
                 ContentBlocking.AntiTracking.ANALYTIC or
                 ContentBlocking.AntiTracking.SOCIAL or
@@ -444,17 +537,24 @@ object GeckoEngineManager {
                 ContentBlocking.AntiTracking.SOCIAL or
                 ContentBlocking.AntiTracking.CRYPTOMINING
         }
+    }
+
+    internal fun buildContentBlockingSettings(settings: BrowserSettings): ContentBlocking.Settings {
+        val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
         return ContentBlocking.Settings.Builder()
             .enhancedTrackingProtectionLevel(
                 if (isStrict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
             )
-            .antiTracking(antiTrackingFlags)
+            .antiTracking(resolveAntiTrackingFlags(isStrict))
             .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .strictSocialTrackingProtection(isStrict)
+            .allowListBaselineTrackingProtection(!isStrict)
+            .allowListConvenienceTrackingProtection(!isStrict)
             .queryParameterStrippingEnabled(true)
             .queryParameterStrippingPrivateBrowsingEnabled(true)
+            .queryParameterStrippingAllowList(*GoogleDomainPolicy.narrowFirstPartyAllowlistArray)
             .build()
     }
 
@@ -477,15 +577,26 @@ object GeckoEngineManager {
 
     private fun writeRuntimeConfigYaml(context: Context, settings: BrowserSettings): String? {
         return SafeUtils.safeCall(TAG, null) {
+            val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
             val file = File(context.filesDir, "luma-geckoview-config.yaml")
             val yaml = buildString {
                 appendLine("prefs:")
                 appendLine("  media.peerconnection.enabled.boolean: ${settings.webRtcEnabled}")
+                appendLine("  privacy.resistFingerprinting.boolean: $isStrict")
+                appendLine("  privacy.resistFingerprinting.pbmode.boolean: $isStrict")
+                appendLine("  privacy.fingerprintingProtection.boolean: $isStrict")
+                appendLine("  privacy.baselineFingerprintingProtection.boolean: $isStrict")
                 appendLine("  network.dns.echconfig.enabled.boolean: true")
                 appendLine("  network.dns.http3_echconfig.enabled.boolean: true")
+                appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed.boolean: true")
                 appendLine("  network.http.referer.XOriginTrimmingPolicy.int: 2")
                 appendLine("  privacy.query_stripping.enabled.boolean: true")
                 appendLine("  privacy.query_stripping.enabled.pbmode.boolean: true")
+                appendLine("  privacy.sanitize.sanitizeOnShutdown.boolean: false")
+                appendLine("  network.prefetch-next.boolean: false")
+                appendLine("  network.dns.disablePrefetch.boolean: true")
+                appendLine("  network.predictor.enabled.boolean: false")
+                appendLine("  network.http.speculative-parallel-limit.int: 0")
             }
             file.writeText(yaml)
             file.absolutePath

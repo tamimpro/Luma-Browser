@@ -1,0 +1,39 @@
+GOOGLE-FRIENDLY FIX ROUND for LumaBrowser. Screenshot proof: Google Search shows a Bengali sign-in wall, "sign in to verify you are human and see more results", instead of search results. Google is treating this browser as a bot. Fix the browser environment so Google Search and other Google services work normally, without giving up privacy elsewhere. Do not rewrite the app, keep it building, bump versionCode by 1 and versionName patch, same applicationId and signing key, update installs over previous version with data kept.
+
+ROOT CAUSES TO CHECK AND FIX, ALL OF THEM
+1. Fingerprinting resistance too strict. Full resistFingerprinting spoofs timezone to UTC, randomizes canvas, rounds screen size, and makes the browser look fake, which triggers Google bot checks. Default privacy level must be Balanced: strict Enhanced Tracking Protection, cookie isolation, query stripping, DoH and ECH on, but timezone, locale, canvas, fonts and screen size stay natural and consistent with the device. Full resistFingerprinting only in the Strict level, with Settings copy warning that Google may block searches in Strict mode.
+2. User agent must be clean and consistent. Use a normal mobile Firefox user agent matching the real GeckoView version, same UA in navigator, HTTP headers and client hints if any. No custom app name, no fake Chrome UA, no desktop UA on mobile, no version mismatch. Desktop mode toggle may switch UA, and switching back restores the mobile UA exactly.
+3. Cookies and storage must persist. Google sign-in and search preferences need first-party cookies, localStorage and IndexedDB kept across restarts in normal tabs. Cookie isolation must not delete Google first-party cookies. Private tabs stay isolated and ephemeral. Clear data only when the user asks.
+4. Locale and language headers must match the user: Accept-Language from system locale, for example bn-BD and en, timezone Asia/Dhaka from the device, geolocation only with permission. A browser claiming UTC timezone, en-US only, and a Bangladesh IP looks like a bot.
+5. Network signals: DoH resolver must not break Google domains, ECH must fall back cleanly, no proxy by default, WebRTC off by default stays, but that alone must not be presented as a bot signal. If a Google domain fails through DoH, retry with system DNS for that domain instead of showing a block page.
+6. Search URL format: Google search must use a clean standard URL, https://www.google.com/search?q=QUERY with proper encoding, no extra tracking parameters, no referrer leaking the previous site. Address bar search, homepage search and voice search all use the same clean format.
+7. Do not block Google's own scripts and resources with the ad blocker or tracking protection on google.com, accounts.google.com and gstatic.com. Blocking their challenge or consent scripts causes sign-in walls and loops. Keep blocking third-party trackers elsewhere.
+   YouTube exception, important: YouTube currently works well with no ads, and it must stay exactly like that. Do not allowlist YouTube ad endpoints, do not weaken the ad blocker, content blocking or uBlock Origin rules on youtube.com, and do not change anything that could bring YouTube ads back, including pre-roll, mid-roll, banner, overlay and Shorts ads. Only allow the minimum YouTube scripts needed for playback, sign-in and background play. If a Google-friendly change risks YouTube ads returning, skip that change for youtube.com and say so in the audit. Audit must state: YouTube ads blocked, playback working, background play working, each PASS, FAIL or UNVERIFIED.
+8. Consent and sign-in flow: accounts.google.com login must complete inside the browser, redirects and popups for sign-in open in the same tab or a proper popup tab that returns, cookies set during login persist, two-step verification pages load fully.
+9. Automation signals: no webdriver flags, no headless hints, touch support reported correctly, devicePixelRatio and screen metrics real, hardware concurrency and device memory plausible and stable across restarts, canvas and WebGL renderer consistent, not randomized per load in Balanced mode.
+10. Rate behavior: no prefetch storms, no repeated reload loops on Google pages, search suggestions requests debounced, so the IP does not look abusive.
+
+GOOGLE SERVICES THAT MUST WORK, TEST EACH IN AUDIT
+- Google Search results without sign-in wall, with images, videos and news tabs.
+- YouTube home, watch, fullscreen, background play, sign-in.
+- Gmail web, Google Drive, Google Docs, Google Maps web, Google Translate, Google Photos web.
+- Sign in once, restart app, still signed in. Private tab is not signed in and does not leak the session.
+
+SETTINGS TO ADD OR FIX
+- Privacy level Balanced (default, Google-friendly) and Strict (maximum, may break Google), plain copy explaining the tradeoff.
+- Search engine choice stays, Google default.
+- Per-site controls for google.com: cookies allowed, tracking protection level, desktop mode, so the user can fix one site without weakening everything.
+
+RULES
+No em dash, no emoji decoration, no demo content. Keep fullscreen state machine, group strip with small pills and cross buttons, URL bar correct and never overlapping content, Home button, Settings reachable in two taps, background play, in-app GitHub update, update compatibility rules: same applicationId, same signing key, versionCode always increases, data kept on update.
+
+FINAL AUDIT, REQUIRED
+Short lines, PASS only where code proves it, UNVERIFIED where only a phone can prove it:
+1. Exact user agent string used, and where it is set.
+2. Balanced versus Strict: which fingerprinting prefs each sets, timezone and canvas behavior in each.
+3. Cookie persistence proof in code, private tab isolation proof.
+4. Accept-Language and timezone source.
+5. Ad blocker allowlist for Google domains.
+6. Search URL format from all three entry points.
+7. Each Google service above: PASS, FAIL or UNVERIFIED.
+8. New versionCode and versionName, anything still broken, honestly.

@@ -1,14 +1,24 @@
 package com.example
 
 import android.content.Context
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.BrowserSettings
+import com.example.core.PrivacyLevel
+import com.example.data.LumaDatabase
+import com.example.engine.GeckoEngineManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -30,4 +40,122 @@ class ExampleRobolectricTest {
         assertFalse(built.automaticFontSizeAdjustment)
         assertEquals(1.0f, built.fontSizeFactor, 0.001f)
     }
+
+    @Test
+    fun `default mobile user agent matches Firefox GeckoView without custom app tokens`() {
+        val ua = GeckoEngineManager.getDefaultMobileUserAgent()
+        assertTrue("Unexpected UA: $ua", ua.contains("Mobile; rv:147.0"))
+        assertTrue("Unexpected UA: $ua", ua.contains("Gecko/147.0 Firefox/147.0"))
+        assertFalse(ua.contains("LumaBrowser"))
+        assertFalse(ua.contains("Headless"))
+    }
+
+    @Test
+    fun `resolveSystemLocaleTags reflects system default locale`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("bn", "BD"))
+            val tags = GeckoEngineManager.resolveSystemLocaleTags().toList()
+            assertTrue("Expected bn-BD in $tags", tags.contains("bn-BD"))
+            assertTrue("Expected bn fallback in $tags", tags.contains("bn"))
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `room migration 2 to 3 preserves existing user records and seeds google site control`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_test_v2_v3.db"
+        context.deleteDatabase(dbName)
+
+        val callback = object : SupportSQLiteOpenHelper.Callback(2) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, visitedAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, fileName TEXT NOT NULL, url TEXT NOT NULL, mimeType TEXT NOT NULL, bytesDownloaded INTEGER NOT NULL, totalBytes INTEGER NOT NULL, status TEXT NOT NULL, localUri TEXT NOT NULL, createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS shortcuts (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, sortOrder INTEGER NOT NULL, isAstronomy INTEGER NOT NULL, faviconUrl TEXT NOT NULL DEFAULT '')"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS tab_groups (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, colorId TEXT NOT NULL, isCollapsed INTEGER NOT NULL, createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS saved_tabs (id TEXT NOT NULL PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, groupId TEXT, isPinned INTEGER NOT NULL, desktopMode INTEGER NOT NULL, textZoomPercent INTEGER NOT NULL, thumbnailPath TEXT, sortOrder INTEGER NOT NULL, createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS site_permissions (host TEXT NOT NULL, permissionType TEXT NOT NULL, granted INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(host, permissionType))"
+                )
+                db.execSQL("INSERT INTO bookmarks (title, url, createdAt) VALUES ('NASA', 'https://www.nasa.gov', 1000)")
+            }
+
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+
+        val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(callback)
+            .build()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(config)
+        val v2Db = helper.writableDatabase
+        LumaDatabase.MIGRATION_2_3.migrate(v2Db)
+
+        v2Db.query("SELECT title, url FROM bookmarks").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("NASA", cursor.getString(0))
+            assertEquals("https://www.nasa.gov", cursor.getString(1))
+        }
+
+        v2Db.query("SELECT host, cookiesAllowed, trackingPolicy, desktopMode FROM site_settings WHERE host = 'google.com'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("google.com", cursor.getString(0))
+            assertEquals(1, cursor.getInt(1))
+            assertEquals("standard", cursor.getString(2))
+            assertEquals(0, cursor.getInt(3))
+        }
+        v2Db.close()
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun `balanced content blocking uses default ETP with AD flag and narrow query strip allowlist`() {
+        val balanced = GeckoEngineManager.buildContentBlockingSettings(
+            BrowserSettings(privacyLevel = PrivacyLevel.BALANCED)
+        )
+        assertEquals(ContentBlocking.EtpLevel.DEFAULT, balanced.enhancedTrackingProtectionLevel)
+        assertTrue(
+            "Balanced mode must keep AntiTracking.AD enabled",
+            (balanced.antiTrackingCategories and ContentBlocking.AntiTracking.AD) != 0
+        )
+        assertEquals(0, balanced.antiTrackingCategories and ContentBlocking.AntiTracking.FINGERPRINTING)
+        assertEquals(
+            ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+            balanced.cookieBehavior
+        )
+        assertEquals(
+            ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+            balanced.cookieBehaviorPrivateMode
+        )
+        assertTrue(balanced.queryParameterStrippingEnabled)
+        assertTrue(balanced.queryParameterStrippingPrivateBrowsingEnabled)
+        assertEquals(
+            listOf("www.google.com", "accounts.google.com", "www.gstatic.com"),
+            balanced.queryParameterStrippingAllowList.toList()
+        )
+
+        val strict = GeckoEngineManager.buildContentBlockingSettings(
+            BrowserSettings(privacyLevel = PrivacyLevel.STRICT)
+        )
+        assertEquals(ContentBlocking.EtpLevel.STRICT, strict.enhancedTrackingProtectionLevel)
+        assertTrue((strict.antiTrackingCategories and ContentBlocking.AntiTracking.AD) != 0)
+        assertTrue((strict.antiTrackingCategories and ContentBlocking.AntiTracking.FINGERPRINTING) != 0)
+        assertTrue((strict.antiTrackingCategories and ContentBlocking.AntiTracking.STP) != 0)
+    }
 }
+

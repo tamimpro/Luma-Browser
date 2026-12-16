@@ -1,0 +1,52 @@
+GOOGLE-FRIENDLY FIX ROUND for LumaBrowser. Screenshot proof: Google Search shows a Bengali sign-in wall, "sign in to verify you are human and see more results", instead of search results. Google is treating this browser as a bot. Fix the browser environment so Google Search and other Google services work normally, without giving up privacy elsewhere. Do not rewrite the app, keep it building, bump versionCode by 1 and versionName patch, same applicationId and signing key, update installs over previous version with data kept.
+
+SIGNING, DO NOT TOUCH, ROTATED 2026-12-15
+Signing was just rotated for security. The repo root holds debug.keystore.enc, an encrypted keystore, and .github/workflows/android.yml decrypts it with the KEYSTORE_PASSPHRASE GitHub secret. Do not modify, delete, rename or regenerate debug.keystore.enc, the workflow decrypt step, signingConfigs, applicationId or any secret. Never add a plain debug.keystore to the repo and never generate a new keystore in the workflow. If a build fails on signing, stop and report it instead of changing signing. Audit must confirm these files are unchanged.
+
+VERIFIED CURRENT CODE AT COMMIT 67e82f0, DO NOT REGRESS THESE
+Read the code first and prove each item before changing anything. These are already correct, so leave them alone unless you find a bug in how they are applied:
+- PrivacyConfig.kt: Balanced is the default, fingerprinting protection is on only in Strict.
+- GeckoEngineManager.kt buildContentBlockingSettings: Balanced uses EtpLevel.DEFAULT, not STRICT. Balanced antiTracking flags are AD, ANALYTIC, SOCIAL and CRYPTOMINING. Cookie behavior is ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS in normal and private mode. Query stripping is on. Do not remove the AD flag and do not raise Balanced to EtpLevel.STRICT, that would make Google blocking worse and can bring YouTube ads back.
+- TabSessionManager.kt: sessions use USER_AGENT_MODE_MOBILE unless desktop mode is on, useTrackingProtection(true).
+- UrlUtils.kt: Google template is already the clean https://www.google.com/search?q=%s.
+- youtube_clean.js only hides Open App banners and keeps visibility visible for background play. YouTube ad-free playback currently works, so do not touch this file or the AD antiTracking flag for this round.
+Suspects that are actually still open to check, one at a time, with proof: globalPrivacyControlEnabled(true), setBaselineFingerprintingProtection(true), setFingerprintingProtectionPrivateBrowsing(true), referer XOriginTrimmingPolicy 2, query stripping on Google URLs, Cloudflare DoH with TRR_MODE_FIRST plus ECH, WebRTC off, and applySettingsLive not re-applying antiTracking, cookie behavior and query stripping when the privacy level changes after the runtime already exists. Also check whether the runtime can be created with default settings before DataStore settings load, and whether live changes then fully match the saved settings. Fix only what you can prove is wrong, and say UNVERIFIED for anything only the phone or Google can prove. Signing in to Google once may also be required by Google itself, do not claim code alone can remove an IP or account based sign-in wall.
+
+ROOT CAUSES TO CHECK AND FIX, ALL OF THEM
+1. Fingerprinting resistance too strict. Full resistFingerprinting spoofs timezone to UTC, randomizes canvas, rounds screen size, and makes the browser look fake, which triggers Google bot checks. Default privacy level must stay Balanced: EtpLevel.DEFAULT Enhanced Tracking Protection, cookie isolation, query stripping, DoH and ECH on, but timezone, locale, canvas, fonts and screen size stay natural and consistent with the device. Full resistFingerprinting only in the Strict level, with Settings copy warning that Google may block searches in Strict mode.
+2. User agent must be clean and consistent. Use a normal mobile Firefox user agent matching the real GeckoView version, same UA in navigator, HTTP headers and client hints if any. No custom app name, no fake Chrome UA, no desktop UA on mobile, no version mismatch. Desktop mode toggle may switch UA, and switching back restores the mobile UA exactly.
+3. Cookies and storage must persist. Google sign-in and search preferences need first-party cookies, localStorage and IndexedDB kept across restarts in normal tabs. Cookie isolation must not delete Google first-party cookies. Private tabs stay isolated and ephemeral. Clear data only when the user asks.
+4. Locale and language headers must match the user: Accept-Language from system locale, for example bn-BD and en, timezone Asia/Dhaka from the device, geolocation only with permission. A browser claiming UTC timezone, en-US only, and a Bangladesh IP looks like a bot.
+5. Network signals: DoH resolver must not break Google domains, ECH must fall back cleanly, no proxy by default, WebRTC off by default stays, but that alone must not be presented as a bot signal. If a Google domain fails through DoH, retry with system DNS for that domain instead of showing a block page.
+6. Search URL format: Google search must use a clean standard URL, https://www.google.com/search?q=QUERY with proper encoding, no extra tracking parameters, no referrer leaking the previous site. Address bar search, homepage search and voice search all use the same clean format.
+7. Do not block Google's own first-party scripts and resources needed for search, consent and sign-in on www.google.com, accounts.google.com and www.gstatic.com only. This is a narrow first-party exception, never a blanket allowlist for Google-owned domains. Do not allowlist youtube.com, googlevideo.com, doubleclick.net, googlesyndication.com, googleadservices.com or any ad endpoint. Blocking challenge or consent scripts causes sign-in walls and loops, but allowlisting ad domains brings ads back. Keep blocking third-party trackers elsewhere, and list every allowlisted host exactly in the audit.
+   YouTube exception, important: YouTube currently works well with no ads, and it must stay exactly like that. Do not allowlist YouTube ad endpoints, do not weaken the ad blocker, content blocking or uBlock Origin rules on youtube.com, and do not change anything that could bring YouTube ads back, including pre-roll, mid-roll, banner, overlay and Shorts ads. Only allow the minimum YouTube scripts needed for playback, sign-in and background play. If a Google-friendly change risks YouTube ads returning, skip that change for youtube.com and say so in the audit. Audit must state: YouTube ads blocked, playback working, background play working, each PASS, FAIL or UNVERIFIED.
+8. Consent and sign-in flow: accounts.google.com login must complete inside the browser, redirects and popups for sign-in open in the same tab or a proper popup tab that returns, cookies set during login persist, two-step verification pages load fully.
+9. Automation signals: no webdriver flags, no headless hints, touch support reported correctly, devicePixelRatio and screen metrics real, hardware concurrency and device memory plausible and stable across restarts, canvas and WebGL renderer consistent, not randomized per load in Balanced mode.
+10. Rate behavior: no prefetch storms, no repeated reload loops on Google pages, search suggestions requests debounced, so the IP does not look abusive.
+
+GOOGLE SERVICES THAT MUST WORK, TEST EACH IN AUDIT
+- Google Search results without sign-in wall, with images, videos and news tabs.
+- YouTube home, watch, fullscreen, background play, sign-in.
+- Gmail web, Google Drive, Google Docs, Google Maps web, Google Translate, Google Photos web.
+- Sign in once, restart app, still signed in. Private tab is not signed in and does not leak the session.
+
+SETTINGS TO ADD OR FIX
+- Privacy level Balanced (default, Google-friendly) and Strict (maximum, may break Google), plain copy explaining the tradeoff.
+- Search engine choice stays, Google default.
+- Per-site controls for google.com: cookies allowed, tracking protection level, desktop mode, so the user can fix one site without weakening everything.
+
+RULES
+No em dash, no emoji decoration, no demo content. Keep fullscreen state machine, group strip with small pills and cross buttons, URL bar correct and never overlapping content, Home button, Settings reachable in two taps, background play, in-app GitHub update, update compatibility rules: same applicationId, same signing key, versionCode always increases, data kept on update.
+
+FINAL AUDIT, REQUIRED
+Short lines, PASS only where code proves it, UNVERIFIED where only a phone can prove it:
+1. Exact user agent string used, and where it is set.
+2. Balanced versus Strict: which fingerprinting prefs each sets, timezone and canvas behavior in each.
+3. Cookie persistence proof in code, private tab isolation proof.
+4. Accept-Language and timezone source.
+5. Exact ad blocker allowlist hosts, proof that youtube.com, googlevideo.com and ad domains are not allowlisted, and proof the Balanced antiTracking AD flag and youtube_clean.js are unchanged.
+6. Search URL format from all three entry points.
+7. Each Google service above: PASS, FAIL or UNVERIFIED.
+8. New versionCode and versionName, anything still broken, honestly.
+9. Proof debug.keystore.enc, the workflow decrypt step and signingConfigs are unchanged, and no plain debug.keystore was added.

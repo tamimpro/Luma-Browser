@@ -15,9 +15,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ShortcutEntity::class,
         TabGroupEntity::class,
         SavedTabEntity::class,
-        SitePermissionEntity::class
+        SitePermissionEntity::class,
+        SiteSettingsEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class LumaDatabase : RoomDatabase() {
     abstract fun shortcutDao(): ShortcutDao
     abstract fun tabSessionDao(): TabSessionDao
     abstract fun sitePermissionDao(): SitePermissionDao
+    abstract fun siteSettingsDao(): SiteSettingsDao
 
     companion object {
         @Volatile
@@ -51,6 +53,29 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS site_settings (
+                        host TEXT NOT NULL,
+                        cookiesAllowed INTEGER NOT NULL,
+                        trackingPolicy TEXT NOT NULL,
+                        desktopMode INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(host)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO site_settings (host, cookiesAllowed, trackingPolicy, desktopMode, updatedAt)
+                    VALUES ('google.com', 1, 'standard', 0, ${System.currentTimeMillis()})
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -58,10 +83,11 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
         }
     }
 }
+

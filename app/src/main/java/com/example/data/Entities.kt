@@ -88,3 +88,13 @@ data class SavedTabEntity(
     val sortOrder: Int,
     val createdAt: Long
 )
+
+@Entity(tableName = "site_settings")
+data class SiteSettingsEntity(
+    @PrimaryKey val host: String,
+    val cookiesAllowed: Boolean = true,
+    val trackingPolicy: String = "default",
+    val desktopMode: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
