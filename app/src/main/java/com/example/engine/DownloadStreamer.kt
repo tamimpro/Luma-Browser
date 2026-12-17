@@ -31,86 +31,16 @@ object DownloadStreamer {
         repository: BrowserRepository,
         scope: CoroutineScope,
         response: WebResponse,
+        referer: String = "",
         onStatusMessage: (String) -> Unit
     ) {
-        val bodyStream: InputStream? = SafeUtils.safeCall("DownloadStreamer", null) { response.body }
-        if (bodyStream == null) {
-            onStatusMessage("Download unavailable for this response.")
-            return
-        }
-
-        val contentDisposition = SafeUtils.safeCall("DownloadStreamer", null) {
-            response.headers["Content-Disposition"] ?: response.headers["content-disposition"]
-        }
-        val contentType = SafeUtils.safeCall("DownloadStreamer", "application/octet-stream") {
-            response.headers["Content-Type"] ?: response.headers["content-type"] ?: "application/octet-stream"
-        }
-        val contentLength = SafeUtils.safeCall("DownloadStreamer", -1L) {
-            response.headers["Content-Length"]?.toLongOrNull()
-                ?: response.headers["content-length"]?.toLongOrNull()
-                ?: -1L
-        }
-
-        val dispositionName = extractDispositionFileName(contentDisposition)
-        val urlName = SafeUtils.safeCall("DownloadStreamer", null) {
-            Uri.parse(response.uri).lastPathSegment
-        }
-        val fileName = UrlUtils.sanitizeFileName(dispositionName ?: urlName, contentType)
-
-        scope.launch(Dispatchers.IO) {
-            val rowId = repository.insertDownload(
-                DownloadEntity(
-                    fileName = fileName,
-                    url = response.uri,
-                    mimeType = contentType,
-                    bytesDownloaded = 0L,
-                    totalBytes = contentLength,
-                    status = DownloadStatus.DOWNLOADING.name
-                )
-            )
-            onStatusMessage("Downloading $fileName")
-
-            val resultUri = SafeUtils.safeCall("DownloadStreamer", "") {
-                writeStreamToDownloads(
-                    context = context,
-                    fileName = fileName,
-                    mimeType = contentType,
-                    input = bodyStream,
-                    onProgress = { copied ->
-                        scope.launch(Dispatchers.IO) {
-                            repository.updateDownloadProgress(
-                                rowId,
-                                copied,
-                                contentLength,
-                                DownloadStatus.DOWNLOADING,
-                                ""
-                            )
-                        }
-                    }
-                )
-            }
-
-            if (resultUri.isNotBlank()) {
-                val finalSize = resolveWrittenBytes(context, resultUri).takeIf { it > 0 } ?: contentLength.coerceAtLeast(0L)
-                repository.updateDownloadProgress(
-                    id = rowId,
-                    bytes = finalSize,
-                    total = if (contentLength > 0) contentLength else finalSize,
-                    status = DownloadStatus.COMPLETED,
-                    localUri = resultUri
-                )
-                onStatusMessage("Downloaded $fileName")
-            } else {
-                repository.updateDownloadProgress(
-                    id = rowId,
-                    bytes = 0L,
-                    total = contentLength,
-                    status = DownloadStatus.FAILED,
-                    localUri = ""
-                )
-                onStatusMessage("Download failed for $fileName")
-            }
-        }
+        DownloadManagerEngine.startResponseDownload(
+            context = context,
+            repository = repository,
+            response = response,
+            referer = referer,
+            onStatusMessage = onStatusMessage
+        )
     }
 
     fun saveStreamAsFile(
@@ -123,8 +53,12 @@ object DownloadStreamer {
         inputStream: InputStream,
         onStatusMessage: (String) -> Unit
     ) {
-        val cleanName = UrlUtils.sanitizeFileName(fileName, mimeType)
         scope.launch(Dispatchers.IO) {
+            val existing = repository.getExistingDownloadFileNames()
+            val cleanName = DownloadManagerEngine.deduplicateFileName(
+                UrlUtils.sanitizeFileName(fileName, mimeType),
+                existing
+            )
             val rowId = repository.insertDownload(
                 DownloadEntity(
                     fileName = cleanName,
@@ -139,9 +73,10 @@ object DownloadStreamer {
             if (savedUri.isNotBlank()) {
                 val bytes = resolveWrittenBytes(context, savedUri)
                 repository.updateDownloadProgress(rowId, bytes, bytes, DownloadStatus.COMPLETED, savedUri)
+                DownloadNotificationHelper.showCompleted(context, rowId, cleanName, savedUri, mimeType, bytes)
                 onStatusMessage("Saved $cleanName")
             } else {
-                repository.updateDownloadProgress(rowId, 0L, -1L, DownloadStatus.FAILED, "")
+                repository.updateDownloadProgress(rowId, 0L, -1L, DownloadStatus.FAILED, "", "Failed to save file.")
                 onStatusMessage("Failed to save $cleanName")
             }
         }
@@ -166,7 +101,7 @@ object DownloadStreamer {
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
                 var copied = 0L
                 resolver.openOutputStream(uri)?.use { out ->
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(64 * 1024)
                     var lastReport = 0L
                     while (true) {
                         val read = stream.read(buffer)
@@ -190,7 +125,7 @@ object DownloadStreamer {
                 val target = File(dir, fileName)
                 var copied = 0L
                 FileOutputStream(target).use { out ->
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val read = stream.read(buffer)
                         if (read <= 0) break
@@ -210,13 +145,6 @@ object DownloadStreamer {
             val uri = Uri.parse(uriStr)
             context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.coerceAtLeast(0L) } ?: 0L
         }
-    }
-
-    private fun extractDispositionFileName(header: String?): String? {
-        if (header.isNullOrBlank()) return null
-        val match = Regex("""filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?""", RegexOption.IGNORE_CASE)
-            .find(header)
-        return match?.groupValues?.getOrNull(1)
     }
 
     fun openDownloadedFile(context: Context, localUri: String, mimeType: String, onMessage: (String) -> Unit) {

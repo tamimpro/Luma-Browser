@@ -1,5 +1,6 @@
 // Built-in background script for LumaBrowser privacy settings, network-level ad blocking,
-// and tap-target bridging. Uses the shared PopupBlockerPolicy lists pushed from Kotlin.
+// media passthrough protection, and tap/video/scroll bridging.
+// Uses the shared PopupBlockerPolicy lists pushed from Kotlin.
 // Runs in isolated extension context; never exposed to web pages.
 
 const DEFAULT_AD_DOMAINS = [
@@ -37,10 +38,30 @@ const DEFAULT_QUERY_KEYS = [
   "creative_id", "campaign_id", "bannerid", "pubid", "subid"
 ];
 
+const DEFAULT_VIDEO_AD_DOMAINS = [
+  "imasdk.googleapis.com", "pubads.g.doubleclick.net", "securepubads.g.doubleclick.net",
+  "fwmrm.net", "springserve.com", "spotxchange.com", "spotx.tv", "innovid.com",
+  "flashtalking.com", "tremorhub.com", "connatix.com", "aniview.com", "vidazoo.com",
+  "vidoomy.com", "lkqd.net", "adap.tv", "vast.exoclick.com", "syndication.exosrv.com",
+  "adserver.juicyads.com", "ads.trafficjunky.net", "a.magsrv.com", "s.magsrv.com"
+];
+
 const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com"];
 const GOOGLE_ALLOWLIST = new Set(["www.google.com", "accounts.google.com", "www.gstatic.com"]);
 
+// Media manifests, streaming segments, subtitles, and range-fetches must NEVER be blocked or stalled.
+const MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|m4a|m4v|mp4|webm|mkv|aac|mp3|ogg|opus|vtt|srt|fmp4|cmfv|cmfa)(\?|#|$)/i;
+const MEDIA_PATH_RE = /(\/videoplayback\b|\/hls\/|\/dash\/|\/manifest|\/chunklist|\/seg[-_]?\d|\/segment[-_/]|\/chunk[-_/])/i;
+const MEDIA_RANGE_QUERY_RE = /(?:^|[?&])(range|bytestart|byteend)=/i;
+
+// Real downloadable files on non-ad hosts must never be blocked.
+const DOWNLOAD_FILE_EXT_RE = /\.(apk|apks|xapk|zip|rar|7z|tar|gz|tgz|bz2|xz|pdf|epub|doc|docx|xls|xlsx|ppt|pptx|csv|iso|img|dmg|exe|msi|deb|rpm)(\?|#|$)/i;
+
+// Video ad tag patterns (IMA SDK, VAST/VMAP/VPAID, preroll/midroll).
+const VIDEO_AD_TAG_RE = /(\/(?:ima3\.js|vast(?:\.xml|\.php|\/|$)|vmap(?:\.xml|\/|$)|vpaid|preroll|midroll|postroll|adtag|gampad\/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)/i;
+
 let adDomainSet = new Set(DEFAULT_AD_DOMAINS);
+let videoAdDomainSet = new Set(DEFAULT_VIDEO_AD_DOMAINS);
 let pathMarkers = DEFAULT_PATH_MARKERS.slice();
 let queryKeys = DEFAULT_QUERY_KEYS.slice();
 let adBlockGlobalEnabled = true;
@@ -82,6 +103,31 @@ function isYoutubeHost(host) {
   return false;
 }
 
+function isMediaOrManifestRequest(details, reqHost) {
+  if (!details || !details.url) return false;
+  if (reqHost && (reqHost === "googlevideo.com" || reqHost.endsWith(".googlevideo.com"))) {
+    return true;
+  }
+  // If request explicitly targets a known video-ad network, do NOT treat as protected media.
+  if (reqHost && hostMatchesSet(reqHost, videoAdDomainSet)) {
+    return false;
+  }
+  if (details.type === "media") return true;
+  const url = details.url;
+  if (MEDIA_EXT_RE.test(url)) return true;
+  if (MEDIA_PATH_RE.test(url)) return true;
+  if (MEDIA_RANGE_QUERY_RE.test(url)) return true;
+  return false;
+}
+
+function isRealDownloadFileRequest(details, reqHost) {
+  if (!details || !details.url) return false;
+  if (reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet))) {
+    return false;
+  }
+  return DOWNLOAD_FILE_EXT_RE.test(details.url);
+}
+
 function isAdBlockDisabledForPage(pageHost) {
   if (!adBlockGlobalEnabled) return true;
   if (!pageHost) return false;
@@ -98,12 +144,20 @@ function isAdBlockDisabledForPage(pageHost) {
   return false;
 }
 
+function isBlockedVideoAdRequest(url, host) {
+  if (!host || GOOGLE_ALLOWLIST.has(host) || isYoutubeHost(host)) return false;
+  if (hostMatchesSet(host, videoAdDomainSet)) return true;
+  if (VIDEO_AD_TAG_RE.test(url)) return true;
+  return false;
+}
+
 function isBlockedAdRequestUrl(url) {
   const host = extractHost(url);
   if (!host) return false;
   if (GOOGLE_ALLOWLIST.has(host) || isYoutubeHost(host)) return false;
   if (host.startsWith("adservice.google.")) return true;
   if (hostMatchesSet(host, adDomainSet)) return true;
+  if (isBlockedVideoAdRequest(url, host)) return true;
 
   const lower = url.toLowerCase();
   for (let i = 0; i < pathMarkers.length; i++) {
@@ -144,6 +198,9 @@ function applyPrivacyConfig(msg) {
     if (Array.isArray(msg.adDomains) && msg.adDomains.length > 0) {
       adDomainSet = new Set(msg.adDomains.map((d) => String(d).toLowerCase()));
     }
+    if (Array.isArray(msg.videoAdDomains) && msg.videoAdDomains.length > 0) {
+      videoAdDomainSet = new Set(msg.videoAdDomains.map((d) => String(d).toLowerCase()));
+    }
     if (Array.isArray(msg.pathMarkers) && msg.pathMarkers.length > 0) {
       pathMarkers = msg.pathMarkers.map((m) => String(m).toLowerCase());
     }
@@ -158,26 +215,45 @@ function applyPrivacyConfig(msg) {
   }
 }
 
+function sendToActiveTabs(payload) {
+  try {
+    browser.tabs.query({ active: true }).then((tabs) => {
+      if (!tabs || tabs.length === 0) return;
+      tabs.forEach((tab) => {
+        if (typeof tab.id === "number") {
+          browser.tabs.sendMessage(tab.id, payload).catch(() => {});
+        }
+      });
+    }).catch(() => {});
+  } catch (_) {}
+}
+
 try {
   if (browser.webRequest && browser.webRequest.onBeforeRequest) {
     browser.webRequest.onBeforeRequest.addListener(
       (details) => {
         try {
           if (!details || !details.url) return {};
+          const reqHost = extractHost(details.url);
+          // Fast passthrough: never touch real media segments, manifests, Range requests, googlevideo, or real downloads.
+          if (isMediaOrManifestRequest(details, reqHost)) return {};
+          if (isRealDownloadFileRequest(details, reqHost)) return {};
+
           const docUrl = details.documentUrl || details.originUrl || "";
           const pageHost = extractHost(docUrl);
           if (isAdBlockDisabledForPage(pageHost)) return {};
 
-          const reqHost = extractHost(details.url);
-          // Never block same-origin primary site scripts unless URL explicitly hits an ad path marker.
+          // Never block same-origin primary site scripts unless URL explicitly hits an ad path marker or VAST/VMAP tag.
           const sameOrigin = pageHost && reqHost && canonicalHost(pageHost) === canonicalHost(reqHost);
           if (sameOrigin) {
             const lower = details.url.toLowerCase();
-            let hitPath = false;
-            for (let i = 0; i < pathMarkers.length; i++) {
-              if (lower.indexOf(pathMarkers[i]) !== -1) {
-                hitPath = true;
-                break;
+            let hitPath = VIDEO_AD_TAG_RE.test(details.url);
+            if (!hitPath) {
+              for (let i = 0; i < pathMarkers.length; i++) {
+                if (lower.indexOf(pathMarkers[i]) !== -1) {
+                  hitPath = true;
+                  break;
+                }
               }
             }
             if (!hitPath) return {};
@@ -215,23 +291,32 @@ try {
     if (msg.type === "apply_privacy") {
       applyPrivacyConfig(msg);
     } else if (msg.action === "toggle_reader") {
-      try {
-        browser.tabs.query({ active: true }).then((tabs) => {
-          if (!tabs || tabs.length === 0) return;
-          tabs.forEach((tab) => {
-            if (typeof tab.id === "number") {
-              browser.tabs.sendMessage(tab.id, { action: "toggle_reader" }).catch(() => {});
-            }
-          });
-        }).catch(() => {});
-      } catch (_) {}
+      sendToActiveTabs({ action: "toggle_reader" });
+    } else if (msg.action === "video_command") {
+      sendToActiveTabs({
+        action: "video_command",
+        command: msg.command || "",
+        value: msg.value,
+        qualityId: msg.qualityId || ""
+      });
+    } else if (msg.action === "fullscreen_state") {
+      sendToActiveTabs({
+        action: "fullscreen_state",
+        active: !!msg.active
+      });
     }
   });
 
   browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     try {
       if (!msg) return false;
-      if (msg.type === "user_tap_context" || msg.type === "ad_blocked") {
+      if (
+        msg.type === "user_tap_context" ||
+        msg.type === "ad_blocked" ||
+        msg.type === "video_state" ||
+        msg.type === "page_scroll_metrics" ||
+        msg.type === "redirect_stub_detected"
+      ) {
         if (nativePort) nativePort.postMessage(msg);
         return false;
       }
@@ -240,6 +325,7 @@ try {
         sendResponse({
           enabled: !isAdBlockDisabledForPage(host),
           adDomains: Array.from(adDomainSet),
+          videoAdDomains: Array.from(videoAdDomainSet),
           pathMarkers: pathMarkers
         });
         return false;

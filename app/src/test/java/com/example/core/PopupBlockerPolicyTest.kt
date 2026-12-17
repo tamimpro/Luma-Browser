@@ -318,4 +318,96 @@ class PopupBlockerPolicyTest {
             )
         )
     }
+
+    @Test
+    fun `blocks cross-site same-tab redirect on video player tap while allowing genuine episode links and learning domains`() {
+        PopupBlockerPolicy.clearRememberedRedirectDomainsForTesting()
+
+        val videoPlayTap = UserTapContext(
+            pageUrl = "https://videos.example.org/episode-1",
+            href = "",
+            isVisibleLink = false,
+            isOverlayTrap = false,
+            isInteractiveButton = false,
+            isVideoPlayerTap = true,
+            videoCurrentTimeSec = 124.5,
+            timestampMs = 9_900L
+        )
+        // Cross-site same-tab redirect fired right after tapping the video player MUST be blocked
+        assertTrue(
+            PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
+                currentPageUrl = "https://videos.example.org/episode-1",
+                targetUrl = "https://unknown-offer-redirect.biz/promo?id=88",
+                isDirectNavigation = false,
+                isRedirect = false,
+                blockPopupsEnabled = true,
+                allowedSites = emptySet(),
+                lastTap = videoPlayTap,
+                nowMs = 10_000L
+            )
+        )
+
+        // Same-site navigation after video tap (e.g. next episode on same site) MUST be allowed
+        assertFalse(
+            PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
+                currentPageUrl = "https://videos.example.org/episode-1",
+                targetUrl = "https://videos.example.org/episode-2",
+                isDirectNavigation = false,
+                isRedirect = false,
+                blockPopupsEnabled = true,
+                allowedSites = emptySet(),
+                lastTap = videoPlayTap,
+                nowMs = 10_000L
+            )
+        )
+
+        // Genuine visible episode link to a partner host matching href MUST be allowed
+        val episodeLinkTap = UserTapContext(
+            pageUrl = "https://videos.example.org/episode-1",
+            href = "https://mirror.partner-stream.net/watch/ep-2",
+            isVisibleLink = true,
+            isOverlayTrap = false,
+            isInteractiveButton = false,
+            isVideoPlayerTap = false,
+            timestampMs = 9_900L
+        )
+        assertFalse(
+            PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
+                currentPageUrl = "https://videos.example.org/episode-1",
+                targetUrl = "https://mirror.partner-stream.net/watch/ep-2",
+                isDirectNavigation = false,
+                isRedirect = false,
+                blockPopupsEnabled = true,
+                allowedSites = emptySet(),
+                lastTap = episodeLinkTap,
+                nowMs = 10_000L
+            )
+        )
+
+        // Learning a slipped redirect domain for a site blocks future redirects even without a fresh video tap
+        assertTrue(
+            PopupBlockerPolicy.rememberRedirectDomainForSite(
+                sourceUrlOrHost = "https://videos.example.org/episode-1",
+                redirectUrlOrHost = "https://sneaky-ad-hop.xyz/landing"
+            )
+        )
+        val exported = PopupBlockerPolicy.exportRememberedRedirectDomains()
+        assertTrue(exported.contains("videos.example.org|sneaky-ad-hop.xyz"))
+
+        PopupBlockerPolicy.clearRememberedRedirectDomainsForTesting()
+        PopupBlockerPolicy.loadRememberedRedirectDomains(exported)
+        assertTrue(
+            PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
+                currentPageUrl = "https://videos.example.org/episode-2",
+                targetUrl = "https://sneaky-ad-hop.xyz/new-campaign",
+                isDirectNavigation = false,
+                isRedirect = false,
+                blockPopupsEnabled = true,
+                allowedSites = emptySet(),
+                lastTap = null,
+                nowMs = 20_000L
+            )
+        )
+        PopupBlockerPolicy.clearRememberedRedirectDomainsForTesting()
+    }
 }

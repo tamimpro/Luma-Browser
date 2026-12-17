@@ -5,7 +5,10 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -15,6 +18,7 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.WindowManager
@@ -39,6 +43,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +53,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -59,14 +65,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,6 +87,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,6 +101,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.example.core.DisplayRefreshRateController
 import com.example.core.FullscreenEffect
 import com.example.core.FullscreenStateMachine
 import com.example.core.PopupBlockerPolicy
@@ -117,6 +125,7 @@ import com.example.ui.dialogs.AppUpdateDialog
 import com.example.ui.dialogs.BlockedPopupsDialog
 import com.example.ui.dialogs.BrowserMenuSheet
 import com.example.ui.dialogs.ContextMenuSheet
+import com.example.ui.dialogs.EntryUpdatePromptDialog
 import com.example.ui.dialogs.FindInPageBar
 import com.example.ui.dialogs.GroupEditorDialog
 import com.example.ui.dialogs.MoveToGroupDialog
@@ -146,6 +155,16 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
     private var isInPipMode by mutableStateOf(false)
+    private var powerSaveReceiverRegistered = false
+    private var thermalStatusListener: Any? = null
+
+    private val powerSaveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) {
+                DisplayRefreshRateController.applyOptimalRefreshRate(this@MainActivity)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -159,6 +178,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         enableEdgeToEdge()
+        DisplayRefreshRateController.applyOptimalRefreshRate(this)
+        registerRefreshRateEnvironmentListeners()
         applyBrandTaskDescription()
         handleIncomingIntent(intent)
 
@@ -216,8 +237,57 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DisplayRefreshRateController.applyOptimalRefreshRate(this)
         viewModel.onAppResumed()
         viewModel.refreshInstallPermissionOnResume()
+    }
+
+    override fun onDestroy() {
+        unregisterRefreshRateEnvironmentListeners()
+        super.onDestroy()
+    }
+
+    private fun registerRefreshRateEnvironmentListeners() {
+        SafeUtils.safeRun("DisplayRefreshRate") {
+            if (!powerSaveReceiverRegistered) {
+                ContextCompat.registerReceiver(
+                    this,
+                    powerSaveReceiver,
+                    IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                powerSaveReceiverRegistered = true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalStatusListener == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (pm != null) {
+                    val listener = PowerManager.OnThermalStatusChangedListener {
+                        runOnUiThread {
+                            DisplayRefreshRateController.applyOptimalRefreshRate(this@MainActivity)
+                        }
+                    }
+                    pm.addThermalStatusListener(listener)
+                    thermalStatusListener = listener
+                }
+            }
+        }
+    }
+
+    private fun unregisterRefreshRateEnvironmentListeners() {
+        SafeUtils.safeRun("DisplayRefreshRate") {
+            if (powerSaveReceiverRegistered) {
+                unregisterReceiver(powerSaveReceiver)
+                powerSaveReceiverRegistered = false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val listener = thermalStatusListener as? PowerManager.OnThermalStatusChangedListener
+                if (listener != null) {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    pm?.removeThermalStatusListener(listener)
+                    thermalStatusListener = null
+                }
+            }
+        }
     }
 
     override fun onStop() {
@@ -247,6 +317,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        DisplayRefreshRateController.applyOptimalRefreshRate(this)
+        viewModel.onConfigurationOrKeyboardChanged()
     }
 
     override fun onPictureInPictureModeChanged(
@@ -441,6 +517,7 @@ private fun LumaBrowserRoot(
     val addressBar by viewModel.addressBar.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val fullscreenState by viewModel.fullscreenState.collectAsStateWithLifecycle()
+    val fullscreenVideoState by viewModel.fullscreenVideoState.collectAsStateWithLifecycle()
     val addressBarVisible by viewModel.addressBarVisible.collectAsStateWithLifecycle()
     val activePanel by viewModel.activePanel.collectAsStateWithLifecycle()
     val showFindBar by viewModel.showFindBar.collectAsStateWithLifecycle()
@@ -458,10 +535,32 @@ private fun LumaBrowserRoot(
     }
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
+    val entryUpdatePromptRelease by viewModel.entryUpdatePromptRelease.collectAsStateWithLifecycle()
+
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    var lastImeVisible by remember { mutableStateOf(imeVisible) }
+    // Keep webpage viewport rock-steady (zero jump, flash, or reflow) while the keyboard opens
+    // OR closes from tapping the URL bar, while still allowing webpage <input> fields to lift cleanly.
+    var suppressWebImePadding by remember { mutableStateOf(false) }
+    LaunchedEffect(addressBar.isEditing, imeVisible) {
+        if (addressBar.isEditing) {
+            suppressWebImePadding = true
+        } else if (!imeVisible) {
+            suppressWebImePadding = false
+        }
+    }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible != lastImeVisible) {
+            lastImeVisible = imeVisible
+            viewModel.onConfigurationOrKeyboardChanged()
+        }
+    }
 
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloadMetrics by viewModel.downloadMetrics.collectAsStateWithLifecycle()
     val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
     val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
     val siteSettings by viewModel.siteSettings.collectAsStateWithLifecycle()
@@ -576,18 +675,6 @@ private fun LumaBrowserRoot(
                 androidPermLauncher.launch(req.permissions)
             }
         }
-        launch {
-            viewModel.updateAvailableEvent.collect { _ ->
-                val result = snackbarHostState.showSnackbar(
-                    message = "LumaBrowser update available",
-                    actionLabel = "Update",
-                    duration = SnackbarDuration.Short
-                )
-                if (result == SnackbarResult.ActionPerformed) {
-                    viewModel.openUpdateDialog()
-                }
-            }
-        }
     }
 
     BackHandler(
@@ -596,6 +683,7 @@ private fun LumaBrowserRoot(
             showShieldDialog ||
             showBlockedPopupsDialog ||
             showUpdateDialog ||
+            entryUpdatePromptRelease != null ||
             contextMenuRequest != null ||
             editingGroup != null ||
             movingTabId != null ||
@@ -612,6 +700,7 @@ private fun LumaBrowserRoot(
             showShieldDialog -> showShieldDialog = false
             showBlockedPopupsDialog -> showBlockedPopupsDialog = false
             showUpdateDialog -> viewModel.dismissUpdateDialog()
+            entryUpdatePromptRelease != null -> viewModel.onEntryUpdateLater()
             contextMenuRequest != null -> viewModel.dismissContextMenu()
             editingGroup != null -> editingGroup = null
             movingTabId != null -> movingTabId = null
@@ -622,29 +711,41 @@ private fun LumaBrowserRoot(
     }
 
     val homeRevealed = openingExitStarted || openingFinished
+    val typingInWebPageInput = !addressBar.isEditing &&
+        imeVisible &&
+        !suppressWebImePadding &&
+        activeTab != null &&
+        !activeTab.isHomepage
     val showBottomChrome = homeRevealed &&
         !fullscreenState.isFullscreen &&
         !isInPipMode &&
         activePanel == ActivePanel.None &&
+        !typingInWebPageInput &&
         (addressBarVisible || addressBar.isEditing || (activeTab?.isHomepage == true))
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { _ ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Real layout Column: web viewport shrinks smoothly above chrome and keyboard
-            Column(
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            // Layer 1: Stable full-size web/home viewport.
+            // Never resizes when URL bar hides on scroll or when URL bar opens/closes the keyboard,
+            // eliminating layout thrash, scroll jumps, flashes, and double-reflows.
+            val applyWebImePadding = !suppressWebImePadding &&
+                !addressBar.isEditing &&
+                !fullscreenState.isFullscreen &&
+                !isInPipMode &&
+                activeTab != null &&
+                !activeTab.isHomepage
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
-                    .imePadding()
+                    .then(if (applyWebImePadding) Modifier.imePadding() else Modifier)
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
                     if (activeTab == null || activeTab.isHomepage) {
                         HomepageScreen(
                             isPrivate = activeTab?.isPrivate == true,
@@ -677,9 +778,11 @@ private fun LumaBrowserRoot(
                             activeTab = activeTab,
                             tabSwitchDirection = tabSwitchDirection,
                             isScrollAtTop = isScrollAtTop,
+                            addressBarVisible = addressBarVisible,
                             engineStatus = engineStatus,
                             isFullscreen = fullscreenState.isFullscreen,
                             isInPip = isInPipMode,
+                            fullscreenVideoState = fullscreenVideoState,
                             settingsReady = settingsLoaded,
                             sessionManager = viewModel.sessionManager,
                             onAttachGeckoView = { viewModel.attachGeckoView(it) },
@@ -688,6 +791,15 @@ private fun LumaBrowserRoot(
                             onReloadTab = { viewModel.reloadOrStop() },
                             onGoBack = { viewModel.goBack() },
                             onGoForward = { viewModel.goForward() },
+                            onRevealAddressBar = { viewModel.revealAddressBar() },
+                            onToggleVideoPlayPause = { viewModel.toggleFullscreenVideoPlayPause() },
+                            onSeekVideoTo = { viewModel.seekFullscreenVideoTo(it) },
+                            onSeekVideoBy = { viewModel.seekFullscreenVideoBy(it) },
+                            onSetVideoRate = { viewModel.setFullscreenVideoRate(it) },
+                            onSelectVideoQuality = { viewModel.selectFullscreenVideoQuality(it) },
+                            onPreviousVideo = { viewModel.previousFullscreenVideo() },
+                            onNextVideo = { viewModel.nextFullscreenVideo() },
+                            onSetVideoControlsLocked = { viewModel.setFullscreenVideoControlsLocked(it) },
                             onExitFullscreen = { viewModel.requestExitFullscreen() }
                         )
                     }
@@ -717,6 +829,55 @@ private fun LumaBrowserRoot(
                         activePanel == ActivePanel.None &&
                         activeTab != null &&
                         !activeTab.isHomepage
+                    // Compact non-blocking bottom-center handle to reveal URL bar on tap or upward swipe
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showCollapsedUtility,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
+                            slideInVertically(LumaMotion.spec(reducedMotion, 180)) { it / 2 },
+                        exit = fadeOut(LumaMotion.spec(reducedMotion, 140)) +
+                            slideOutVertically(LumaMotion.spec(reducedMotion, 140)) { it / 2 },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                            tonalElevation = 5.dp,
+                            shadowElevation = 5.dp,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.78f),
+                                    CircleShape
+                                )
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures { _, dragAmount ->
+                                        if (dragAmount < -8f) {
+                                            viewModel.onBottomEdgeRevealAddressBar()
+                                        }
+                                    }
+                                }
+                                .clickable { viewModel.onBottomEdgeRevealAddressBar() }
+                                .testTag("bottom_edge_reveal_bar")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = "Show address bar",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showCollapsedUtility,
                         enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
@@ -764,16 +925,22 @@ private fun LumaBrowserRoot(
                     }
                 }
 
+                // Layer 2: GPU-composited bottom chrome overlay synced to IME insets.
+                // Translates smoothly above the keyboard and hides on scroll without ever resizing GeckoView.
                 AnimatedVisibility(
                     visible = showBottomChrome,
-                    enter = expandVertically(
-                        expandFrom = Alignment.Bottom,
-                        animationSpec = LumaMotion.springSnappy(reducedMotion)
-                    ) + fadeIn(LumaMotion.spec(reducedMotion, 180)),
-                    exit = shrinkVertically(
-                        shrinkTowards = Alignment.Bottom,
-                        animationSpec = LumaMotion.springSnappy(reducedMotion)
-                    ) + fadeOut(LumaMotion.spec(reducedMotion, 150))
+                    enter = slideInVertically(
+                        animationSpec = LumaMotion.springSnappy(reducedMotion),
+                        initialOffsetY = { it }
+                    ) + fadeIn(LumaMotion.spec(reducedMotion, 160)),
+                    exit = slideOutVertically(
+                        animationSpec = LumaMotion.springSnappy(reducedMotion),
+                        targetOffsetY = { it }
+                    ) + fadeOut(LumaMotion.spec(reducedMotion, 140)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .imePadding()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         val activeExtNotice = externalAppNotice?.takeIf { it.tabId == activeTab?.id }
@@ -937,7 +1104,6 @@ private fun LumaBrowserRoot(
                         )
                     }
                 }
-            }
 
             // Secondary Full-Screen Panels (TabSwitcher originates from tab button)
             AnimatedContent(
@@ -1028,6 +1194,7 @@ private fun LumaBrowserRoot(
                     ActivePanel.Downloads -> {
                         DownloadsScreen(
                             downloads = downloads,
+                            liveMetrics = downloadMetrics,
                             onOpenDownload = { item ->
                                 DownloadStreamer.openDownloadedFile(context, item.localUri, item.mimeType) { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -1043,12 +1210,12 @@ private fun LumaBrowserRoot(
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                 }
                             },
-                            onDelete = { id ->
-                                scope.launch { (context.applicationContext as LumaApplication).repository.deleteDownload(id) }
-                            },
-                            onClearAll = {
-                                scope.launch { (context.applicationContext as LumaApplication).repository.clearDownloads() }
-                            },
+                            onPause = { id -> viewModel.pauseDownload(id) },
+                            onResume = { id -> viewModel.resumeDownload(id) },
+                            onCancel = { id -> viewModel.cancelDownload(id) },
+                            onRetry = { id -> viewModel.retryDownload(id) },
+                            onDelete = { id -> viewModel.deleteDownload(id) },
+                            onClearAll = { viewModel.clearDownloads() },
                             onBack = { viewModel.setActivePanel(ActivePanel.None) }
                         )
                     }
@@ -1082,6 +1249,7 @@ private fun LumaBrowserRoot(
                             onSetBlockPopups = { enabled -> viewModel.setBlockPopupsEnabled(enabled) },
                             onAllowPopupsForSite = { host -> viewModel.allowPopupsForSite(host) },
                             onDisallowPopupsForSite = { host -> viewModel.disallowPopupsForSite(host) },
+                            onSetEntryUpdatePrompts = { enabled -> viewModel.setEntryUpdatePromptsEnabled(enabled) },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
@@ -1335,5 +1503,13 @@ private fun LumaBrowserRoot(
             onInstallReadyApk = { viewModel.installReadyApk() },
             onDirectDownload = { url -> viewModel.openDirectUpdateDownload(url) }
         )
+    } else if (openingFinished && homeReady) {
+        entryUpdatePromptRelease?.let { release ->
+            EntryUpdatePromptDialog(
+                release = release,
+                onDownloadNow = { viewModel.onEntryUpdateDownloadNow() },
+                onLater = { viewModel.onEntryUpdateLater() }
+            )
+        }
     }
 }

@@ -82,6 +82,15 @@ object GeckoEngineManager {
     @Volatile
     var onAdBlockedListener: ((pageUrl: String, blockedUrl: String, kind: String) -> Unit)? = null
 
+    @Volatile
+    var onVideoStateListener: ((JSONObject) -> Unit)? = null
+
+    @Volatile
+    var onPageScrollMetricsListener: ((pageUrl: String, scrollHeight: Int, viewportHeight: Int, scrollY: Int) -> Unit)? = null
+
+    @Volatile
+    var onRedirectStubDetectedListener: ((pageUrl: String, targetUrl: String) -> Unit)? = null
+
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
 
     internal fun recordUserTapContext(context: UserTapContext) {
@@ -385,6 +394,20 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("dom.disable_open_during_load", settings.blockPopupsEnabled, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_maximum", 3, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_allowed_events", "click dblclick", branch)
+            // Hardware video decoding & smooth streaming buffer configuration (H.264, VP9, AV1 where supported).
+            GeckoPreferenceController.setGeckoPref("media.hardware-video-decoding.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.av1.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.mp4.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.vp9.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.webm.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_readahead_limit", 120, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_resume_threshold", 60, branch)
+            GeckoPreferenceController.setGeckoPref("media.suspend-bkgnd-video.enabled", false, branch)
+            // Match active display refresh rate (90/120/144 Hz) and hardware compositing for smooth scrolling.
+            GeckoPreferenceController.setGeckoPref("layout.frame_rate", -1, branch)
+            GeckoPreferenceController.setGeckoPref("gfx.webrender.all", true, branch)
+            GeckoPreferenceController.setGeckoPref("layers.acceleration.force-enabled", true, branch)
         }
     }
 
@@ -407,6 +430,34 @@ object GeckoEngineManager {
         return SafeUtils.safeCall(TAG, false) {
             port.postMessage(JSONObject().put("action", "toggle_reader"))
             true
+        }
+    }
+
+    fun sendVideoCommand(command: String, value: Double? = null, qualityId: String? = null): Boolean {
+        val port = helperPort ?: return false
+        return SafeUtils.safeCall(TAG, false) {
+            val payload = JSONObject()
+                .put("action", "video_command")
+                .put("command", command)
+            if (value != null && value.isFinite()) {
+                payload.put("value", value)
+            }
+            if (!qualityId.isNullOrBlank()) {
+                payload.put("qualityId", qualityId)
+            }
+            port.postMessage(payload)
+            true
+        }
+    }
+
+    fun notifyFullscreenState(active: Boolean) {
+        val port = helperPort ?: return
+        SafeUtils.safeRun(TAG) {
+            port.postMessage(
+                JSONObject()
+                    .put("action", "fullscreen_state")
+                    .put("active", active)
+            )
         }
     }
 
@@ -649,7 +700,9 @@ object GeckoEngineManager {
                                                                     timestampMs = System.currentTimeMillis(),
                                                                     isDownloadTarget = obj.optBoolean("isDownloadTarget", false),
                                                                     isAuthOrPaymentTarget = obj.optBoolean("isAuthOrPaymentTarget", false),
-                                                                    targetBlank = obj.optBoolean("targetBlank", false)
+                                                                    targetBlank = obj.optBoolean("targetBlank", false),
+                                                                    isVideoPlayerTap = obj.optBoolean("isVideoPlayerTap", false),
+                                                                    videoCurrentTimeSec = obj.optDouble("videoCurrentTimeSec", -1.0)
                                                                 )
                                                             )
                                                         }
@@ -658,6 +711,23 @@ object GeckoEngineManager {
                                                                 obj.optString("pageUrl", ""),
                                                                 obj.optString("blockedUrl", ""),
                                                                 obj.optString("kind", "network")
+                                                            )
+                                                        }
+                                                        "video_state" -> {
+                                                            onVideoStateListener?.invoke(obj)
+                                                        }
+                                                        "page_scroll_metrics" -> {
+                                                            onPageScrollMetricsListener?.invoke(
+                                                                obj.optString("pageUrl", ""),
+                                                                obj.optInt("scrollHeight", 0),
+                                                                obj.optInt("viewportHeight", 0),
+                                                                obj.optInt("scrollY", 0)
+                                                            )
+                                                        }
+                                                        "redirect_stub_detected" -> {
+                                                            onRedirectStubDetectedListener?.invoke(
+                                                                obj.optString("pageUrl", ""),
+                                                                obj.optString("targetUrl", "")
                                                             )
                                                         }
                                                     }
@@ -684,6 +754,7 @@ object GeckoEngineManager {
                 .put("webRtcEnabled", settings.webRtcEnabled)
                 .put("adBlockEnabled", true)
                 .put("adDomains", JSONArray(PopupBlockerPolicy.blockedAdAndPopunderDomains.toList()))
+                .put("videoAdDomains", JSONArray(PopupBlockerPolicy.blockedVideoAdDomains.toList()))
                 .put("pathMarkers", JSONArray(PopupBlockerPolicy.fakeDownloadOrPopunderPathMarkers))
                 .put("queryKeys", JSONArray(PopupBlockerPolicy.popupAdQueryKeys.toList()))
                 .put("disabledAdHosts", JSONArray(disabledAdHosts.toList()))
@@ -763,6 +834,17 @@ object GeckoEngineManager {
             appendLine("prefs:")
             appendLine("  media.peerconnection.enabled: ${settings.webRtcEnabled}")
             appendLine("  media.hardware-video-decoding.enabled: true")
+            appendLine("  media.av1.enabled: true")
+            appendLine("  media.mediasource.enabled: true")
+            appendLine("  media.mediasource.mp4.enabled: true")
+            appendLine("  media.mediasource.vp9.enabled: true")
+            appendLine("  media.mediasource.webm.enabled: true")
+            appendLine("  media.cache_readahead_limit: 120")
+            appendLine("  media.cache_resume_threshold: 60")
+            appendLine("  media.suspend-bkgnd-video.enabled: false")
+            appendLine("  layout.frame_rate: -1")
+            appendLine("  gfx.webrender.all: true")
+            appendLine("  layers.acceleration.force-enabled: true")
             appendLine("  privacy.resistFingerprinting: $isStrict")
             appendLine("  privacy.resistFingerprinting.pbmode: $isStrict")
             appendLine("  privacy.fingerprintingProtection: $isStrict")

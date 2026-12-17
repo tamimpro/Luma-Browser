@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.core.BrowserTab
+import com.example.core.FullscreenVideoState
 import com.example.core.SafeUtils
 import com.example.engine.EngineStatus
 import com.example.engine.TabSessionManager
@@ -83,16 +85,19 @@ import kotlin.math.abs
 
 /**
  * Keeps a single GeckoView instance mounted across web-tab switches with directional
- * switch transitions, smooth first-paint fade, pull-to-refresh, and edge navigation gestures.
+ * switch transitions, smooth first-paint fade, pull-to-refresh, edge navigation gestures,
+ * URL bar overscroll reveal, and YouTube-like fullscreen video controls.
  */
 @Composable
 fun GeckoSurfaceContainer(
     activeTab: BrowserTab,
     tabSwitchDirection: Int,
     isScrollAtTop: Boolean,
+    addressBarVisible: Boolean = true,
     engineStatus: EngineStatus,
     isFullscreen: Boolean,
     isInPip: Boolean,
+    fullscreenVideoState: FullscreenVideoState = FullscreenVideoState(),
     settingsReady: Boolean,
     sessionManager: TabSessionManager,
     onAttachGeckoView: (GeckoView?) -> Unit,
@@ -101,6 +106,15 @@ fun GeckoSurfaceContainer(
     onReloadTab: () -> Unit,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
+    onRevealAddressBar: () -> Unit = {},
+    onToggleVideoPlayPause: () -> Unit = {},
+    onSeekVideoTo: (Double) -> Unit = {},
+    onSeekVideoBy: (Double) -> Unit = {},
+    onSetVideoRate: (Float) -> Unit = {},
+    onSelectVideoQuality: (String) -> Unit = {},
+    onPreviousVideo: () -> Unit = {},
+    onNextVideo: () -> Unit = {},
+    onSetVideoControlsLocked: (Boolean) -> Unit = {},
     onExitFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -232,6 +246,8 @@ fun GeckoSurfaceContainer(
                         host.canPullToRefresh = isScrollAtTop && !isFullscreen && !activeTab.isLoading
                         host.canEdgeBack = !isFullscreen && activeTab.canGoBack
                         host.canEdgeForward = !isFullscreen && activeTab.canGoForward
+                        host.watchForBarReveal = !isFullscreen && !addressBarVisible
+                        host.onRevealAddressBar = onRevealAddressBar
                         host.onPullProgress = { p ->
                             if (p >= 1f && pullProgress < 1f) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -372,33 +388,50 @@ fun GeckoSurfaceContainer(
                 }
             }
 
-            AnimatedVisibility(
-                visible = isFullscreen && !isInPip,
-                enter = fadeIn(LumaMotion.spec(reducedMotion, 200)) +
-                    scaleIn(initialScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 200)),
-                exit = fadeOut(LumaMotion.spec(reducedMotion, 160)) +
-                    scaleOut(targetScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 160)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 12.dp, end = 12.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.5f)
+            if (isFullscreen && !isInPip && fullscreenVideoState.showNativeOverlay) {
+                FullscreenVideoControlsOverlay(
+                    state = fullscreenVideoState,
+                    onTogglePlayPause = onToggleVideoPlayPause,
+                    onSeekTo = onSeekVideoTo,
+                    onSeekBy = onSeekVideoBy,
+                    onSetPlaybackRate = onSetVideoRate,
+                    onSelectQuality = onSelectVideoQuality,
+                    onPrevious = onPreviousVideo,
+                    onNext = onNextVideo,
+                    onSetLocked = onSetVideoControlsLocked,
+                    onExitFullscreen = onExitFullscreen,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AnimatedVisibility(
+                    visible = isFullscreen && !isInPip,
+                    enter = fadeIn(LumaMotion.spec(reducedMotion, 200)) +
+                        scaleIn(initialScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 200)),
+                    exit = fadeOut(LumaMotion.spec(reducedMotion, 160)) +
+                        scaleOut(targetScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 160)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(top = 12.dp, end = 12.dp)
                 ) {
-                    IconButton(
-                        onClick = onExitFullscreen,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("exit_fullscreen_button")
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.5f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FullscreenExit,
-                            contentDescription = "Exit fullscreen",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        IconButton(
+                            onClick = onExitFullscreen,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("exit_fullscreen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FullscreenExit,
+                                contentDescription = "Exit fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -467,6 +500,8 @@ private class LumaGeckoTouchHost(context: Context) : FrameLayout(context) {
     var canPullToRefresh: Boolean = false
     var canEdgeBack: Boolean = false
     var canEdgeForward: Boolean = false
+    var watchForBarReveal: Boolean = false
+    var onRevealAddressBar: () -> Unit = {}
     var onPullProgress: (Float) -> Unit = {}
     var onTriggerRefresh: () -> Unit = {}
     var onEdgeProgress: (Int, Float) -> Unit = { _, _ -> }
@@ -475,12 +510,47 @@ private class LumaGeckoTouchHost(context: Context) : FrameLayout(context) {
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val density = context.resources.displayMetrics.density
     private val edgeZonePx = 18f * density
+    private val bottomRevealZonePx = 36f * density
     private val pullThresholdPx = 76f * density
     private val edgeThresholdPx = 64f * density
 
     private var downX = 0f
     private var downY = 0f
+    private var revealTriggeredForGesture = false
     private var mode = MODE_NONE
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (watchForBarReveal) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x
+                    downY = ev.y
+                    revealTriggeredForGesture = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!revealTriggeredForGesture && ev.pointerCount == 1) {
+                        val dx = ev.x - downX
+                        val dy = ev.y - downY
+                        // Pull-down (scroll up / overscroll at top) OR swipe up from bottom edge reveals URL bar
+                        // immediately without swallowing page touches.
+                        val pulledDown = dy > touchSlop * 1.4f && dy > abs(dx) * 1.25f
+                        val swipedUpFromBottomEdge = height > 0 &&
+                            downY >= (height - bottomRevealZonePx) &&
+                            -dy > touchSlop * 1.1f &&
+                            -dy > abs(dx) * 1.2f
+                        if (pulledDown || swipedUpFromBottomEdge) {
+                            revealTriggeredForGesture = true
+                            onRevealAddressBar()
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    revealTriggeredForGesture = false
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {

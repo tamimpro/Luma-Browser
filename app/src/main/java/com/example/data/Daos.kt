@@ -71,11 +71,53 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<DownloadEntity>>
 
+    @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
+    suspend fun findById(id: Long): DownloadEntity?
+
+    @Query("SELECT fileName FROM downloads")
+    suspend fun getAllFileNames(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(download: DownloadEntity): Long
 
-    @Query("UPDATE downloads SET bytesDownloaded = :bytes, totalBytes = :total, status = :status, localUri = :localUri WHERE id = :id")
-    suspend fun updateProgress(id: Long, bytes: Long, total: Long, status: String, localUri: String)
+    @Query("UPDATE downloads SET bytesDownloaded = :bytes, totalBytes = :total, status = :status, localUri = :localUri, errorMessage = :errorMessage WHERE id = :id")
+    suspend fun updateProgress(
+        id: Long,
+        bytes: Long,
+        total: Long,
+        status: String,
+        localUri: String,
+        errorMessage: String = ""
+    )
+
+    @Query(
+        """
+        UPDATE downloads
+        SET fileName = :fileName,
+            mimeType = :mimeType,
+            totalBytes = :totalBytes,
+            etag = :etag,
+            lastModified = :lastModified,
+            supportsRange = :supportsRange
+        WHERE id = :id
+        """
+    )
+    suspend fun updateMetadata(
+        id: Long,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long,
+        etag: String,
+        lastModified: String,
+        supportsRange: Boolean
+    )
+
+    @Query("UPDATE downloads SET status = :pausedStatus, errorMessage = :reason WHERE status = :downloadingStatus")
+    suspend fun markInterruptedAsPaused(
+        downloadingStatus: String = DownloadStatus.DOWNLOADING.name,
+        pausedStatus: String = DownloadStatus.PAUSED.name,
+        reason: String = "Paused after app restart. Tap Resume to continue."
+    ): Int
 
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteById(id: Long)

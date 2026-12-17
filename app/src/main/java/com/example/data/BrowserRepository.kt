@@ -262,10 +262,50 @@ class BrowserRepository(
         }
     }
 
-    suspend fun updateDownloadProgress(id: Long, bytes: Long, total: Long, status: DownloadStatus, localUri: String) {
+    suspend fun findDownloadById(id: Long): DownloadEntity? {
+        return SafeUtils.safeCall("BrowserRepository", null) {
+            db.downloadDao().findById(id)
+        }
+    }
+
+    suspend fun getExistingDownloadFileNames(): Set<String> {
+        return SafeUtils.safeCall("BrowserRepository", emptySet()) {
+            db.downloadDao().getAllFileNames().toSet()
+        }
+    }
+
+    suspend fun updateDownloadProgress(
+        id: Long,
+        bytes: Long,
+        total: Long,
+        status: DownloadStatus,
+        localUri: String,
+        errorMessage: String = ""
+    ) {
         if (id < 0) return
         SafeUtils.safeRun("BrowserRepository") {
-            db.downloadDao().updateProgress(id, bytes, total, status.name, localUri)
+            db.downloadDao().updateProgress(id, bytes, total, status.name, localUri, errorMessage)
+        }
+    }
+
+    suspend fun updateDownloadMetadata(
+        id: Long,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long,
+        etag: String,
+        lastModified: String,
+        supportsRange: Boolean
+    ) {
+        if (id < 0) return
+        SafeUtils.safeRun("BrowserRepository") {
+            db.downloadDao().updateMetadata(id, fileName, mimeType, totalBytes, etag, lastModified, supportsRange)
+        }
+    }
+
+    suspend fun recoverInterruptedDownloads(): Int {
+        return SafeUtils.safeCall("BrowserRepository", 0) {
+            db.downloadDao().markInterruptedAsPaused()
         }
     }
 

@@ -21,8 +21,10 @@ data class HistoryEntity(
 
 enum class DownloadStatus {
     DOWNLOADING,
+    PAUSED,
     COMPLETED,
-    FAILED
+    FAILED,
+    CANCELLED
 }
 
 @Entity(tableName = "downloads")
@@ -35,7 +37,12 @@ data class DownloadEntity(
     val totalBytes: Long = -1L,
     val status: String = DownloadStatus.DOWNLOADING.name,
     val localUri: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val etag: String = "",
+    val lastModified: String = "",
+    val referer: String = "",
+    val errorMessage: String = "",
+    val supportsRange: Boolean = false
 )
 
 @Entity(tableName = "shortcuts")

@@ -293,4 +293,132 @@ class AppUpdaterTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `entry update prompt enforces cold start home ready 1h check throttle 24h later snooze and settings toggle`() {
+        val now = 1_750_000_000_000L
+        assertTrue(UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(lastCheckMs = 0L, nowMs = now))
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(
+                lastCheckMs = now - 30 * 60_000L,
+                nowMs = now
+            )
+        )
+        assertTrue(
+            UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(
+                lastCheckMs = now - 60 * 60_000L,
+                nowMs = now
+            )
+        )
+
+        val newerRelease = ReleaseAssetInfo(
+            remoteVersionCode = 10,
+            versionName = "1.0.9",
+            commit = "abcdef1",
+            assetName = "lumabrowser-debug.apk",
+            downloadUrl = AppUpdater.ALLOWED_DOWNLOAD_URL,
+            sizeBytes = 0L,
+            isUpdateAvailable = true
+        )
+
+        // Wait until opening finishes and home is ready
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = true,
+                isColdStart = true,
+                openingFinished = false,
+                homeReady = true,
+                release = newerRelease,
+                installedVersionCode = 9,
+                dismissedThisSession = false,
+                lastDismissedMs = 0L,
+                nowMs = now
+            )
+        )
+
+        // Shows cleanly on cold start once home is ready
+        assertTrue(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = true,
+                isColdStart = true,
+                openingFinished = true,
+                homeReady = true,
+                release = newerRelease,
+                installedVersionCode = 9,
+                dismissedThisSession = false,
+                lastDismissedMs = 0L,
+                nowMs = now
+            )
+        )
+
+        // Tapping Later hides for the rest of session AND for 24h on relaunch
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = true,
+                isColdStart = true,
+                openingFinished = true,
+                homeReady = true,
+                release = newerRelease,
+                installedVersionCode = 9,
+                dismissedThisSession = true,
+                lastDismissedMs = now,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = true,
+                isColdStart = true,
+                openingFinished = true,
+                homeReady = true,
+                release = newerRelease,
+                installedVersionCode = 9,
+                dismissedThisSession = false,
+                lastDismissedMs = now - 12 * 60 * 60_000L,
+                nowMs = now
+            )
+        )
+        // Next day (>= 24h after Later) reminds again on cold start
+        assertTrue(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = true,
+                isColdStart = true,
+                openingFinished = true,
+                homeReady = true,
+                release = newerRelease,
+                installedVersionCode = 9,
+                dismissedThisSession = false,
+                lastDismissedMs = now - 25 * 60 * 60_000L,
+                nowMs = now
+            )
+        )
+
+        // Disabled setting switch or up-to-date release never shows
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = false,
+                isColdStart = true,
+                openingFinished = true,
+                homeReady = true,
+                release = newerRelease,
+                installedVersionCode = 9,
+                dismissedThisSession = false,
+                lastDismissedMs = 0L,
+                nowMs = now
+            )
+        )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = true,
+                isColdStart = true,
+                openingFinished = true,
+                homeReady = true,
+                release = newerRelease.copy(remoteVersionCode = 9, isUpdateAvailable = false),
+                installedVersionCode = 9,
+                dismissedThisSession = false,
+                lastDismissedMs = 0L,
+                nowMs = now
+            )
+        )
+    }
 }

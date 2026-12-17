@@ -56,6 +56,9 @@ class SettingsStore(context: Context) {
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val UPDATE_CACHE_ETAG = stringPreferencesKey("update_cache_etag")
         val UPDATE_CACHE_JSON = stringPreferencesKey("update_cache_json")
+        val ENTRY_UPDATE_PROMPTS_ENABLED = booleanPreferencesKey("entry_update_prompts_enabled")
+        val LAST_UPDATE_PROMPT_DISMISSED_MS = longPreferencesKey("last_update_prompt_dismissed_ms")
+        val REMEMBERED_REDIRECT_AD_DOMAINS = stringSetPreferencesKey("remembered_redirect_ad_domains")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -79,7 +82,8 @@ class SettingsStore(context: Context) {
                 blockPopupsEnabled = prefs[Keys.BLOCK_POPUPS] ?: true,
                 popupAllowedSites = prefs[Keys.POPUP_ALLOWED_SITES] ?: emptySet(),
                 themeMode = LumaThemeMode.fromId(prefs[Keys.THEME_MODE]),
-                defaultTextZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200)
+                defaultTextZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
+                entryUpdatePromptsEnabled = prefs[Keys.ENTRY_UPDATE_PROMPTS_ENABLED] ?: true
             )
         }
 
@@ -188,5 +192,25 @@ class SettingsStore(context: Context) {
 
     suspend fun setDefaultTextZoom(percent: Int) = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.TEXT_ZOOM] = percent.coerceIn(50, 200) }
+    }
+
+    suspend fun setEntryUpdatePromptsEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.ENTRY_UPDATE_PROMPTS_ENABLED] = enabled }
+    }
+
+    suspend fun getLastUpdatePromptDismissedMs(): Long = SafeUtils.safeCall("SettingsStore", 0L) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.LAST_UPDATE_PROMPT_DISMISSED_MS] ?: 0L
+    }
+
+    suspend fun setLastUpdatePromptDismissedMs(timestampMs: Long) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.LAST_UPDATE_PROMPT_DISMISSED_MS] = timestampMs }
+    }
+
+    suspend fun getRememberedRedirectAdDomains(): Set<String> = SafeUtils.safeCall("SettingsStore", emptySet()) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.REMEMBERED_REDIRECT_AD_DOMAINS] ?: emptySet()
+    }
+
+    suspend fun saveRememberedRedirectAdDomains(entries: Set<String>) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.REMEMBERED_REDIRECT_AD_DOMAINS] = entries.take(200).toSet() }
     }
 }

@@ -116,6 +116,7 @@ fun SettingsScreen(
     onDisallowPopupsForSite: (String) -> Unit = {},
     onClearData: (history: Boolean, cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
     onCheckForUpdates: () -> Unit = {},
+    onSetEntryUpdatePrompts: (Boolean) -> Unit = {},
     onOpenAddons: () -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit
@@ -607,6 +608,31 @@ fun SettingsScreen(
                         tag = "check_updates_button",
                         onClick = onCheckForUpdates
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Update prompt on startup",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Quietly check once per hour and prompt when a new version is available.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.entryUpdatePromptsEnabled,
+                            onCheckedChange = onSetEntryUpdatePrompts,
+                            modifier = Modifier.testTag("entry_update_prompts_switch")
+                        )
+                    }
                     SettingsActionRow(
                         icon = Icons.Rounded.Info,
                         iconTint = MaterialTheme.colorScheme.secondary,

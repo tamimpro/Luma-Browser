@@ -1666,6 +1666,75 @@ fun AppUpdateDialog(
 }
 
 @Composable
+fun EntryUpdatePromptDialog(
+    release: com.example.update.ReleaseAssetInfo,
+    onDownloadNow: () -> Unit,
+    onLater: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onLater,
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(LumaBrandNavy),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_luma_logo),
+                    contentDescription = "LumaBrowser logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .aspectRatio(1f)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = "New version available",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "LumaBrowser ${release.versionName} is ready to download.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Your tabs, bookmarks, and settings will be kept when updating.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDownloadNow,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("entry_update_download_now_button")
+            ) {
+                Text("Download now")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onLater,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("entry_update_later_button")
+            ) {
+                Text("Later")
+            }
+        }
+    )
+}
+
+@Composable
 fun BlockedPopupsDialog(
     sourceHost: String,
     blockedEntries: List<BlockedPopupEntry>,

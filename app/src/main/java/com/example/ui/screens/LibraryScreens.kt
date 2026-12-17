@@ -24,12 +24,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.UrlUtils
@@ -53,6 +59,8 @@ import com.example.data.BookmarkEntity
 import com.example.data.DownloadEntity
 import com.example.data.DownloadStatus
 import com.example.data.HistoryEntity
+import com.example.engine.DownloadLiveMetrics
+import com.example.engine.DownloadManagerEngine
 import com.example.ui.components.AstronomyEmptyState
 import com.example.ui.components.EmptyIllustrationKind
 import com.example.ui.components.SiteFavicon
@@ -245,8 +253,13 @@ fun HistoryScreen(
 @Composable
 fun DownloadsScreen(
     downloads: List<DownloadEntity>,
+    liveMetrics: Map<Long, DownloadLiveMetrics> = emptyMap(),
     onOpenDownload: (DownloadEntity) -> Unit,
     onShareDownload: (DownloadEntity) -> Unit,
+    onPause: (Long) -> Unit = {},
+    onResume: (Long) -> Unit = {},
+    onCancel: (Long) -> Unit = {},
+    onRetry: (Long) -> Unit = {},
     onDelete: (Long) -> Unit,
     onClearAll: () -> Unit,
     onBack: () -> Unit
@@ -258,7 +271,9 @@ fun DownloadsScreen(
             if (downloads.isNotEmpty()) {
                 TextButton(
                     onClick = onClearAll,
-                    modifier = Modifier.minimumInteractiveComponentSize()
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("downloads_clear_all_button")
                 ) {
                     Text("Clear list")
                 }
@@ -281,6 +296,9 @@ fun DownloadsScreen(
                 items(downloads, key = { it.id }) { item ->
                     val status = runCatching { DownloadStatus.valueOf(item.status) }
                         .getOrDefault(DownloadStatus.FAILED)
+                    val metrics = liveMetrics[item.id]
+                    val bytesNow = metrics?.bytesDownloaded ?: item.bytesDownloaded
+                    val totalNow = (metrics?.totalBytes?.takeIf { it > 0L } ?: item.totalBytes)
                     val interaction = remember { MutableInteractionSource() }
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -297,19 +315,23 @@ fun DownloadsScreen(
                             ) {
                                 onOpenDownload(item)
                             }
+                            .testTag("download_item_card_${item.id}")
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = when (status) {
                                         DownloadStatus.COMPLETED -> Icons.Rounded.DownloadDone
-                                        DownloadStatus.FAILED -> Icons.Rounded.ErrorOutline
-                                        DownloadStatus.DOWNLOADING -> Icons.Rounded.Public
+                                        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> Icons.Rounded.ErrorOutline
+                                        DownloadStatus.PAUSED -> Icons.Rounded.Pause
+                                        DownloadStatus.DOWNLOADING -> Icons.Rounded.Download
                                     },
                                     contentDescription = null,
                                     tint = when (status) {
                                         DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.secondary
                                         DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
+                                        DownloadStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        DownloadStatus.PAUSED -> MaterialTheme.colorScheme.tertiary
                                         DownloadStatus.DOWNLOADING -> MaterialTheme.colorScheme.primary
                                     }
                                 )
@@ -321,40 +343,122 @@ fun DownloadsScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val sizeLabel = formatBytes(item.bytesDownloaded)
+                                    val sizeLabel = if (totalNow > 0L) {
+                                        "${formatBytes(bytesNow)} / ${formatBytes(totalNow)}"
+                                    } else {
+                                        formatBytes(bytesNow)
+                                    }
+                                    val subtitle = when (status) {
+                                        DownloadStatus.COMPLETED -> "Completed (${formatBytes(bytesNow)})"
+                                        DownloadStatus.PAUSED -> "Paused ($sizeLabel)"
+                                        DownloadStatus.CANCELLED -> "Cancelled"
+                                        DownloadStatus.FAILED -> item.errorMessage.ifBlank { "Failed" }
+                                        DownloadStatus.DOWNLOADING -> {
+                                            val parts = mutableListOf(sizeLabel)
+                                            val spd = metrics?.speedBytesPerSec ?: 0L
+                                            if (spd > 0L) parts.add(DownloadManagerEngine.formatSpeed(spd))
+                                            val eta = metrics?.etaSeconds ?: -1L
+                                            if (eta > 0L) parts.add(DownloadManagerEngine.formatEta(eta))
+                                            val threads = metrics?.activeThreads ?: 1
+                                            if (threads > 1) parts.add("${threads}x")
+                                            parts.joinToString(" | ")
+                                        }
+                                    }
                                     Text(
-                                        text = when (status) {
-                                            DownloadStatus.COMPLETED -> "Completed ($sizeLabel)"
-                                            DownloadStatus.FAILED -> "Failed"
-                                            DownloadStatus.DOWNLOADING -> "Downloading ($sizeLabel)"
-                                        },
+                                        text = subtitle,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (status == DownloadStatus.FAILED) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (status == DownloadStatus.COMPLETED) {
-                                    IconButton(
-                                        onClick = { onShareDownload(item) },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(Icons.Rounded.Share, contentDescription = "Share downloaded file")
+                                when (status) {
+                                    DownloadStatus.DOWNLOADING -> {
+                                        IconButton(
+                                            onClick = { onPause(item.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_pause_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Pause, contentDescription = "Pause download")
+                                        }
+                                        IconButton(
+                                            onClick = { onCancel(item.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_cancel_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Cancel download")
+                                        }
+                                    }
+                                    DownloadStatus.PAUSED -> {
+                                        IconButton(
+                                            onClick = { onResume(item.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_resume_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume download")
+                                        }
+                                        IconButton(
+                                            onClick = { onDelete(item.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_delete_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Remove download")
+                                        }
+                                    }
+                                    DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
+                                        IconButton(
+                                            onClick = { onRetry(item.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_retry_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Retry download")
+                                        }
+                                        IconButton(
+                                            onClick = { onDelete(item.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_delete_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Remove download")
+                                        }
+                                    }
+                                    DownloadStatus.COMPLETED -> {
+                                        IconButton(
+                                            onClick = { onShareDownload(item) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_share_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Share, contentDescription = "Share downloaded file")
+                                        }
+                                        IconButton(
+                                            onClick = { onDelete(item.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_delete_button_${item.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Remove download")
+                                        }
                                     }
                                 }
-                                IconButton(
-                                    onClick = { onDelete(item.id) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Remove download")
-                                }
                             }
-                            if (status == DownloadStatus.DOWNLOADING) {
+                            if (status == DownloadStatus.DOWNLOADING || status == DownloadStatus.PAUSED) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                if (item.totalBytes > 0) {
+                                if (totalNow > 0L) {
                                     LinearProgressIndicator(
-                                        progress = { (item.bytesDownloaded.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                        progress = { (bytesNow.toFloat() / totalNow.toFloat()).coerceIn(0f, 1f) },
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                } else {
+                                } else if (status == DownloadStatus.DOWNLOADING) {
                                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                 }
                             }

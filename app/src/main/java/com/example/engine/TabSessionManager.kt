@@ -12,6 +12,7 @@ import com.example.core.ExternalAppDecision
 import com.example.core.GoogleDomainPolicy
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PopupDecision
+import com.example.core.RedirectResolver
 import com.example.core.SafeUtils
 import com.example.core.SiteControlRule
 import com.example.core.SmartBypassAction
@@ -57,6 +58,19 @@ interface SessionHostCallbacks {
     fun onDownloadResponse(response: WebResponse)
     fun onPopupBlocked(tabId: String, sourceHost: String, targetUrl: String, reason: BlockedPopupReason)
     fun onExternalAppBlocked(tabId: String, sourceHost: String, targetUri: String, displayTarget: String)
+    fun onMediaPlaybackUpdated(
+        tabId: String,
+        title: String? = null,
+        isPlaying: Boolean? = null,
+        durationSec: Double? = null,
+        positionSec: Double? = null,
+        playbackRate: Float? = null,
+        hasNext: Boolean? = null,
+        hasPrevious: Boolean? = null,
+        canSeek: Boolean? = null,
+        deactivated: Boolean = false
+    ) = Unit
+    fun onRememberRedirectAdDomain(sourceHost: String, redirectHost: String) = Unit
 }
 
 /**
@@ -75,6 +89,13 @@ class TabSessionManager(
         val timestampMs: Long
     )
 
+    private data class SlippedVideoRedirect(
+        val sourceUrl: String,
+        val sourceHost: String,
+        val slippedHost: String,
+        val playbackTimeSec: Double
+    )
+
     private val sessions = mutableMapOf<String, GeckoSession>()
     private val mediaSessions = mutableMapOf<String, MediaSession>()
     private val allowHttpOnceHosts = mutableSetOf<String>()
@@ -84,12 +105,15 @@ class TabSessionManager(
     private val titleMatchedUrlByTab = mutableMapOf<String, String>()
     private val lastHistoryJobByTab = mutableMapOf<String, Job>()
     private val allowedNewSessionHintsByTab = mutableMapOf<String, AllowedNewSessionHint>()
+    private val slippedVideoRedirectByTab = ConcurrentHashMap<String, SlippedVideoRedirect>()
+    private val pendingVideoRestoreByTab = ConcurrentHashMap<String, Pair<String, Double>>()
     private val popupInitialCommittedByTab = mutableSetOf<String>()
     private val popupUserNavDepthByTab = mutableMapOf<String, Int>()
     private val pendingPopupUserNavByTab = mutableSetOf<String>()
     private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
     private val dohRetriedUrlsByTab = ConcurrentHashMap<String, MutableSet<String>>()
     private val wwwRetriedUrlsByTab = ConcurrentHashMap<String, MutableSet<String>>()
+    private val followedStubRedirectsByTab = ConcurrentHashMap<String, MutableSet<String>>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun clearPrivatePermissions() {
@@ -171,11 +195,39 @@ class TabSessionManager(
         SafeUtils.safeRun("TabSessionManager") {
             dohRetriedUrlsByTab.remove(tab.id)
             wwwRetriedUrlsByTab.remove(tab.id)
-            val siteRule = callbacks.siteRuleForUrl(rawUrl)
+            followedStubRedirectsByTab.remove(tab.id)
+            val unwrapped = RedirectResolver.unwrapKnownRedirectUrl(rawUrl) ?: rawUrl
+            val siteRule = callbacks.siteRuleForUrl(unwrapped)
             val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
-            val normalized = prepareUrl(rawUrl, desktop)
+            val normalized = prepareUrl(unwrapped, desktop)
             applyPolicyToSession(tab.id, tab.isPrivate, session, normalized, tabDesktopOverride = desktop)
             session.loadUri(normalized)
+        }
+    }
+
+    fun handleRedirectStubDetected(tabId: String, stubPageUrl: String, rawTargetUrl: String) {
+        val session = sessions[tabId] ?: return
+        val target = RedirectResolver.unwrapKnownRedirectUrl(rawTargetUrl) ?: rawTargetUrl.trim()
+        val followed = followedStubRedirectsByTab.computeIfAbsent(tabId) {
+            ConcurrentHashMap.newKeySet()
+        }
+        if (!RedirectResolver.canFollowRedirectStubTarget(stubPageUrl, target, followed)) {
+            return
+        }
+        followed.add(target)
+        mainHandler.post {
+            SafeUtils.safeRun("TabSessionManager") {
+                val tab = callbacks.currentTab(tabId)
+                val siteRule = callbacks.siteRuleForUrl(target)
+                val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
+                val normalized = prepareUrl(target, desktop)
+                applyPolicyToSession(tabId, tab?.isPrivate == true, session, normalized, tabDesktopOverride = desktop)
+                session.load(
+                    GeckoSession.Loader()
+                        .uri(normalized)
+                        .flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY)
+                )
+            }
         }
     }
 
@@ -204,8 +256,76 @@ class TabSessionManager(
         SafeUtils.safeRun("TabSessionManager") { sessions[tabId]?.stop() }
     }
 
+    fun mediaPlay(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") {
+            mediaSessions[tabId]?.play()
+            GeckoEngineManager.sendVideoCommand("play")
+        }
+    }
+
+    fun mediaPause(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") {
+            mediaSessions[tabId]?.pause()
+            GeckoEngineManager.sendVideoCommand("pause")
+        }
+    }
+
+    fun mediaSeekTo(tabId: String, seconds: Double) {
+        if (!seconds.isFinite() || seconds < 0.0) return
+        SafeUtils.safeRun("TabSessionManager") {
+            val sentToScript = GeckoEngineManager.sendVideoCommand("seek_to", seconds)
+            if (!sentToScript) {
+                mediaSessions[tabId]?.seekTo(seconds, false)
+            }
+        }
+    }
+
+    fun mediaSeekBy(tabId: String, deltaSeconds: Double, fallbackCurrentSec: Double) {
+        if (!deltaSeconds.isFinite()) return
+        SafeUtils.safeRun("TabSessionManager") {
+            val sentToScript = GeckoEngineManager.sendVideoCommand("seek_by", deltaSeconds)
+            if (!sentToScript) {
+                val target = (fallbackCurrentSec + deltaSeconds).coerceAtLeast(0.0)
+                mediaSessions[tabId]?.seekTo(target, false)
+            }
+        }
+    }
+
+    fun mediaNextTrack(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") {
+            val sent = GeckoEngineManager.sendVideoCommand("next_track")
+            if (!sent) mediaSessions[tabId]?.nextTrack()
+        }
+    }
+
+    fun mediaPreviousTrack(tabId: String) {
+        SafeUtils.safeRun("TabSessionManager") {
+            val sent = GeckoEngineManager.sendVideoCommand("prev_track")
+            if (!sent) mediaSessions[tabId]?.previousTrack()
+        }
+    }
+
     fun goBack(tabId: String) {
         SafeUtils.safeRun("TabSessionManager") {
+            val slipped = slippedVideoRedirectByTab.remove(tabId)
+            if (slipped != null) {
+                if (PopupBlockerPolicy.rememberRedirectDomainForSite(slipped.sourceHost, slipped.slippedHost)) {
+                    callbacks.onRememberRedirectAdDomain(slipped.sourceHost, slipped.slippedHost)
+                }
+                if (slipped.playbackTimeSec > 0.0) {
+                    pendingVideoRestoreByTab[tabId] = slipped.sourceUrl to slipped.playbackTimeSec
+                }
+                val session = sessions[tabId]
+                val tab = callbacks.currentTab(tabId)
+                if (session != null) {
+                    if (tab?.canGoBack == true) {
+                        session.goBack()
+                    } else {
+                        session.loadUri(slipped.sourceUrl)
+                    }
+                    return@safeRun
+                }
+            }
             val tab = callbacks.currentTab(tabId)
             if (tab?.isPopupTab == true) {
                 val nextDepth = ((popupUserNavDepthByTab[tabId] ?: 0) - 1).coerceAtLeast(0)
@@ -342,6 +462,7 @@ class TabSessionManager(
         pendingPopupUserNavByTab.remove(tabId)
         dohRetriedUrlsByTab.remove(tabId)
         wwwRetriedUrlsByTab.remove(tabId)
+        followedStubRedirectsByTab.remove(tabId)
         SafeUtils.safeRun("TabSessionManager") {
             session?.close()
         }
@@ -539,12 +660,33 @@ class TabSessionManager(
                         }
                     }
 
+                    // Unwrap known redirect wrappers (such as google.com/url) before loading so
+                    // navigation goes straight to the clean destination without a dead 302 stub or extra history hop.
+                    if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
+                        RedirectResolver.isKnownRedirectWrapperUrl(uri)
+                    ) {
+                        val unwrapped = RedirectResolver.unwrapKnownRedirectUrl(uri)
+                        if (!unwrapped.isNullOrBlank() && unwrapped != uri) {
+                            val siteRule = callbacks.siteRuleForUrl(unwrapped)
+                            val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
+                            val normalized = prepareUrl(unwrapped, desktop)
+                            applyPolicyToSession(tabId, isPrivate, session, normalized, desktop)
+                            val loader = GeckoSession.Loader().uri(normalized)
+                            if (request.isRedirect || RedirectResolver.isKnownRedirectWrapperUrl(currentPageUrl)) {
+                                loader.flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY)
+                            }
+                            session.load(loader)
+                            return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
+
                     // New-window requests (target=_blank / window.open)
                     if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                        val effectiveNewUri = RedirectResolver.unwrapKnownRedirectUrl(uri) ?: uri
                         when (
                             val popupDecision = PopupBlockerPolicy.evaluateNewWindow(
                                 sourcePageUrl = currentPageUrl,
-                                targetUrl = uri,
+                                targetUrl = effectiveNewUri,
                                 hasUserGesture = request.hasUserGesture,
                                 blockPopupsEnabled = settings.blockPopupsEnabled,
                                 allowedSites = settings.popupAllowedSites,
@@ -568,6 +710,7 @@ class TabSessionManager(
                         !GoogleDomainPolicy.isYoutubeHost(uri)
                     ) {
                         // Block same-tab ad/popunder redirect hijacks on general websites
+                        val latestTap = GeckoEngineManager.latestUserTapContext()
                         if (PopupBlockerPolicy.shouldBlockSameTabAdRedirect(
                                 currentPageUrl = currentPageUrl,
                                 targetUrl = uri,
@@ -575,9 +718,17 @@ class TabSessionManager(
                                 isRedirect = request.isRedirect,
                                 blockPopupsEnabled = settings.blockPopupsEnabled,
                                 allowedSites = settings.popupAllowedSites,
-                                lastTap = GeckoEngineManager.latestUserTapContext()
+                                lastTap = latestTap
                             )
                         ) {
+                            if (latestTap != null && latestTap.isVideoPlayerTap) {
+                                val targetHost = PopupBlockerPolicy.canonicalSiteHost(uri)
+                                if (sourceHost.isNotBlank() && targetHost.isNotBlank() &&
+                                    PopupBlockerPolicy.rememberRedirectDomainForSite(sourceHost, targetHost)
+                                ) {
+                                    callbacks.onRememberRedirectAdDomain(sourceHost, targetHost)
+                                }
+                            }
                             callbacks.onPopupBlocked(tabId, sourceHost, uri, BlockedPopupReason.AD_DOMAIN)
                             trySmartPopupBypass(tabId, session, currentPageUrl, uri)
                             return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
@@ -667,6 +818,35 @@ class TabSessionManager(
                     val previousCommitted = lastCommittedUrlByTab[tabId]
                     val urlChanged = previousCommitted != cleanUrl
                     if (urlChanged) {
+                        val recentTap = GeckoEngineManager.latestUserTapContext()
+                        val now = System.currentTimeMillis()
+                        if (!previousCommitted.isNullOrBlank() &&
+                            UrlUtils.isHttpOrHttps(previousCommitted) &&
+                            UrlUtils.isHttpOrHttps(cleanUrl) &&
+                            !GoogleDomainPolicy.isYoutubeHost(previousCommitted) &&
+                            !PopupBlockerPolicy.isSameSite(previousCommitted, cleanUrl) &&
+                            !PopupBlockerPolicy.isTrustedAuthOrPaymentUrl(cleanUrl) &&
+                            recentTap != null &&
+                            recentTap.isVideoPlayerTap &&
+                            (now - recentTap.timestampMs) in 0..3500L
+                        ) {
+                            val srcHost = PopupBlockerPolicy.canonicalSiteHost(previousCommitted)
+                            val dstHost = PopupBlockerPolicy.canonicalSiteHost(cleanUrl)
+                            if (srcHost.isNotBlank() && dstHost.isNotBlank()) {
+                                slippedVideoRedirectByTab[tabId] = SlippedVideoRedirect(
+                                    sourceUrl = previousCommitted,
+                                    sourceHost = srcHost,
+                                    slippedHost = dstHost,
+                                    playbackTimeSec = recentTap.videoCurrentTimeSec
+                                )
+                            }
+                        } else if (PopupBlockerPolicy.isSameSite(
+                                slippedVideoRedirectByTab[tabId]?.sourceUrl.orEmpty(),
+                                cleanUrl
+                            )
+                        ) {
+                            slippedVideoRedirectByTab.remove(tabId)
+                        }
                         lastCommittedUrlByTab[tabId] = cleanUrl
                         if (titleMatchedUrlByTab[tabId] != cleanUrl) {
                             titleMatchedUrlByTab.remove(tabId)
@@ -687,7 +867,10 @@ class TabSessionManager(
                     callbacks.onTabMetaUpdated(tabId) {
                         it.copy(isSecure = cleanUrl.startsWith("https://", ignoreCase = true))
                     }
-                    if (!isPrivate && UrlUtils.isHttpOrHttps(cleanUrl)) {
+                    if (!isPrivate &&
+                        UrlUtils.isHttpOrHttps(cleanUrl) &&
+                        !RedirectResolver.isKnownRedirectWrapperUrl(cleanUrl)
+                    ) {
                         val safeTitle = if (titleMatchedUrlByTab[tabId] == cleanUrl) {
                             callbacks.currentTab(tabId)?.title?.takeIf { it.isNotBlank() }
                                 ?: UrlUtils.extractHost(cleanUrl).ifBlank { cleanUrl }
@@ -937,6 +1120,18 @@ class TabSessionManager(
                         wwwRetriedUrlsByTab.remove(tabId)
                     }
                     val currentUrl = callbacks.currentTab(tabId)?.url.orEmpty()
+                    val pendingRestore = pendingVideoRestoreByTab[tabId]
+                    if (success && pendingRestore != null &&
+                        PopupBlockerPolicy.isSameSite(pendingRestore.first, currentUrl)
+                    ) {
+                        pendingVideoRestoreByTab.remove(tabId)
+                        val restoreSec = pendingRestore.second
+                        if (restoreSec > 0.0) {
+                            mainHandler.postDelayed({
+                                GeckoEngineManager.sendVideoCommand("restore_time", restoreSec)
+                            }, 450L)
+                        }
+                    }
                     if (!isPrivate && currentUrl.isNotBlank()) {
                         val rule = callbacks.siteRuleForUrl(currentUrl)
                         if (rule != null && !rule.cookiesAllowed) {
@@ -1436,6 +1631,11 @@ class TabSessionManager(
                             isPlaying = true
                         )
                     )
+                    callbacks.onMediaPlaybackUpdated(
+                        tabId = tabId,
+                        title = tab?.title,
+                        isPlaying = true
+                    )
                 }
             }
 
@@ -1445,6 +1645,7 @@ class TabSessionManager(
                     if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
                         MediaPlaybackBridge.stopService(context)
                     }
+                    callbacks.onMediaPlaybackUpdated(tabId = tabId, isPlaying = false, deactivated = true)
                 }
             }
 
@@ -1468,6 +1669,7 @@ class TabSessionManager(
                             isActive = true
                         )
                     )
+                    callbacks.onMediaPlaybackUpdated(tabId = tabId, title = title)
                 }
             }
 
@@ -1479,6 +1681,7 @@ class TabSessionManager(
                         context,
                         MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = true, isActive = true)
                     )
+                    callbacks.onMediaPlaybackUpdated(tabId = tabId, isPlaying = true)
                 }
             }
 
@@ -1492,6 +1695,7 @@ class TabSessionManager(
                             MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = false, isActive = true)
                         )
                     }
+                    callbacks.onMediaPlaybackUpdated(tabId = tabId, isPlaying = false)
                 }
             }
 
@@ -1500,6 +1704,44 @@ class TabSessionManager(
                     if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
                         MediaPlaybackBridge.stopService(context)
                     }
+                    callbacks.onMediaPlaybackUpdated(tabId = tabId, isPlaying = false, deactivated = true)
+                }
+            }
+
+            override fun onPositionState(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                state: MediaSession.PositionState
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val dur = state.duration.takeIf { it.isFinite() && it > 0.0 }
+                    val pos = state.position.takeIf { it.isFinite() && it >= 0.0 }
+                    val rate = state.playbackRate.toFloat().takeIf { it.isFinite() && it > 0f }
+                    callbacks.onMediaPlaybackUpdated(
+                        tabId = tabId,
+                        durationSec = dur,
+                        positionSec = pos,
+                        playbackRate = rate,
+                        canSeek = dur != null && dur > 0.0
+                    )
+                }
+            }
+
+            override fun onFeatures(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                features: Long
+            ) {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val hasNext = (features and MediaSession.Feature.NEXT_TRACK) != 0L
+                    val hasPrev = (features and MediaSession.Feature.PREVIOUS_TRACK) != 0L
+                    val canSeek = (features and MediaSession.Feature.SEEK_TO) != 0L
+                    callbacks.onMediaPlaybackUpdated(
+                        tabId = tabId,
+                        hasNext = hasNext,
+                        hasPrevious = hasPrev,
+                        canSeek = canSeek
+                    )
                 }
             }
 

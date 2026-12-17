@@ -12,6 +12,8 @@ import com.example.BuildConfig
 import com.example.ColdStartOpeningTracker
 import com.example.LumaApplication
 import com.example.core.AddressBarFocusPolicy
+import com.example.core.AddressBarScrollPolicy
+import com.example.core.AddressBarScrollState
 import com.example.core.AddressBarState
 import com.example.core.AstronomyCalculator
 import com.example.core.AstronomySnapshot
@@ -24,6 +26,7 @@ import com.example.core.ExternalAppBlockNotice
 import com.example.core.FullscreenState
 import com.example.core.FullscreenStateMachine
 import com.example.core.FullscreenTransition
+import com.example.core.FullscreenVideoState
 import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
 import com.example.core.LumaThemeMode
@@ -49,6 +52,9 @@ import com.example.data.UrlSuggestion
 import com.example.engine.AddonInfo
 import com.example.engine.AndroidPermRequest
 import com.example.engine.ContextMenuRequest
+import com.example.engine.DownloadLiveMetrics
+import com.example.engine.DownloadManagerEngine
+import com.example.engine.DownloadRequestMeta
 import com.example.engine.DownloadStreamer
 import com.example.engine.EngineStatus
 import com.example.engine.ExternalSchemeHandler
@@ -64,6 +70,7 @@ import com.example.update.AppUpdateState
 import com.example.update.AppUpdater
 import com.example.update.ReleaseAssetInfo
 import com.example.update.ReleaseCheckOutcome
+import com.example.update.UpdateEntryPromptPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -156,8 +163,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _fullscreenState = MutableStateFlow(FullscreenState())
     val fullscreenState: StateFlow<FullscreenState> = _fullscreenState.asStateFlow()
 
+    private val _fullscreenVideoState = MutableStateFlow(FullscreenVideoState())
+    val fullscreenVideoState: StateFlow<FullscreenVideoState> = _fullscreenVideoState.asStateFlow()
+
     private val _fullscreenEffectEvents = MutableSharedFlow<FullscreenTransition>(extraBufferCapacity = 8)
     val fullscreenEffectEvents = _fullscreenEffectEvents.asSharedFlow()
+
+    private var addressBarScrollState = AddressBarScrollState()
 
     private val _addressBarVisible = MutableStateFlow(true)
     val addressBarVisible: StateFlow<Boolean> = _addressBarVisible.asStateFlow()
@@ -210,8 +222,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
 
-    private val _updateAvailableEvent = MutableSharedFlow<ReleaseAssetInfo>(extraBufferCapacity = 1)
-    val updateAvailableEvent = _updateAvailableEvent.asSharedFlow()
+    private val _entryUpdatePromptRelease = MutableStateFlow<ReleaseAssetInfo?>(null)
+    val entryUpdatePromptRelease: StateFlow<ReleaseAssetInfo?> = _entryUpdatePromptRelease.asStateFlow()
+
+    private val isColdStartSession: Boolean = !ColdStartOpeningTracker.hasPlayedOpening
+    private var entryPromptDismissedThisSession: Boolean = false
+    private var lastUpdatePromptDismissedMs: Long = 0L
+    private var pendingEntryUpdateRelease: ReleaseAssetInfo? = null
 
     private val _blockedPopupsByTab = MutableStateFlow<Map<String, List<BlockedPopupEntry>>>(emptyMap())
     val blockedPopupsByTab: StateFlow<Map<String, List<BlockedPopupEntry>>> = _blockedPopupsByTab.asStateFlow()
@@ -219,12 +236,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _externalAppNotice = MutableStateFlow<ExternalAppBlockNotice?>(null)
     val externalAppNotice: StateFlow<ExternalAppBlockNotice?> = _externalAppNotice.asStateFlow()
 
+    val downloadMetrics: StateFlow<Map<Long, DownloadLiveMetrics>> = DownloadManagerEngine.liveMetrics
+
     private var lastReleaseAsset: ReleaseAssetInfo? = null
     private var updateDownloadJob: Job? = null
     private var updateDownloadCancelFlag: AtomicBoolean? = null
 
     private var geckoViewRef: WeakReference<GeckoView>? = null
-    private var lastScrollY: Int = 0
     private var suggestionJob: Job? = null
 
     val sessionManager = TabSessionManager(
@@ -247,6 +265,63 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         it.copy(blockedTrackersCount = it.blockedTrackersCount + 1)
                     }
                 }
+            }
+        }
+        GeckoEngineManager.onVideoStateListener = { json ->
+            viewModelScope.launch {
+                val tab = activeTab() ?: return@launch
+                if (tab.isHomepage) return@launch
+                val msgUrl = json.optString("pageUrl", "")
+                val msgHost = PopupBlockerPolicy.canonicalSiteHost(msgUrl)
+                val tabHost = PopupBlockerPolicy.canonicalSiteHost(tab.url)
+                if (msgHost.isNotBlank() && tabHost.isNotBlank() && msgHost != tabHost) {
+                    return@launch
+                }
+                _fullscreenVideoState.value = FullscreenVideoState.fromBridgeJson(
+                    json = json,
+                    tabId = tab.id,
+                    fallbackTitle = tab.title,
+                    previous = _fullscreenVideoState.value
+                )
+            }
+        }
+        GeckoEngineManager.onPageScrollMetricsListener = { pageUrl, scrollHeight, viewportHeight, _ ->
+            viewModelScope.launch {
+                val tab = activeTab() ?: return@launch
+                if (tab.isHomepage) return@launch
+                val msgHost = PopupBlockerPolicy.canonicalSiteHost(pageUrl)
+                val tabHost = PopupBlockerPolicy.canonicalSiteHost(tab.url)
+                if (msgHost.isNotBlank() && tabHost.isNotBlank() && msgHost != tabHost) {
+                    return@launch
+                }
+                applyAddressBarScrollState(
+                    AddressBarScrollPolicy.onPageMetrics(
+                        current = addressBarScrollState,
+                        scrollHeightPx = scrollHeight,
+                        viewportHeightPx = viewportHeight
+                    )
+                )
+            }
+        }
+        GeckoEngineManager.onRedirectStubDetectedListener = { pageUrl, targetUrl ->
+            viewModelScope.launch {
+                val tab = _clusterState.value.tabs.firstOrNull {
+                    !it.isHomepage && it.url.equals(pageUrl, ignoreCase = true)
+                } ?: activeTab()?.takeIf { !it.isHomepage } ?: return@launch
+                sessionManager.handleRedirectStubDetected(tab.id, pageUrl, targetUrl)
+            }
+        }
+        DownloadManagerEngine.recoverInterruptedDownloads(repository)
+        viewModelScope.launch(Dispatchers.IO) {
+            PopupBlockerPolicy.loadRememberedRedirectDomains(settingsStore.getRememberedRedirectAdDomains())
+            lastUpdatePromptDismissedMs = settingsStore.getLastUpdatePromptDismissedMs()
+            viewModelScope.launch { evaluateEntryUpdatePrompt() }
+        }
+        viewModelScope.launch {
+            combine(_openingFinished, homeReady, _settings) { opened, ready, latestSettings ->
+                Triple(opened, ready, latestSettings.entryUpdatePromptsEnabled)
+            }.collect {
+                evaluateEntryUpdatePrompt()
             }
         }
         viewModelScope.launch {
@@ -306,10 +381,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             AppUpdater.cleanupStaleUpdateFiles(app)
         }
         viewModelScope.launch {
-            delay(2600L)
+            delay(2200L)
             val lastCheck = settingsStore.getLastUpdateCheckMs()
             val now = System.currentTimeMillis()
-            if (now - lastCheck >= AppUpdater.AUTO_CHECK_INTERVAL_MS) {
+            if (UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(lastCheck, now)) {
                 checkForUpdates(userInitiated = false)
             }
         }
@@ -384,8 +459,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, prepared)
-        _addressBarVisible.value = true
-        _isScrollAtTop.value = true
+        resetAddressBarScroll()
         updateTab(tab.id) {
             it.copy(
                 url = prepared,
@@ -434,8 +508,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onHomepageShown()
-        _addressBarVisible.value = true
-        _isScrollAtTop.value = true
+        resetAddressBarScroll()
         persistNormalTabs()
     }
 
@@ -455,7 +528,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onHomepageShown()
-        _addressBarVisible.value = true
+        resetAddressBarScroll()
         _activePanel.value = ActivePanel.None
         sessionManager.setActiveTab(newId)
         persistNormalTabs()
@@ -477,7 +550,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onHomepageShown()
-        _addressBarVisible.value = true
+        resetAddressBarScroll()
         _activePanel.value = ActivePanel.None
         sessionManager.setActiveTab(newId)
         persistNormalTabs()
@@ -498,7 +571,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onExplicitNewBlankTab(_addressBar.value)
-        _addressBarVisible.value = true
+        resetAddressBarScroll()
         _activePanel.value = ActivePanel.None
         sessionManager.setActiveTab(newId)
         persistNormalTabs()
@@ -534,8 +607,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, next.url)
         }
-        _addressBarVisible.value = true
-        _isScrollAtTop.value = true
+        resetAddressBarScroll()
+        _fullscreenVideoState.value = FullscreenVideoState()
         _activePanel.value = ActivePanel.None
         _showFindBar.value = false
         sessionManager.setActiveTab(tabId)
@@ -654,6 +727,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleGroupCollapsed(groupId: String) {
         _clusterState.value = TabGroupManager.toggleGroupCollapsed(_clusterState.value, groupId)
+        onConfigurationOrKeyboardChanged()
         persistNormalTabs()
     }
 
@@ -691,7 +765,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, active.url)
             }
-            _addressBarVisible.value = true
+            resetAddressBarScroll()
+            _fullscreenVideoState.value = FullscreenVideoState()
             sessionManager.setActiveTab(next.activeTabId)
             if (active != null && !active.isHomepage && sessionManager.getExistingSession(active.id) == null) {
                 loadUrlWhenSettingsReady(active, active.url, setActive = true)
@@ -822,6 +897,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 return true
             }
         }
+        val (afterBackScroll, consumedByBarReveal) = AddressBarScrollPolicy.onBackPressed(
+            current = addressBarScrollState,
+            isHomepage = tab.isHomepage,
+            isFullscreen = _fullscreenState.value.isFullscreen
+        )
+        if (consumedByBarReveal) {
+            applyAddressBarScrollState(afterBackScroll)
+            return true
+        }
         if (!tab.isHomepage) {
             if (tab.canGoBack) {
                 sessionManager.goBack(tab.id)
@@ -923,13 +1007,41 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun downloadDirectLink(url: String) {
-        GeckoEngineManager.fetchUrlForDownload(
+        val referer = activeTab()?.takeIf { !it.isHomepage }?.url.orEmpty()
+        DownloadManagerEngine.startUrlDownload(
             context = app,
-            settings = settings.value,
-            url = url,
-            onResponse = { response -> onDownloadResponse(response) },
-            onError = { msg -> showToast(msg) }
+            repository = repository,
+            request = DownloadRequestMeta(
+                url = url,
+                referer = referer,
+                userAgent = GeckoEngineManager.getDefaultMobileUserAgent()
+            ),
+            onStatusMessage = ::showToast
         )
+    }
+
+    fun pauseDownload(downloadId: Long) {
+        DownloadManagerEngine.pause(app, repository, downloadId)
+    }
+
+    fun resumeDownload(downloadId: Long) {
+        DownloadManagerEngine.resume(app, repository, downloadId, ::showToast)
+    }
+
+    fun cancelDownload(downloadId: Long) {
+        DownloadManagerEngine.cancel(app, repository, downloadId)
+    }
+
+    fun retryDownload(downloadId: Long) {
+        DownloadManagerEngine.retry(app, repository, downloadId, ::showToast)
+    }
+
+    fun deleteDownload(downloadId: Long) {
+        DownloadManagerEngine.deleteAndCleanup(app, repository, downloadId)
+    }
+
+    fun clearDownloads() {
+        DownloadManagerEngine.clearAllAndCleanup(app, repository)
     }
 
     // Panels & Shortcuts
@@ -1048,6 +1160,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsStore.setBlockPopupsEnabled(enabled) }
     }
 
+    fun setEntryUpdatePromptsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setEntryUpdatePromptsEnabled(enabled) }
+        if (!enabled) {
+            _entryUpdatePromptRelease.value = null
+        }
+    }
+
     fun allowPopupsForSite(rawHostOrUrl: String) {
         val host = PopupBlockerPolicy.canonicalSiteHost(rawHostOrUrl)
         if (host.isBlank()) return
@@ -1148,9 +1267,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (outcome.release.isUpdateAvailable) {
                         _updateState.value = AppUpdateState.Available(outcome.release)
                         if (!userInitiated) {
-                            _updateAvailableEvent.tryEmit(outcome.release)
+                            pendingEntryUpdateRelease = outcome.release
+                            evaluateEntryUpdatePrompt()
                         }
                     } else {
+                        pendingEntryUpdateRelease = null
+                        _entryUpdatePromptRelease.value = null
                         _updateState.value = AppUpdateState.UpToDate(System.currentTimeMillis())
                     }
                 }
@@ -1162,6 +1284,48 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
+        }
+    }
+
+    private fun evaluateEntryUpdatePrompt() {
+        val release = pendingEntryUpdateRelease
+        val shouldShow = UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+            promptsEnabled = _settings.value.entryUpdatePromptsEnabled,
+            isColdStart = isColdStartSession,
+            openingFinished = _openingFinished.value,
+            homeReady = homeReady.value,
+            release = release,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            dismissedThisSession = entryPromptDismissedThisSession,
+            lastDismissedMs = lastUpdatePromptDismissedMs,
+            nowMs = System.currentTimeMillis()
+        )
+        _entryUpdatePromptRelease.value = if (shouldShow) release else null
+    }
+
+    fun onEntryUpdateDownloadNow() {
+        entryPromptDismissedThisSession = true
+        val release = _entryUpdatePromptRelease.value ?: pendingEntryUpdateRelease
+        _entryUpdatePromptRelease.value = null
+        if (release != null) {
+            lastReleaseAsset = release
+            if (_updateState.value !is AppUpdateState.Downloading &&
+                _updateState.value !is AppUpdateState.ReadyToInstall
+            ) {
+                _updateState.value = AppUpdateState.Available(release)
+            }
+        }
+        _showUpdateDialog.value = true
+        startUpdateDownload()
+    }
+
+    fun onEntryUpdateLater() {
+        entryPromptDismissedThisSession = true
+        _entryUpdatePromptRelease.value = null
+        val now = System.currentTimeMillis()
+        lastUpdatePromptDismissedMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.setLastUpdatePromptDismissedMs(now)
         }
     }
 
@@ -1334,10 +1498,102 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _fullscreenEffectEvents.tryEmit(transition)
     }
 
+    // URL bar scroll & reveal controls
+    private fun applyAddressBarScrollState(next: AddressBarScrollState) {
+        addressBarScrollState = next
+        _addressBarVisible.value = next.isVisible
+        _isScrollAtTop.value = next.isScrollAtTop
+    }
+
+    fun revealAddressBar() {
+        applyAddressBarScrollState(AddressBarScrollPolicy.onOverscrollOrUpwardGesture(addressBarScrollState))
+    }
+
+    fun onBottomEdgeRevealAddressBar() {
+        applyAddressBarScrollState(AddressBarScrollPolicy.onBottomEdgeReveal(addressBarScrollState))
+    }
+
+    fun onConfigurationOrKeyboardChanged() {
+        applyAddressBarScrollState(AddressBarScrollPolicy.revealPreservingMetrics(addressBarScrollState))
+    }
+
+    private fun resetAddressBarScroll() {
+        applyAddressBarScrollState(AddressBarScrollPolicy.resetForNavigationOrTabSwitch())
+    }
+
+    // Fullscreen video controls (smart skip unsupported)
+    fun toggleFullscreenVideoPlayPause() {
+        val tabId = _fullscreenState.value.fullscreenTabId ?: _clusterState.value.activeTabId ?: return
+        val cur = _fullscreenVideoState.value
+        if (cur.isPlaying) {
+            sessionManager.mediaPause(tabId)
+            _fullscreenVideoState.value = cur.copy(isPlaying = false)
+        } else {
+            sessionManager.mediaPlay(tabId)
+            _fullscreenVideoState.value = cur.copy(isPlaying = true)
+        }
+    }
+
+    fun seekFullscreenVideoTo(seconds: Double) {
+        val tabId = _fullscreenState.value.fullscreenTabId ?: _clusterState.value.activeTabId ?: return
+        val cur = _fullscreenVideoState.value
+        if (!cur.showSeekBar) return
+        val clamped = seconds.coerceIn(0.0, cur.durationSec.coerceAtLeast(0.0))
+        sessionManager.mediaSeekTo(tabId, clamped)
+        _fullscreenVideoState.value = cur.copy(currentTimeSec = clamped)
+    }
+
+    fun seekFullscreenVideoBy(deltaSeconds: Double) {
+        val tabId = _fullscreenState.value.fullscreenTabId ?: _clusterState.value.activeTabId ?: return
+        val cur = _fullscreenVideoState.value
+        if (!cur.showDoubleTapSeek) return
+        val target = (cur.currentTimeSec + deltaSeconds).coerceIn(0.0, cur.durationSec.coerceAtLeast(0.0))
+        sessionManager.mediaSeekBy(tabId, deltaSeconds, cur.currentTimeSec)
+        _fullscreenVideoState.value = cur.copy(currentTimeSec = target)
+    }
+
+    fun setFullscreenVideoRate(rate: Float) {
+        val cur = _fullscreenVideoState.value
+        if (!cur.showSpeedControl) return
+        val clamped = rate.coerceIn(0.25f, 3.0f)
+        GeckoEngineManager.sendVideoCommand("set_rate", clamped.toDouble())
+        _fullscreenVideoState.value = cur.copy(playbackRate = clamped)
+    }
+
+    fun selectFullscreenVideoQuality(qualityId: String) {
+        val cur = _fullscreenVideoState.value
+        if (!cur.showQualityControl) return
+        if (cur.qualities.none { it.id == qualityId }) return
+        GeckoEngineManager.sendVideoCommand("set_quality", qualityId = qualityId)
+        _fullscreenVideoState.value = cur.copy(activeQualityId = qualityId, adaptiveQualityNote = "")
+    }
+
+    fun nextFullscreenVideo() {
+        val tabId = _fullscreenState.value.fullscreenTabId ?: _clusterState.value.activeTabId ?: return
+        if (!_fullscreenVideoState.value.showNextControl) return
+        sessionManager.mediaNextTrack(tabId)
+    }
+
+    fun previousFullscreenVideo() {
+        val tabId = _fullscreenState.value.fullscreenTabId ?: _clusterState.value.activeTabId ?: return
+        if (!_fullscreenVideoState.value.showPreviousControl) return
+        sessionManager.mediaPreviousTrack(tabId)
+    }
+
+    fun setFullscreenVideoControlsLocked(locked: Boolean) {
+        _fullscreenVideoState.value = _fullscreenVideoState.value.copy(isControlsLocked = locked)
+    }
+
     private fun exitFullscreen(reducer: (FullscreenState) -> FullscreenTransition) {
+        val wasFullscreen = _fullscreenState.value.isFullscreen
         val transition = reducer(_fullscreenState.value)
         _fullscreenState.value = transition.state
         _fullscreenEffectEvents.tryEmit(transition)
+        if (wasFullscreen && !transition.state.isFullscreen) {
+            GeckoEngineManager.notifyFullscreenState(false)
+            _fullscreenVideoState.value = _fullscreenVideoState.value.copy(isControlsLocked = false)
+            onConfigurationOrKeyboardChanged()
+        }
     }
 
     private fun captureActiveThumbnail() {
@@ -1433,6 +1689,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             suggestionJob?.cancel()
             _suggestions.value = emptyList()
             _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, url)
+            if (wasTab == null || wasTab.url != url) {
+                resetAddressBarScroll()
+            }
         }
         persistNormalTabs()
     }
@@ -1456,6 +1715,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, url)
+        resetAddressBarScroll()
         val newTab = next.tabs.firstOrNull { it.id == newId }
         if (newTab != null) {
             sessionManager.attachPrecreatedSession(newTab, session)
@@ -1473,6 +1733,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
         _fullscreenState.value = transition.state
         _fullscreenEffectEvents.tryEmit(transition)
+        GeckoEngineManager.notifyFullscreenState(transition.state.isFullscreen)
+        if (transition.state.isFullscreen) {
+            val tab = currentTab(tabId)
+            val url = tab?.url.orEmpty()
+            val cur = _fullscreenVideoState.value
+            _fullscreenVideoState.value = cur.copy(
+                tabId = tabId,
+                pageUrl = url,
+                title = tab?.title.orEmpty().ifBlank { cur.title },
+                isYoutubeHost = GoogleDomainPolicy.isYoutubeHost(url),
+                isControlsLocked = false
+            )
+            GeckoEngineManager.sendVideoCommand("request_state")
+        } else {
+            _fullscreenVideoState.value = _fullscreenVideoState.value.copy(isControlsLocked = false)
+            onConfigurationOrKeyboardChanged()
+        }
     }
 
     override fun onVideoAspectReported(tabId: String, width: Int, height: Int) {
@@ -1490,16 +1767,72 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onScrollDelta(tabId: String, scrollY: Int) {
-        if (_fullscreenState.value.isFullscreen) return
-        _isScrollAtTop.value = scrollY <= 4
-        val delta = scrollY - lastScrollY
-        lastScrollY = scrollY
-        if (scrollY <= 12) {
-            _addressBarVisible.value = true
-        } else if (delta > 18) {
-            _addressBarVisible.value = false
-        } else if (delta < -14) {
-            _addressBarVisible.value = true
+        if (!isActiveTab(tabId)) return
+        applyAddressBarScrollState(
+            AddressBarScrollPolicy.onScroll(
+                current = addressBarScrollState,
+                scrollY = scrollY,
+                isFullscreen = _fullscreenState.value.isFullscreen
+            )
+        )
+    }
+
+    override fun onMediaPlaybackUpdated(
+        tabId: String,
+        title: String?,
+        isPlaying: Boolean?,
+        durationSec: Double?,
+        positionSec: Double?,
+        playbackRate: Float?,
+        hasNext: Boolean?,
+        hasPrevious: Boolean?,
+        canSeek: Boolean?,
+        deactivated: Boolean
+    ) {
+        if (!isActiveTab(tabId) && _fullscreenState.value.fullscreenTabId != tabId) return
+        val cur = _fullscreenVideoState.value
+        if (deactivated) {
+            if (cur.tabId == tabId) {
+                _fullscreenVideoState.value = cur.copy(
+                    hasActiveVideo = false,
+                    isPlaying = false,
+                    isControlsLocked = false
+                )
+            }
+            return
+        }
+        val tab = currentTab(tabId)
+        val url = tab?.url.orEmpty().ifBlank { cur.pageUrl }
+        val nextDuration = durationSec?.takeIf { it.isFinite() && it > 0.0 } ?: cur.durationSec
+        val nextIsLive = if (durationSec != null) (!durationSec.isFinite() || durationSec <= 0.0) else cur.isLive
+        val nextCanSeek = when {
+            nextIsLive || nextDuration <= 0.0 -> false
+            canSeek != null -> canSeek
+            else -> cur.canSeek
+        }
+        _fullscreenVideoState.value = cur.copy(
+            tabId = tabId,
+            pageUrl = url,
+            title = title?.takeIf { it.isNotBlank() } ?: cur.title.ifBlank { tab?.title.orEmpty() },
+            hasActiveVideo = true,
+            isPlaying = isPlaying ?: cur.isPlaying,
+            isLive = nextIsLive,
+            durationSec = nextDuration,
+            currentTimeSec = positionSec?.takeIf { it.isFinite() && it >= 0.0 } ?: cur.currentTimeSec,
+            playbackRate = playbackRate?.coerceIn(0.25f, 3.0f) ?: cur.playbackRate,
+            canSeek = nextCanSeek,
+            hasNext = hasNext ?: cur.hasNext,
+            hasPrevious = hasPrevious ?: cur.hasPrevious,
+            isYoutubeHost = GoogleDomainPolicy.isYoutubeHost(url),
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    override fun onRememberRedirectAdDomain(sourceHost: String, redirectHost: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.saveRememberedRedirectAdDomains(
+                PopupBlockerPolicy.exportRememberedRedirectDomains()
+            )
         }
     }
 
@@ -1528,11 +1861,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onDownloadResponse(response: WebResponse) {
+        val referer = activeTab()?.takeIf { !it.isHomepage }?.url.orEmpty()
         DownloadStreamer.startResponseDownload(
             context = app,
             repository = repository,
             scope = viewModelScope,
             response = response,
+            referer = referer,
             onStatusMessage = ::showToast
         )
     }
@@ -1572,6 +1907,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         GeckoEngineManager.onAdBlockedListener = null
+        GeckoEngineManager.onVideoStateListener = null
+        GeckoEngineManager.onPageScrollMetricsListener = null
+        GeckoEngineManager.onRedirectStubDetectedListener = null
         sessionManager.closeAllSessions()
         super.onCleared()
     }

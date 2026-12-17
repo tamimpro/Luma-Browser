@@ -116,7 +116,8 @@ data class BrowserSettings(
     val blockPopupsEnabled: Boolean = true,
     val popupAllowedSites: Set<String> = emptySet(),
     val themeMode: LumaThemeMode = LumaThemeMode.DEEP_SPACE,
-    val defaultTextZoomPercent: Int = 100
+    val defaultTextZoomPercent: Int = 100,
+    val entryUpdatePromptsEnabled: Boolean = true
 ) {
     val effectiveDohUri: String
         get() = when (dohProvider) {

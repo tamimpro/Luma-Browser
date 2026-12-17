@@ -37,7 +37,9 @@ data class UserTapContext(
     val timestampMs: Long,
     val isDownloadTarget: Boolean = false,
     val isAuthOrPaymentTarget: Boolean = false,
-    val targetBlank: Boolean = false
+    val targetBlank: Boolean = false,
+    val isVideoPlayerTap: Boolean = false,
+    val videoCurrentTimeSec: Double = -1.0
 )
 
 sealed interface PopupDecision {
@@ -68,6 +70,57 @@ sealed interface SmartBypassAction {
 object PopupBlockerPolicy {
 
     const val USER_TAP_VALID_WINDOW_MS = 1800L
+    const val VIDEO_TAP_GUARD_WINDOW_MS = 2600L
+
+    private val rememberedRedirectDomainsBySite =
+        java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+
+    fun rememberRedirectDomainForSite(sourceUrlOrHost: String, redirectUrlOrHost: String): Boolean {
+        val sourceHost = canonicalSiteHost(sourceUrlOrHost)
+        val badHost = canonicalSiteHost(redirectUrlOrHost)
+        if (sourceHost.isBlank() || badHost.isBlank()) return false
+        if (sourceHost == badHost || isSameSite(sourceHost, badHost)) return false
+        if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(badHost) || isTrustedAuthOrPaymentUrl(redirectUrlOrHost)) {
+            return false
+        }
+        val set = rememberedRedirectDomainsBySite.computeIfAbsent(sourceHost) {
+            java.util.concurrent.ConcurrentHashMap.newKeySet()
+        }
+        return set.add(badHost)
+    }
+
+    fun isRememberedRedirectDomain(sourceUrlOrHost: String, targetUrlOrHost: String): Boolean {
+        val sourceHost = canonicalSiteHost(sourceUrlOrHost)
+        val targetHost = canonicalSiteHost(targetUrlOrHost)
+        if (sourceHost.isBlank() || targetHost.isBlank()) return false
+        val remembered = rememberedRedirectDomainsBySite[sourceHost] ?: return false
+        return remembered.any { bad ->
+            targetHost == bad || targetHost.endsWith(".$bad")
+        }
+    }
+
+    fun loadRememberedRedirectDomains(encodedPairs: Set<String>) {
+        encodedPairs.forEach { entry ->
+            val sep = entry.indexOf('|')
+            if (sep > 0 && sep < entry.lastIndex) {
+                val src = entry.substring(0, sep)
+                val bad = entry.substring(sep + 1)
+                rememberRedirectDomainForSite(src, bad)
+            }
+        }
+    }
+
+    fun exportRememberedRedirectDomains(): Set<String> {
+        val out = linkedSetOf<String>()
+        rememberedRedirectDomainsBySite.forEach { (src, badSet) ->
+            badSet.forEach { bad -> out.add("$src|$bad") }
+        }
+        return out
+    }
+
+    internal fun clearRememberedRedirectDomainsForTesting() {
+        rememberedRedirectDomainsBySite.clear()
+    }
 
     /**
      * Known ad, in-page push notification, gambling affiliate, popunder, redirect-chain,
@@ -312,6 +365,48 @@ object PopupBlockerPolicy {
         "subid"
     )
 
+    val blockedVideoAdDomains: Set<String> = linkedSetOf(
+        "imasdk.googleapis.com",
+        "pubads.g.doubleclick.net",
+        "securepubads.g.doubleclick.net",
+        "fwmrm.net",
+        "springserve.com",
+        "spotxchange.com",
+        "spotx.tv",
+        "innovid.com",
+        "flashtalking.com",
+        "tremorhub.com",
+        "connatix.com",
+        "aniview.com",
+        "vidazoo.com",
+        "vidoomy.com",
+        "cedexis.com",
+        "lkqd.net",
+        "adap.tv",
+        "liveintent.com",
+        "vast.exoclick.com",
+        "syndication.exosrv.com",
+        "adserver.juicyads.com",
+        "ads.trafficjunky.net",
+        "a.magsrv.com",
+        "s.magsrv.com"
+    )
+
+    private val videoAdTagPathRegex = Regex(
+        """(/(?:ima3\.js|vast(?:\.xml|\.php|/|$)|vmap(?:\.xml|/|$)|vpaid|preroll|midroll|postroll|adtag|gampad/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val mediaPassthroughRegex = Regex(
+        """(\.(?:m3u8|mpd|ts|m4s|m4a|m4v|mp4|webm|mkv|aac|mp3|ogg|opus|vtt|srt|fmp4|cmfv|cmfa)(?:\?|#|$)|/(?:videoplayback\b|hls/|dash/|manifest|chunklist|seg[-_]?\d|segment[-_/]|chunk[-_/])|(?:^|[?&])(?:range|bytestart|byteend)=)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val realDownloadFileExtRegex = Regex(
+        """\.(?:apk|apks|xapk|zip|rar|7z|tar|gz|tgz|bz2|xz|pdf|epub|doc|docx|xls|xlsx|ppt|pptx|csv|iso|img|dmg|exe|msi|deb|rpm|mp4|mkv|webm|mp3|flac|wav|m4a|png|jpg|jpeg|webp|gif|svg)(?:\?|#|$)""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun hostMatches(host: String, domain: String): Boolean {
         return host == domain || host.endsWith(".$domain")
     }
@@ -330,6 +425,33 @@ object PopupBlockerPolicy {
             val clean = canonicalSiteHost(entry)
             clean.isNotBlank() && (canonical == clean || canonical.endsWith(".$clean"))
         }
+    }
+
+    fun isRealDownloadFileUrl(url: String): Boolean {
+        if (!UrlUtils.isHttpOrHttps(url)) return false
+        if (isBlockedAdOrPopupDomain(url)) return false
+        return realDownloadFileExtRegex.containsMatchIn(url)
+    }
+
+    /**
+     * Identifies video ad network tags (IMA SDK, VAST, VMAP, preroll/midroll ad tags)
+     * while strictly protecting googlevideo, YouTube, real media segments, manifests,
+     * Range requests, and real downloadable files.
+     */
+    fun isBlockedVideoAdTagUrl(url: String): Boolean {
+        if (!UrlUtils.isHttpOrHttps(url)) return false
+        val host = GoogleDomainPolicy.normalizeHost(url)
+        if (host.isBlank()) return false
+        if (GoogleDomainPolicy.isYoutubeHost(host) || host == "googlevideo.com" || host.endsWith(".googlevideo.com")) {
+            return false
+        }
+        if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(host)) return false
+        // Never block real media segments, manifests, or byte-range streaming URLs
+        if (mediaPassthroughRegex.containsMatchIn(url) && blockedVideoAdDomains.none { hostMatches(host, it) }) {
+            return false
+        }
+        if (blockedVideoAdDomains.any { hostMatches(host, it) }) return true
+        return videoAdTagPathRegex.containsMatchIn(url)
     }
 
     fun isBlockedAdOrPopupDomain(urlOrHost: String): Boolean {
@@ -427,10 +549,12 @@ object PopupBlockerPolicy {
         lastTap: UserTapContext?,
         nowMs: Long = System.currentTimeMillis()
     ): PopupDecision {
+        val effectiveTarget = RedirectResolver.unwrapKnownRedirectUrl(targetUrl) ?: targetUrl
+
         // Known ad and popunder domains are always blocked as popups regardless of user gesture,
         // unless the user explicitly allowlisted this site's popups.
         val siteAllowed = isSitePopupAllowed(sourcePageUrl, allowedSites)
-        if (isBlockedAdOrPopupDomain(targetUrl) && !siteAllowed) {
+        if ((isBlockedAdOrPopupDomain(targetUrl) || isBlockedAdOrPopupDomain(effectiveTarget)) && !siteAllowed) {
             return PopupDecision.Block(BlockedPopupReason.AD_DOMAIN)
         }
 
@@ -450,13 +574,17 @@ object PopupBlockerPolicy {
             return PopupDecision.Block(BlockedPopupReason.OVERLAY_TRAP)
         }
 
-        // Genuine tap on a visible <a href="..."> link.
+        // Genuine tap on a visible <a href="..."> link (including redirect wrappers like google.com/url).
         if (freshTap != null && freshTap.isVisibleLink && !freshTap.isOverlayTrap) {
-            if (hrefMatchesTarget(freshTap.href, targetUrl)) {
+            if (hrefMatchesTarget(freshTap.href, effectiveTarget) || hrefMatchesTarget(freshTap.href, targetUrl)) {
                 return PopupDecision.Allow
             }
             // User tapped a visible link to one URL, but script hijacked window.open to a different domain.
-            if (freshTap.href.isNotBlank() && !isSameSite(freshTap.href, targetUrl) && !isTrustedAuthOrPaymentUrl(targetUrl)) {
+            val unwrappedHref = RedirectResolver.unwrapKnownRedirectUrl(freshTap.href) ?: freshTap.href
+            if (unwrappedHref.isNotBlank() &&
+                !isSameSite(unwrappedHref, effectiveTarget) &&
+                !isTrustedAuthOrPaymentUrl(effectiveTarget)
+            ) {
                 return PopupDecision.Block(BlockedPopupReason.OVERLAY_TRAP)
             }
             return PopupDecision.Allow
@@ -464,7 +592,10 @@ object PopupBlockerPolicy {
 
         // User tapped a visible interactive button (e.g. "Sign in with Google", payment checkout, same-site tool).
         if (freshTap != null && freshTap.isInteractiveButton && !freshTap.isOverlayTrap) {
-            if (freshTap.isAuthOrPaymentTarget || isTrustedAuthOrPaymentUrl(targetUrl) || isSameSite(sourcePageUrl, targetUrl)) {
+            if (freshTap.isAuthOrPaymentTarget ||
+                isTrustedAuthOrPaymentUrl(effectiveTarget) ||
+                isSameSite(sourcePageUrl, effectiveTarget)
+            ) {
                 return PopupDecision.Allow
             }
             return PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
@@ -473,7 +604,7 @@ object PopupBlockerPolicy {
         // If the content script did not report a tap yet (e.g. fast cold load before script attach),
         // still allow trusted auth/payment popups or same-site user-gesture opens, but block cross-site blind opens.
         if (freshTap == null) {
-            if (isTrustedAuthOrPaymentUrl(targetUrl) || isSameSite(sourcePageUrl, targetUrl)) {
+            if (isTrustedAuthOrPaymentUrl(effectiveTarget) || isSameSite(sourcePageUrl, effectiveTarget)) {
                 return PopupDecision.Allow
             }
             return PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
@@ -485,8 +616,8 @@ object PopupBlockerPolicy {
 
     /**
      * Evaluates whether an in-tab redirect or sub-navigation should be blocked as an ad/popunder hijack.
-     * Distinguishes a real external link tap (where targetUrl matches the remembered tap href) from
-     * an ad redirect or unrelated domain hijack triggered shortly after tapping a real link.
+     * Never breaks legitimate 301/302/303/307/308 redirect chains (such as google.com/url or shortlinks)
+     * to non-ad destinations, and never blocks real file downloads.
      */
     fun shouldBlockSameTabAdRedirect(
         currentPageUrl: String,
@@ -502,32 +633,64 @@ object PopupBlockerPolicy {
         if (isDirectNavigation) return false
         if (isSitePopupAllowed(currentPageUrl, allowedSites)) return false
 
+        val effectiveTarget = RedirectResolver.unwrapKnownRedirectUrl(targetUrl) ?: targetUrl
+
         // Always block known ad/popunder/redirector domains unless user intentionally stayed on that same site.
-        if (isBlockedAdOrPopupDomain(targetUrl)) {
-            if (!isRedirect && isSameSite(currentPageUrl, targetUrl)) return false
+        if (isBlockedAdOrPopupDomain(targetUrl) || isBlockedAdOrPopupDomain(effectiveTarget)) {
+            if (!isRedirect && isSameSite(currentPageUrl, effectiveTarget)) return false
+            return true
+        }
+
+        // Block domains previously learned as same-tab redirect ads for this site.
+        if (!isSameSite(currentPageUrl, effectiveTarget) && isRememberedRedirectDomain(currentPageUrl, effectiveTarget)) {
             return true
         }
 
         // Protect genuine auth/payment flows.
-        if (isTrustedAuthOrPaymentUrl(targetUrl)) return false
+        if (isTrustedAuthOrPaymentUrl(effectiveTarget)) return false
+
+        // Never kill a real 301/302/303/307/308 redirect chain leaving a known redirect wrapper
+        // (such as google.com/url) to a clean non-ad destination.
+        if (isRedirect && RedirectResolver.isKnownRedirectWrapperUrl(currentPageUrl)) {
+            return false
+        }
+
+        // Never block a real download file URL on a non-ad host.
+        if (isRealDownloadFileUrl(effectiveTarget)) {
+            return false
+        }
 
         val freshTap = lastTap?.takeIf {
-            (nowMs - it.timestampMs) in 0..USER_TAP_VALID_WINDOW_MS &&
-                (it.pageUrl.isBlank() || isSameSite(it.pageUrl, currentPageUrl))
+            val windowMs = if (it.isVideoPlayerTap) VIDEO_TAP_GUARD_WINDOW_MS else USER_TAP_VALID_WINDOW_MS
+            (nowMs - it.timestampMs) in 0..windowMs &&
+                (it.pageUrl.isBlank() || isSameSite(it.pageUrl, currentPageUrl) ||
+                    RedirectResolver.isKnownRedirectWrapperUrl(currentPageUrl))
         } ?: return false
 
         if (freshTap.isAuthOrPaymentTarget) return false
 
-        // If the user tapped a real visible non-ad link (e.g. download link or article link),
-        // and the page hijacks same-tab navigation to an unrelated third-party domain that does NOT
-        // match the tapped link or current site, treat it as an ad redirect hijack.
-        if (freshTap.isVisibleLink && freshTap.href.isNotBlank() && !isBlockedAdOrPopupDomain(freshTap.href)) {
-            val matchesRemembered = hrefMatchesTarget(freshTap.href, targetUrl)
-            val staysOnCurrentSite = isSameSite(currentPageUrl, targetUrl)
-            if (!matchesRemembered && !staysOnCurrentSite && (isRedirect || freshTap.isOverlayTrap || freshTap.isDownloadTarget)) {
-                return true
-            }
+        val staysOnCurrentSite = isSameSite(currentPageUrl, effectiveTarget)
+        val matchesRememberedLink = freshTap.isVisibleLink &&
+            freshTap.href.isNotBlank() &&
+            !isBlockedAdOrPopupDomain(freshTap.href) &&
+            (hrefMatchesTarget(freshTap.href, effectiveTarget) || hrefMatchesTarget(freshTap.href, targetUrl))
+
+        // Genuine episode/next/article/search-result link whose visible href matches target navigates normally.
+        if (matchesRememberedLink) return false
+
+        // Tapping Play or the video player area must NEVER hijack the current tab to an unrelated domain.
+        if (freshTap.isVideoPlayerTap && !staysOnCurrentSite) {
+            return true
         }
+
+        // Tapping an invisible overlay trap must NEVER navigate the current tab to another domain.
+        if (freshTap.isOverlayTrap && !staysOnCurrentSite) {
+            return true
+        }
+
+        // Legitimate HTTP 301/302/303/307/308 redirect chains from a real non-overlay visible link
+        // (for example search results, publisher link shorteners, or CDN download hops) must be
+        // allowed to complete to non-ad destinations so tabs never get stranded on a dead 302 page.
         return false
     }
 
@@ -536,7 +699,8 @@ object PopupBlockerPolicy {
      * had actually tapped a real non-ad link or download button underneath so we can navigate the
      * current tab straight to the intended destination on the first tap.
      *
-     * If the tap target itself was an ad or there was no valid real link, stays safely on the page.
+     * Also recovers in the current tab if a blocked popup URL was itself a redirect wrapper
+     * pointing to the user's intended non-ad destination.
      */
     fun resolveSmartBypass(
         sourcePageUrl: String,
@@ -546,46 +710,58 @@ object PopupBlockerPolicy {
     ): SmartBypassAction {
         val freshTap = lastTap?.takeIf {
             (nowMs - it.timestampMs) in 0..USER_TAP_VALID_WINDOW_MS
-        } ?: return SmartBypassAction.StayOnPage
-
-        if (freshTap.pageUrl.isNotBlank() && sourcePageUrl.isNotBlank() && !isSameSite(freshTap.pageUrl, sourcePageUrl)) {
-            return SmartBypassAction.StayOnPage
         }
 
-        if (freshTap.isAuthOrPaymentTarget) {
-            return SmartBypassAction.StayOnPage
+        if (freshTap != null) {
+            if (freshTap.pageUrl.isNotBlank() &&
+                sourcePageUrl.isNotBlank() &&
+                !isSameSite(freshTap.pageUrl, sourcePageUrl) &&
+                !RedirectResolver.isKnownRedirectWrapperUrl(sourcePageUrl)
+            ) {
+                return SmartBypassAction.StayOnPage
+            }
+
+            if (freshTap.isAuthOrPaymentTarget) {
+                return SmartBypassAction.StayOnPage
+            }
+
+            val rawHref = freshTap.href.trim()
+            val rememberedHref = RedirectResolver.unwrapKnownRedirectUrl(rawHref) ?: rawHref
+            if (rememberedHref.isNotBlank() &&
+                UrlUtils.isHttpOrHttps(rememberedHref) &&
+                !isBlockedAdOrPopupDomain(rememberedHref) &&
+                (freshTap.isVisibleLink || freshTap.isDownloadTarget)
+            ) {
+                val sameAsBlocked = rememberedHref.equals(blockedTargetUrl.trim(), ignoreCase = true)
+                val isWrapperRecovery = RedirectResolver.isKnownRedirectWrapperUrl(blockedTargetUrl) ||
+                    RedirectResolver.isKnownRedirectWrapperUrl(rawHref)
+                if (!sameAsBlocked || isWrapperRecovery) {
+                    if (freshTap.isDownloadTarget || !urlsEqualIgnoringFragment(rememberedHref, sourcePageUrl)) {
+                        return SmartBypassAction.NavigateToRememberedLink(
+                            url = rememberedHref,
+                            isDownload = freshTap.isDownloadTarget,
+                            referrerUrl = sourcePageUrl.ifBlank { freshTap.pageUrl }
+                        )
+                    }
+                }
+            }
         }
 
-        val rememberedHref = freshTap.href.trim()
-        if (rememberedHref.isBlank() || !UrlUtils.isHttpOrHttps(rememberedHref)) {
-            return SmartBypassAction.StayOnPage
+        // If a blocked popup target was a redirect wrapper pointing to a clean non-ad URL,
+        // recover by navigating the current tab directly to the unwrapped destination.
+        val unwrappedBlocked = RedirectResolver.unwrapKnownRedirectUrl(blockedTargetUrl)
+        if (!unwrappedBlocked.isNullOrBlank() &&
+            !isBlockedAdOrPopupDomain(unwrappedBlocked) &&
+            !urlsEqualIgnoringFragment(unwrappedBlocked, sourcePageUrl)
+        ) {
+            return SmartBypassAction.NavigateToRememberedLink(
+                url = unwrappedBlocked,
+                isDownload = isRealDownloadFileUrl(unwrappedBlocked),
+                referrerUrl = sourcePageUrl
+            )
         }
 
-        // If the tapped link itself points to an ad/popunder/redirector domain, block and stay on page.
-        if (isBlockedAdOrPopupDomain(rememberedHref)) {
-            return SmartBypassAction.StayOnPage
-        }
-
-        // If the blocked target is already the exact same destination as the remembered href, do not navigate to it.
-        if (rememberedHref.equals(blockedTargetUrl.trim(), ignoreCase = true)) {
-            return SmartBypassAction.StayOnPage
-        }
-
-        // Avoid redundant reload when the remembered link is just the current page anchor (unless it is a download link).
-        if (!freshTap.isDownloadTarget && urlsEqualIgnoringFragment(rememberedHref, sourcePageUrl)) {
-            return SmartBypassAction.StayOnPage
-        }
-
-        // Require either a visible real link or a real download link found directly under an overlay trap.
-        if (!freshTap.isVisibleLink && !freshTap.isDownloadTarget) {
-            return SmartBypassAction.StayOnPage
-        }
-
-        return SmartBypassAction.NavigateToRememberedLink(
-            url = rememberedHref,
-            isDownload = freshTap.isDownloadTarget,
-            referrerUrl = sourcePageUrl.ifBlank { freshTap.pageUrl }
-        )
+        return SmartBypassAction.StayOnPage
     }
 
     /**
@@ -658,10 +834,16 @@ object PopupBlockerPolicy {
         val cleanHref = href.trim()
         val cleanTarget = targetUrl.trim()
         if (cleanHref.isBlank() || cleanTarget.isBlank()) return false
-        if (cleanHref.equals(cleanTarget, ignoreCase = true)) return true
+        val unwrappedHref = RedirectResolver.unwrapKnownRedirectUrl(cleanHref) ?: cleanHref
+        val unwrappedTarget = RedirectResolver.unwrapKnownRedirectUrl(cleanTarget) ?: cleanTarget
+        if (cleanHref.equals(cleanTarget, ignoreCase = true) ||
+            unwrappedHref.equals(unwrappedTarget, ignoreCase = true)
+        ) {
+            return true
+        }
         return try {
-            val hUri = URI(cleanHref)
-            val tUri = URI(cleanTarget)
+            val hUri = URI(unwrappedHref)
+            val tUri = URI(unwrappedTarget)
             val hHost = hUri.host?.lowercase(Locale.US).orEmpty()
             val tHost = tUri.host?.lowercase(Locale.US).orEmpty()
             hHost.isNotBlank() && (hHost == tHost || isSameSite(hHost, tHost))
