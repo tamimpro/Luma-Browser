@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -94,6 +95,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -112,6 +114,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.core.AddressBarState
 import com.example.core.BrowserTab
+import com.example.core.PageSecurityState
 import com.example.core.TabGroup
 import com.example.core.UrlUtils
 import com.example.data.UrlSuggestion
@@ -158,6 +161,7 @@ fun FloatingAddressBar(
     onMoveTabToGroup: (tabId: String) -> Unit,
     onDuplicateTabFromStrip: (tabId: String) -> Unit,
     onReorderGroupTab: (groupId: String, fromTabId: String, toTabId: String) -> Unit,
+    onHeightChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -217,15 +221,18 @@ fun FloatingAddressBar(
         }
     }
 
+    var wasEditing by remember { mutableStateOf(false) }
     LaunchedEffect(addressBarState.requestFocusAndKeyboard, addressBarState.isEditing) {
         if (addressBarState.isEditing && addressBarState.requestFocusAndKeyboard) {
+            wasEditing = true
             try {
                 focusRequester.requestFocus()
                 keyboard?.show()
             } catch (_: Throwable) {}
-        } else if (!addressBarState.isEditing) {
+        } else if (!addressBarState.isEditing && wasEditing) {
+            wasEditing = false
             try {
-                focusManager.clearFocus(force = true)
+                focusManager.clearFocus(force = false)
                 keyboard?.hide()
             } catch (_: Throwable) {}
         }
@@ -233,11 +240,21 @@ fun FloatingAddressBar(
 
     val focusHorizontalInset by animateDpAsState(
         targetValue = if (addressBarState.isEditing) 0.dp else 2.dp,
-        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 190),
         label = "barFocusInset"
     )
+    val capsuleCornerRadius by animateDpAsState(
+        targetValue = if (addressBarState.isEditing) 20.dp else 28.dp,
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 200),
+        label = "barCornerRadius"
+    )
+    val capsuleBorderWidth by animateDpAsState(
+        targetValue = if (addressBarState.isEditing) 1.5.dp else 1.dp,
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
+        label = "barBorderWidth"
+    )
     val focusScale by animateFloatAsState(
-        targetValue = if (addressBarState.isEditing && !reducedMotion) 1.012f else 1f,
+        targetValue = if (addressBarState.isEditing && !reducedMotion) 1.008f else 1f,
         animationSpec = LumaMotion.orbSpring(reducedMotion),
         label = "barFocusScale"
     )
@@ -249,6 +266,15 @@ fun FloatingAddressBar(
         },
         animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
         label = "barBorderColor"
+    )
+    val pillBackgroundColor by animateColorAsState(
+        targetValue = if (addressBarState.isEditing) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+        },
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
+        label = "barPillBg"
     )
 
     // Address bar swipe state for group tab switching with boundary bounce
@@ -264,6 +290,7 @@ fun FloatingAddressBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
+            .onSizeChanged { onHeightChanged(it.height) }
     ) {
         Column(
             modifier = Modifier
@@ -387,10 +414,10 @@ fun FloatingAddressBar(
             // One-Row Floating Address Capsule:
             // [Home] [Shield + Address Field + Reload/Stop] [Tab Count] [Menu]
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(capsuleCornerRadius),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
+                tonalElevation = if (addressBarState.isEditing) 8.dp else 6.dp,
+                shadowElevation = if (addressBarState.isEditing) 10.dp else 8.dp,
                 modifier = Modifier
                     .widthIn(max = 620.dp)
                     .fillMaxWidth()
@@ -454,7 +481,7 @@ fun FloatingAddressBar(
                             Modifier
                         }
                     )
-                    .border(1.dp, capsuleBorderColor, RoundedCornerShape(28.dp))
+                    .border(capsuleBorderWidth, capsuleBorderColor, RoundedCornerShape(capsuleCornerRadius))
             ) {
                 Column {
                     if (tab?.isLoading == true && !addressBarState.isEditing) {
@@ -502,7 +529,7 @@ fun FloatingAddressBar(
                                 .widthIn(min = 84.dp)
                                 .defaultMinSize(minHeight = 44.dp)
                                 .clip(RoundedCornerShape(22.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                                .background(pillBackgroundColor)
                                 .clickable(enabled = !addressBarState.isEditing) { onTapBar() }
                                 .padding(
                                     start = if (!addressBarState.isEditing && tab != null && !tab.isHomepage) 2.dp else 12.dp,
@@ -518,16 +545,32 @@ fun FloatingAddressBar(
                                 }
                                 val onLoadedPage = tab != null && !tab.isHomepage && displaySource.isNotBlank()
                                 if (onLoadedPage) {
-                                    val hasCertOrHttpIssue = !tab.isSecure ||
-                                        displaySource.startsWith("http://", ignoreCase = true)
-                                    val securityTint = if (hasCertOrHttpIssue) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
+                                    val effectiveSecurity = when {
+                                        tab.securityState == PageSecurityState.SECURE -> PageSecurityState.SECURE
+                                        tab.securityState == PageSecurityState.INSECURE_WARNING -> PageSecurityState.INSECURE_WARNING
+                                        displaySource.startsWith("http://", ignoreCase = true) && !tab.isLoading -> PageSecurityState.INSECURE_WARNING
+                                        displaySource.startsWith("ftp://", ignoreCase = true) && !tab.isLoading -> PageSecurityState.INSECURE_WARNING
+                                        else -> PageSecurityState.LOADING_NEUTRAL
+                                    }
+                                    val securityIcon = when (effectiveSecurity) {
+                                        PageSecurityState.SECURE -> Icons.Rounded.Lock
+                                        PageSecurityState.INSECURE_WARNING -> Icons.Rounded.WarningAmber
+                                        PageSecurityState.LOADING_NEUTRAL -> Icons.Rounded.Public
+                                    }
+                                    val securityTint = when (effectiveSecurity) {
+                                        PageSecurityState.SECURE -> MaterialTheme.colorScheme.primary
+                                        PageSecurityState.INSECURE_WARNING -> MaterialTheme.colorScheme.error
+                                        PageSecurityState.LOADING_NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    val securityDesc = when (effectiveSecurity) {
+                                        PageSecurityState.SECURE -> "Secure connection and site info"
+                                        PageSecurityState.INSECURE_WARNING -> "Unencrypted connection warning and site info"
+                                        PageSecurityState.LOADING_NEUTRAL -> "Loading connection status and site info"
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .defaultMinSize(minWidth = 36.dp, minHeight = 44.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .defaultMinSize(minWidth = 38.dp, minHeight = 44.dp)
                                             .clip(CircleShape)
                                             .clickable(onClick = onTapShield)
                                             .padding(horizontal = 6.dp)
@@ -536,16 +579,8 @@ fun FloatingAddressBar(
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(
-                                                imageVector = if (hasCertOrHttpIssue) {
-                                                    Icons.Rounded.WarningAmber
-                                                } else {
-                                                    Icons.Rounded.Lock
-                                                },
-                                                contentDescription = if (hasCertOrHttpIssue) {
-                                                    "Connection warning and site info"
-                                                } else {
-                                                    "HTTPS connection and site info"
-                                                },
+                                                imageVector = securityIcon,
+                                                contentDescription = securityDesc,
                                                 tint = securityTint,
                                                 modifier = Modifier.size(16.dp)
                                             )

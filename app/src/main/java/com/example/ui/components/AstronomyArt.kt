@@ -191,7 +191,9 @@ fun AstronomyEmptyState(
 ) {
     val reducedMotion = rememberReducedMotion()
     val accent = MaterialTheme.colorScheme.primary
-    val muted = MaterialTheme.colorScheme.outline
+    val ringColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+    val surfaceContainer = MaterialTheme.colorScheme.surfaceVariant
+    val borderOutline = MaterialTheme.colorScheme.outline
     val orbitAngle = if (reducedMotion) {
         0.6f
     } else {
@@ -209,36 +211,48 @@ fun AstronomyEmptyState(
     }
 
     Column(
-        modifier = modifier.padding(horizontal = 32.dp, vertical = 24.dp),
+        modifier = modifier.padding(horizontal = 32.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Canvas(modifier = Modifier.size(56.dp)) {
+        Canvas(modifier = Modifier.size(72.dp)) {
             val c = Offset(size.width / 2f, size.height / 2f)
-            val r = size.minDimension * 0.42f
+            val bgR = size.minDimension * 0.46f
+            val r = size.minDimension * 0.36f
             drawCircle(
-                color = muted,
+                color = surfaceContainer,
+                radius = bgR,
+                center = c
+            )
+            drawCircle(
+                color = borderOutline,
+                radius = bgR,
+                center = c,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+            drawCircle(
+                color = ringColor,
                 radius = r,
                 center = c,
-                style = Stroke(width = 1.5.dp.toPx())
+                style = Stroke(width = 1.6.dp.toPx())
             )
             // Subtle orbiting starlight accent along the outer ring
             val satX = c.x + r * cos(orbitAngle)
             val satY = c.y + r * sin(orbitAngle)
             drawCircle(
-                color = LumaMotion.OrbitPink.copy(alpha = 0.34f),
-                radius = 4.dp.toPx(),
+                color = LumaMotion.OrbitPink.copy(alpha = 0.45f),
+                radius = 4.5.dp.toPx(),
                 center = Offset(satX, satY)
             )
             drawCircle(
-                color = LumaMotion.StarlightWhite,
-                radius = 2.dp.toPx(),
+                color = accent,
+                radius = 2.4.dp.toPx(),
                 center = Offset(satX, satY)
             )
             when (kind) {
                 EmptyIllustrationKind.BOOKMARKS -> {
-                    val d = 10.dp.toPx()
-                    val inner = 3.dp.toPx()
+                    val d = 11.dp.toPx()
+                    val inner = 3.4.dp.toPx()
                     val star = Path().apply {
                         moveTo(c.x, c.y - d)
                         lineTo(c.x + inner, c.y - inner)
@@ -256,54 +270,60 @@ fun AstronomyEmptyState(
                     drawLine(
                         color = accent,
                         start = c,
-                        end = Offset(c.x, c.y - 9.dp.toPx()),
-                        strokeWidth = 1.8.dp.toPx()
+                        end = Offset(c.x, c.y - 10.dp.toPx()),
+                        strokeWidth = 2.4.dp.toPx()
                     )
                     drawLine(
                         color = accent,
                         start = c,
-                        end = Offset(c.x + 7.dp.toPx(), c.y + 4.dp.toPx()),
-                        strokeWidth = 1.8.dp.toPx()
+                        end = Offset(c.x + 8.dp.toPx(), c.y + 4.dp.toPx()),
+                        strokeWidth = 2.4.dp.toPx()
                     )
                 }
                 EmptyIllustrationKind.DOWNLOADS -> {
                     drawLine(
                         color = accent,
-                        start = Offset(c.x, c.y - 9.dp.toPx()),
-                        end = Offset(c.x, c.y + 8.dp.toPx()),
-                        strokeWidth = 1.8.dp.toPx()
+                        start = Offset(c.x, c.y - 11.dp.toPx()),
+                        end = Offset(c.x, c.y + 7.dp.toPx()),
+                        strokeWidth = 2.5.dp.toPx()
                     )
                     drawLine(
                         color = accent,
-                        start = Offset(c.x - 6.dp.toPx(), c.y + 2.dp.toPx()),
+                        start = Offset(c.x - 7.dp.toPx(), c.y + 1.dp.toPx()),
                         end = Offset(c.x, c.y + 8.dp.toPx()),
-                        strokeWidth = 1.8.dp.toPx()
+                        strokeWidth = 2.5.dp.toPx()
                     )
                     drawLine(
                         color = accent,
-                        start = Offset(c.x + 6.dp.toPx(), c.y + 2.dp.toPx()),
+                        start = Offset(c.x + 7.dp.toPx(), c.y + 1.dp.toPx()),
                         end = Offset(c.x, c.y + 8.dp.toPx()),
-                        strokeWidth = 1.8.dp.toPx()
+                        strokeWidth = 2.5.dp.toPx()
+                    )
+                    drawLine(
+                        color = accent,
+                        start = Offset(c.x - 9.dp.toPx(), c.y + 12.dp.toPx()),
+                        end = Offset(c.x + 9.dp.toPx(), c.y + 12.dp.toPx()),
+                        strokeWidth = 2.2.dp.toPx()
                     )
                 }
                 EmptyIllustrationKind.TABS -> {
-                    drawCircle(color = accent, radius = 4.dp.toPx(), center = c)
+                    drawCircle(color = accent, radius = 6.dp.toPx(), center = c)
                 }
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
         if (subtitle.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }

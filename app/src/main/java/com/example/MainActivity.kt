@@ -80,6 +80,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +89,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -141,6 +144,8 @@ import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AddonsScreen
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.FtpBrowserScreen
+import com.example.ui.screens.FtpTabUiState
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomepageScreen
 import com.example.ui.screens.QrScannerScreen
@@ -200,6 +205,12 @@ class MainActivity : ComponentActivity() {
             val isPrivate = activeTab?.isPrivate == true
 
             val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            LaunchedEffect(isSystemDark, settings.themeMode) {
+                GeckoEngineManager.setSystemDarkTheme(isSystemDark)
+                if (settings.themeMode == com.example.core.LumaThemeMode.DYNAMIC) {
+                    GeckoEngineManager.applySettingsLive(settings)
+                }
+            }
             val useLightBars = openingFinished && !isPrivate && (
                 settings.themeMode == com.example.core.LumaThemeMode.LUNAR_LIGHT ||
                     (settings.themeMode == com.example.core.LumaThemeMode.DYNAMIC && !isSystemDark)
@@ -480,7 +491,7 @@ class MainActivity : ComponentActivity() {
             val label = if (placeName.isNotBlank()) {
                 placeName
             } else {
-                String.format(Locale.US, "GPS (%.2f, %.2f)", location.latitude, location.longitude)
+                String.format(Locale.US, "Approximate location (%.2f, %.2f)", location.latitude, location.longitude)
             }
             viewModel.refreshAstronomy(
                 latitude = location.latitude,
@@ -584,6 +595,8 @@ private fun LumaBrowserRoot(
     val blockedPopupsByTab by viewModel.blockedPopupsByTab.collectAsStateWithLifecycle()
     val externalAppNotice by viewModel.externalAppNotice.collectAsStateWithLifecycle()
     val downloadStartedNotice by viewModel.downloadStartedNotice.collectAsStateWithLifecycle()
+    val ftpStatesByTab by viewModel.ftpStatesByTab.collectAsStateWithLifecycle()
+    var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
 
     val reducedMotion = rememberReducedMotion()
     var showMenuSheet by remember { mutableStateOf(false) }
@@ -736,15 +749,14 @@ private fun LumaBrowserRoot(
         (addressBarVisible || addressBar.isEditing || (activeTab?.isHomepage == true))
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { _ ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Layer 1: Stable full-size web/home viewport.
+            // Layer 1: Stable full-size web/home/FTP viewport.
             // Never resizes when URL bar hides on scroll or when URL bar opens/closes the keyboard,
             // eliminating layout thrash, scroll jumps, flashes, and double-reflows.
             val applyWebImePadding = !suppressWebImePadding &&
@@ -753,68 +765,90 @@ private fun LumaBrowserRoot(
                 !isInPipMode &&
                 activeTab != null &&
                 !activeTab.isHomepage
+            val bottomChromePaddingDp = with(density) { bottomChromeHeightPx.toDp() }.coerceAtLeast(80.dp)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (applyWebImePadding) Modifier.imePadding() else Modifier)
             ) {
-                    if (activeTab == null || activeTab.isHomepage) {
-                        HomepageScreen(
-                            isPrivate = activeTab?.isPrivate == true,
-                            themeMode = settings.themeMode,
-                            astronomy = astronomy,
-                            shortcuts = shortcuts,
-                            entranceReady = homeRevealed,
-                            playEntranceAnimation = !homepageEntrancePlayed,
-                            onEntranceAnimationPlayed = { viewModel.markHomepageEntrancePlayed() },
-                            onTapSearch = { viewModel.onTapAddressBar() },
-                            onQrScan = { viewModel.setActivePanel(ActivePanel.QrScanner) },
-                            onOpenMenu = { showMenuSheet = true },
-                            onRequestLocation = {
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) onQueryLocation()
-                                else locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                if (activeTab == null || activeTab.isHomepage) {
+                    HomepageScreen(
+                        isPrivate = activeTab?.isPrivate == true,
+                        themeMode = settings.themeMode,
+                        astronomy = astronomy,
+                        shortcuts = shortcuts,
+                        entranceReady = homeRevealed,
+                        playEntranceAnimation = !homepageEntrancePlayed,
+                        onEntranceAnimationPlayed = { viewModel.markHomepageEntrancePlayed() },
+                        onRequestLocation = {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) onQueryLocation()
+                            else locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        },
+                        onOpenShortcut = { viewModel.openUrlInActiveTab(it.url) },
+                        onLongPressShortcut = { shortcutActionsTarget = it },
+                        onAddShortcut = {
+                            editingShortcut = null
+                            showShortcutDialog = true
+                        },
+                        isKeyboardOrEditorOpen = addressBar.isEditing || imeVisible,
+                        bottomChromePadding = bottomChromePaddingDp
+                    )
+                } else if (activeTab.isFtpPage) {
+                    val ftpState = ftpStatesByTab[activeTab.id]
+                        ?: com.example.core.LocalNetworkPolicy.parseFtpUrl(activeTab.url)?.let { FtpTabUiState(parsedUrl = it) }
+                    if (ftpState != null) {
+                        FtpBrowserScreen(
+                            state = ftpState,
+                            bottomPadding = bottomChromePaddingDp,
+                            onNavigateToPath = { path -> viewModel.navigateFtpPath(path) },
+                            onNavigateParent = { viewModel.navigateFtpParent() },
+                            onRefresh = { viewModel.refreshFtpTab(activeTab.id) },
+                            onDownloadFile = { entry -> viewModel.downloadFtpEntry(entry) },
+                            onOpenLoginDialog = { viewModel.openFtpLoginDialog() },
+                            onDismissLoginDialog = { viewModel.dismissFtpLoginDialog() },
+                            onSubmitCredentials = { user, pass, useFtps ->
+                                viewModel.submitFtpCredentials(user, pass, useFtps)
                             },
-                            onOpenShortcut = { viewModel.openUrlInActiveTab(it.url) },
-                            onLongPressShortcut = { shortcutActionsTarget = it },
-                            onAddShortcut = {
-                                editingShortcut = null
-                                showShortcutDialog = true
-                            }
-                        )
-                    } else {
-                        GeckoSurfaceContainer(
-                            activeTab = activeTab,
-                            tabSwitchDirection = tabSwitchDirection,
-                            isScrollAtTop = isScrollAtTop,
-                            addressBarVisible = addressBarVisible,
-                            engineStatus = engineStatus,
-                            isFullscreen = fullscreenState.isFullscreen,
-                            isInPip = isInPipMode,
-                            fullscreenVideoState = fullscreenVideoState,
-                            settingsReady = settingsLoaded,
-                            sessionManager = viewModel.sessionManager,
-                            onAttachGeckoView = { viewModel.attachGeckoView(it) },
-                            onRetryEngine = { viewModel.retryEngineAndReload() },
-                            onGoHome = { viewModel.openHomepageInActiveTab() },
-                            onReloadTab = { viewModel.reloadOrStop() },
-                            onGoBack = { viewModel.goBack() },
-                            onGoForward = { viewModel.goForward() },
-                            onRevealAddressBar = { viewModel.revealAddressBar() },
-                            onToggleVideoPlayPause = { viewModel.toggleFullscreenVideoPlayPause() },
-                            onSeekVideoTo = { viewModel.seekFullscreenVideoTo(it) },
-                            onSeekVideoBy = { viewModel.seekFullscreenVideoBy(it) },
-                            onSetVideoRate = { viewModel.setFullscreenVideoRate(it) },
-                            onSelectVideoQuality = { viewModel.selectFullscreenVideoQuality(it) },
-                            onPreviousVideo = { viewModel.previousFullscreenVideo() },
-                            onNextVideo = { viewModel.nextFullscreenVideo() },
-                            onSetVideoControlsLocked = { viewModel.setFullscreenVideoControlsLocked(it) },
-                            onExitFullscreen = { viewModel.requestExitFullscreen() }
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
                         )
                     }
+                } else {
+                    GeckoSurfaceContainer(
+                        activeTab = activeTab,
+                        tabSwitchDirection = tabSwitchDirection,
+                        isScrollAtTop = isScrollAtTop,
+                        addressBarVisible = addressBarVisible,
+                        bottomInsetPx = if (showBottomChrome && !addressBar.isEditing) bottomChromeHeightPx else 0,
+                        engineStatus = engineStatus,
+                        isFullscreen = fullscreenState.isFullscreen,
+                        isInPip = isInPipMode,
+                        fullscreenVideoState = fullscreenVideoState,
+                        settingsReady = settingsLoaded,
+                        sessionManager = viewModel.sessionManager,
+                        onAttachGeckoView = { viewModel.attachGeckoView(it) },
+                        onRetryEngine = { viewModel.retryEngineAndReload() },
+                        onGoHome = { viewModel.openHomepageInActiveTab() },
+                        onReloadTab = { viewModel.reloadOrStop() },
+                        onGoBack = { viewModel.goBack() },
+                        onGoForward = { viewModel.goForward() },
+                        onRevealAddressBar = { viewModel.revealAddressBar() },
+                        onToggleVideoPlayPause = { viewModel.toggleFullscreenVideoPlayPause() },
+                        onSeekVideoTo = { viewModel.seekFullscreenVideoTo(it) },
+                        onSeekVideoBy = { viewModel.seekFullscreenVideoBy(it) },
+                        onSetVideoRate = { viewModel.setFullscreenVideoRate(it) },
+                        onSelectVideoQuality = { viewModel.selectFullscreenVideoQuality(it) },
+                        onPreviousVideo = { viewModel.previousFullscreenVideo() },
+                        onNextVideo = { viewModel.nextFullscreenVideo() },
+                        onSetVideoControlsLocked = { viewModel.setFullscreenVideoControlsLocked(it) },
+                        onExitFullscreen = { viewModel.requestExitFullscreen() }
+                    )
+                }
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showFindBar && !fullscreenState.isFullscreen && !isInPipMode,
@@ -923,18 +957,45 @@ private fun LumaBrowserRoot(
                     }
 
                     if (addressBar.isEditing && !fullscreenState.isFullscreen && !isInPipMode && activePanel == ActivePanel.None) {
+                        // Dismiss immediately on touch-down so the scrim unmounts on the same frame and never leaves a dead next tap
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
-                                    viewModel.dismissAddressEditing()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            if (event.changes.any { it.changedToDownIgnoreConsumed() }) {
+                                                event.changes.forEach { it.consume() }
+                                                viewModel.dismissAddressEditing()
+                                            }
+                                        }
+                                    }
                                 }
                                 .testTag("address_bar_outside_scrim")
                         )
                     }
+                }
+
+                // Snackbar positioned cleanly ABOVE the bottom address bar so it never covers chrome
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .imePadding()
+                        .then(
+                            if (showBottomChrome) {
+                                Modifier.padding(bottom = with(density) { bottomChromeHeightPx.toDp() }.coerceAtLeast(72.dp) + 6.dp)
+                            } else {
+                                Modifier.navigationBarsPadding().padding(bottom = 12.dp)
+                            }
+                        )
+                        .padding(horizontal = 12.dp)
+                ) {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.testTag("luma_snackbar_host")
+                    )
                 }
 
                 // Layer 2: GPU-composited bottom chrome overlay synced to IME insets.
@@ -1188,7 +1249,8 @@ private fun LumaBrowserRoot(
                         onDuplicateTabFromStrip = { tid -> viewModel.duplicateTab(tid) },
                             onReorderGroupTab = { gid, fromId, toId ->
                                 viewModel.reorderGroupTab(gid, fromId, toId)
-                            }
+                            },
+                            onHeightChanged = { h -> bottomChromeHeightPx = h }
                         )
                     }
                 }
@@ -1321,6 +1383,9 @@ private fun LumaBrowserRoot(
                             onSelectDoh = { provider, custom -> viewModel.setDohProvider(provider, custom) },
                             onSetHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
                             onSelectTheme = { viewModel.setThemeMode(it) },
+                            onToggleSiteForceDark = { host, disabled ->
+                                viewModel.setForceDarkDisabledForSite(host, disabled)
+                            },
                             onSetTextZoom = { viewModel.setTextZoom(it) },
                             onToggleSitePermission = { host, type, granted ->
                                 viewModel.setRememberedSitePermission(host, type, granted)
@@ -1413,6 +1478,9 @@ private fun LumaBrowserRoot(
             siteRule = currentRule,
             onUpdateSiteControl = { host, cookies, tracking, desktop ->
                 viewModel.upsertSiteControl(host, cookies, tracking, desktop)
+            },
+            onToggleSiteForceDark = { host, disabled ->
+                viewModel.setForceDarkDisabledForSite(host, disabled)
             },
             onDismiss = { showShieldDialog = false },
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }

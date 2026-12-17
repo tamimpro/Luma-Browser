@@ -60,6 +60,7 @@ object UrlUtils {
         "si", "feature", "spm"
     )
     private val ipv4Regex = Regex("""^(\d{1,3}\.){3}\d{1,3}(:\d+)?([/?#].*)?$""")
+    private val ipv6LiteralRegex = Regex("""^\[[0-9a-fA-F:]+(%[a-zA-Z0-9._-]+)?\](:\d+)?([/?#].*)?$""")
     private val domainRegex = Regex("""^([a-zA-Z0-9-]+\.)+([a-zA-Z]{2,}|xn--[a-zA-Z0-9]{2,})(:\d+)?([/?#].*)?$""")
     private val localhostRegex = Regex("""^localhost(:\d+)?([/?#].*)?$""", RegexOption.IGNORE_CASE)
     private val multiPartSecondLevelTlds = setOf("co", "com", "org", "net", "gov", "edu", "ac")
@@ -75,17 +76,22 @@ object UrlUtils {
             if (scheme == "http" || scheme == "https") {
                 return normalizeHttpSchemeAndHost(trimmed)
             }
+            if (scheme == "ftp" || scheme == "ftps") {
+                return if (trimmed.contains("://")) trimmed else "$scheme://${trimmed.substring(colonIdx + 1).trimStart('/')}"
+            }
             if (scheme in internalSchemes || scheme in externalSchemes) {
                 return trimmed
             }
         }
 
         if (!trimmed.contains(' ')) {
-            if (localhostRegex.matches(trimmed) || ipv4Regex.matches(trimmed)) {
+            if (localhostRegex.matches(trimmed) || ipv4Regex.matches(trimmed) || ipv6LiteralRegex.matches(trimmed)) {
                 return normalizeHttpSchemeAndHost("http://$trimmed")
             }
             if (domainRegex.matches(trimmed)) {
-                return normalizeHttpSchemeAndHost("https://$trimmed")
+                val hostPart = trimmed.substringBefore('/').substringBefore('?').substringBefore(':')
+                val defaultScheme = if (LocalNetworkPolicy.isPrivateOrLanHost(hostPart)) "http" else "https"
+                return normalizeHttpSchemeAndHost("$defaultScheme://$trimmed")
             }
         }
 
@@ -151,25 +157,30 @@ object UrlUtils {
 
     fun extractHost(url: String): String {
         if (url.isBlank()) return ""
+        val safeUrl = if (LocalNetworkPolicy.isFtpUrl(url)) LocalNetworkPolicy.redactFtpUrl(url) else url
         return try {
-            val uri = URI(url)
-            val host = uri.host ?: return url.take(40)
+            val uri = URI(safeUrl)
+            val host = uri.host ?: return safeUrl.take(40)
             host.removePrefix("www.").removePrefix("m.")
         } catch (_: Throwable) {
-            url.removePrefix("https://")
+            safeUrl.removePrefix("https://")
                 .removePrefix("http://")
+                .removePrefix("ftps://")
+                .removePrefix("ftp://")
                 .substringBefore('/')
                 .substringBefore('?')
+                .substringAfterLast('@')
                 .removePrefix("www.")
                 .take(40)
         }
     }
 
     fun extractRawHost(url: String): String {
+        val safeUrl = if (LocalNetworkPolicy.isFtpUrl(url)) LocalNetworkPolicy.redactFtpUrl(url) else url
         return try {
-            URI(url).host?.lowercase(Locale.US).orEmpty()
+            URI(safeUrl).host?.trimStart('[')?.trimEnd(']')?.lowercase(Locale.US).orEmpty()
         } catch (_: Throwable) {
-            ""
+            LocalNetworkPolicy.extractRawHost(safeUrl)
         }
     }
 
@@ -182,11 +193,18 @@ object UrlUtils {
     fun formatDisplayUrl(url: String): FormattedDisplayUrl {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return FormattedDisplayUrl("", "", "")
-        val lower = trimmed.lowercase(Locale.US)
+        val safe = if (LocalNetworkPolicy.isFtpUrl(trimmed)) {
+            LocalNetworkPolicy.redactFtpUrl(trimmed)
+        } else {
+            trimmed
+        }
+        val lower = safe.lowercase(Locale.US)
         val (schemePrefix, remainder) = when {
-            lower.startsWith("https://") -> "" to trimmed.substring(8)
-            lower.startsWith("http://") -> "http://" to trimmed.substring(7)
-            else -> return FormattedDisplayUrl("", trimmed, "")
+            lower.startsWith("https://") -> "" to safe.substring(8)
+            lower.startsWith("http://") -> "http://" to safe.substring(7)
+            lower.startsWith("ftps://") -> "ftps://" to safe.substring(7)
+            lower.startsWith("ftp://") -> "ftp://" to safe.substring(6)
+            else -> return FormattedDisplayUrl("", safe, "")
         }
         val splitIdx = remainder.indexOfFirst { it == '/' || it == '?' || it == '#' }
         return if (splitIdx < 0) {
@@ -212,6 +230,8 @@ object UrlUtils {
         val lower = url.trim().lowercase(Locale.US)
         return lower.startsWith("https://") || lower.startsWith("http://")
     }
+
+    fun isFtpOrFtps(url: String): Boolean = LocalNetworkPolicy.isFtpUrl(url)
 
     fun isYoutubeUrl(url: String): Boolean {
         val host = extractRawHost(url)

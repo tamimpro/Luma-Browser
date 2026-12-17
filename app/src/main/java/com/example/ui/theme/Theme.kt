@@ -1,8 +1,10 @@
 package com.example.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -10,10 +12,13 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.core.LumaThemeMode
+import com.example.ui.components.LumaMotion
+import com.example.ui.components.rememberReducedMotion
 
 object LumaSpace {
     val xs = 4.dp
@@ -114,6 +119,46 @@ private val PrivateColorScheme = darkColorScheme(
 )
 
 @Composable
+private fun animateScheme(target: ColorScheme, reducedMotion: Boolean): ColorScheme {
+    if (reducedMotion) return target
+    val spec = LumaMotion.spec<Color>(reducedMotion = false, durationMillis = 240)
+    val primary by animateColorAsState(target.primary, spec, label = "schemePrimary")
+    val onPrimary by animateColorAsState(target.onPrimary, spec, label = "schemeOnPrimary")
+    val primaryContainer by animateColorAsState(target.primaryContainer, spec, label = "schemePrimaryContainer")
+    val onPrimaryContainer by animateColorAsState(target.onPrimaryContainer, spec, label = "schemeOnPrimaryContainer")
+    val secondary by animateColorAsState(target.secondary, spec, label = "schemeSecondary")
+    val onSecondary by animateColorAsState(target.onSecondary, spec, label = "schemeOnSecondary")
+    val secondaryContainer by animateColorAsState(target.secondaryContainer, spec, label = "schemeSecondaryContainer")
+    val onSecondaryContainer by animateColorAsState(target.onSecondaryContainer, spec, label = "schemeOnSecondaryContainer")
+    val tertiary by animateColorAsState(target.tertiary, spec, label = "schemeTertiary")
+    val background by animateColorAsState(target.background, spec, label = "schemeBackground")
+    val onBackground by animateColorAsState(target.onBackground, spec, label = "schemeOnBackground")
+    val surface by animateColorAsState(target.surface, spec, label = "schemeSurface")
+    val onSurface by animateColorAsState(target.onSurface, spec, label = "schemeOnSurface")
+    val surfaceVariant by animateColorAsState(target.surfaceVariant, spec, label = "schemeSurfaceVariant")
+    val onSurfaceVariant by animateColorAsState(target.onSurfaceVariant, spec, label = "schemeOnSurfaceVariant")
+    val outline by animateColorAsState(target.outline, spec, label = "schemeOutline")
+    return target.copy(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = primaryContainer,
+        onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary,
+        onSecondary = onSecondary,
+        secondaryContainer = secondaryContainer,
+        onSecondaryContainer = onSecondaryContainer,
+        tertiary = tertiary,
+        background = background,
+        onBackground = onBackground,
+        surface = surface,
+        onSurface = onSurface,
+        surfaceVariant = surfaceVariant,
+        onSurfaceVariant = onSurfaceVariant,
+        outline = outline
+    )
+}
+
+@Composable
 fun LumaBrowserTheme(
     themeMode: LumaThemeMode,
     isPrivateMode: Boolean,
@@ -121,8 +166,9 @@ fun LumaBrowserTheme(
 ) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
+    val reducedMotion = rememberReducedMotion()
 
-    val colorScheme = when {
+    val targetScheme = when {
         isPrivateMode -> PrivateColorScheme
         themeMode == LumaThemeMode.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (systemDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -134,7 +180,7 @@ fun LumaBrowserTheme(
     }
 
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = animateScheme(targetScheme, reducedMotion),
         typography = LumaTypography,
         shapes = LumaShapes,
         content = content

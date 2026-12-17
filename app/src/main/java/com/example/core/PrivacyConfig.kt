@@ -7,12 +7,12 @@ enum class PrivacyLevel(val id: String, val title: String, val summary: String) 
     BALANCED(
         id = "balanced",
         title = "Balanced (Recommended)",
-        summary = "Default Enhanced Tracking Protection, isolated cookies, query stripping, DNS-over-HTTPS and ECH. Keeps timezone, locale, canvas and screen natural so Google Search and logins work normally."
+        summary = "Default Enhanced Tracking Protection, isolated cookies, query stripping, and DNS-over-HTTPS (with Encrypted Client Hello while DoH is active). Keeps timezone, language, and screen natural so Google Search and sign-ins work normally."
     ),
     STRICT(
         id = "strict",
         title = "Strict",
-        summary = "Strict tracking protection plus full resistFingerprinting and metric spoofing. Warning: Google Search may trigger captchas or block results in Strict mode."
+        summary = "Strict tracking protection plus strong browser fingerprinting protection (limits canvas, screen, and device signals). Note: Google Search may ask for extra verification in Strict mode."
     );
 
     companion object {
@@ -117,7 +117,8 @@ data class BrowserSettings(
     val popupAllowedSites: Set<String> = emptySet(),
     val themeMode: LumaThemeMode = LumaThemeMode.DEEP_SPACE,
     val defaultTextZoomPercent: Int = 100,
-    val entryUpdatePromptsEnabled: Boolean = true
+    val entryUpdatePromptsEnabled: Boolean = true,
+    val forceDarkDisabledHosts: Set<String> = emptySet()
 ) {
     val effectiveDohUri: String
         get() = when (dohProvider) {

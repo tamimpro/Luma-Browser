@@ -27,6 +27,12 @@ data class TabGroup(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+enum class PageSecurityState {
+    LOADING_NEUTRAL,
+    SECURE,
+    INSECURE_WARNING
+}
+
 data class BrowserTab(
     val id: String,
     val url: String = "",
@@ -41,6 +47,7 @@ data class BrowserTab(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isSecure: Boolean = false,
+    val securityState: PageSecurityState = PageSecurityState.LOADING_NEUTRAL,
     val blockedTrackersCount: Int = 0,
     val thumbnailPath: String? = null,
     val hasCrashed: Boolean = false,
@@ -52,6 +59,7 @@ data class BrowserTab(
     val lastActiveAt: Long = createdAt
 ) {
     val isHomepage: Boolean get() = url.isBlank()
+    val isFtpPage: Boolean get() = LocalNetworkPolicy.isFtpUrl(url)
     val host: String get() = if (url.isBlank()) "Luma Home" else UrlUtils.extractHost(url)
 }
 

@@ -10,6 +10,8 @@ import com.example.core.BrowserTab
 import com.example.core.DohProvider
 import com.example.core.ExternalAppDecision
 import com.example.core.GoogleDomainPolicy
+import com.example.core.LocalNetworkPolicy
+import com.example.core.PageSecurityState
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PopupDecision
 import com.example.core.RedirectResolver
@@ -72,6 +74,7 @@ interface SessionHostCallbacks {
         deactivated: Boolean = false
     ) = Unit
     fun onRememberRedirectAdDomain(sourceHost: String, redirectHost: String) = Unit
+    fun onFtpUrlRequested(tabId: String, url: String) = Unit
 }
 
 /**
@@ -213,7 +216,14 @@ class TabSessionManager(
             val siteRule = callbacks.siteRuleForUrl(unwrapped)
             val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
             val normalized = prepareUrl(unwrapped, desktop)
-            GeckoEngineManager.applyRememberedDohForUrl(normalized, callbacks.currentSettings())
+            if (LocalNetworkPolicy.shouldBypassDoh(normalized)) {
+                GeckoEngineManager.excludeHostFromDoh(normalized)
+            } else {
+                GeckoEngineManager.applyRememberedDohForUrl(normalized, callbacks.currentSettings())
+            }
+            if (LocalNetworkPolicy.shouldBypassHttpsOnly(normalized)) {
+                GeckoEngineManager.setTemporaryHttpsOnlyBypass(true)
+            }
             applyPolicyToSession(tab.id, tab.isPrivate, session, normalized, tabDesktopOverride = desktop)
             session.loadUri(normalized)
         }
@@ -631,6 +641,11 @@ class TabSessionManager(
                     val currentPageUrl = tab?.url.orEmpty().ifBlank { request.triggerUri.orEmpty() }
                     val sourceHost = PopupBlockerPolicy.canonicalSiteHost(currentPageUrl)
 
+                    if (LocalNetworkPolicy.isFtpUrl(uri)) {
+                        callbacks.onFtpUrlRequested(tabId, uri)
+                        return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+
                     if (uri.startsWith("luma-allow-http://")) {
                         val actual = "http://" + uri.removePrefix("luma-allow-http://")
                         val rawHost = UrlUtils.extractRawHost(actual)
@@ -798,16 +813,15 @@ class TabSessionManager(
                         }
                     }
                     val host = UrlUtils.extractRawHost(uri)
-                    if (host in allowHttpOnceHosts) {
+                    val isLanOrLocal = LocalNetworkPolicy.shouldBypassHttpsOnly(uri)
+                    if (isLanOrLocal) {
+                        GeckoEngineManager.excludeHostFromDoh(uri)
+                        GeckoEngineManager.setTemporaryHttpsOnlyBypass(true)
+                    } else if (host in allowHttpOnceHosts) {
                         GeckoEngineManager.setTemporaryHttpsOnlyBypass(true)
                     } else {
                         GeckoEngineManager.setTemporaryHttpsOnlyBypass(false)
-                        if (settings.httpsOnlyEnabled &&
-                            uri.startsWith("http://") &&
-                            host != "localhost" &&
-                            !host.startsWith("127.") &&
-                            !host.startsWith("192.168.")
-                        ) {
+                        if (settings.httpsOnlyEnabled && uri.startsWith("http://")) {
                             val httpsAttempt = "https://" + uri.removePrefix("http://")
                             session.loadUri(httpsAttempt)
                             return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
@@ -906,8 +920,30 @@ class TabSessionManager(
                     }
                     applyPolicyToSession(tabId, isPrivate, session, cleanUrl)
                     callbacks.onPageCommitted(tabId, cleanUrl)
-                    callbacks.onTabMetaUpdated(tabId) {
-                        it.copy(isSecure = cleanUrl.startsWith("https://", ignoreCase = true))
+                    callbacks.onTabMetaUpdated(tabId) { current ->
+                        when {
+                            cleanUrl.startsWith("http://", ignoreCase = true) -> current.copy(
+                                isSecure = false,
+                                securityState = PageSecurityState.INSECURE_WARNING
+                            )
+                            cleanUrl.startsWith("https://", ignoreCase = true) -> {
+                                // Only show SECURE after onSecurityChange verifies TLS, or preserve SECURE on same-origin SPA hash/path changes.
+                                val sameOriginAlreadySecure = current.securityState == PageSecurityState.SECURE &&
+                                    UrlUtils.extractRawHost(previousCommitted.orEmpty()) == UrlUtils.extractRawHost(cleanUrl)
+                                current.copy(
+                                    isSecure = sameOriginAlreadySecure,
+                                    securityState = if (sameOriginAlreadySecure) {
+                                        PageSecurityState.SECURE
+                                    } else {
+                                        PageSecurityState.LOADING_NEUTRAL
+                                    }
+                                )
+                            }
+                            else -> current.copy(
+                                isSecure = false,
+                                securityState = PageSecurityState.LOADING_NEUTRAL
+                            )
+                        }
                     }
                     if (!isPrivate &&
                         UrlUtils.isHttpOrHttps(cleanUrl) &&
@@ -1090,7 +1126,19 @@ class TabSessionManager(
                         callbacks.onPageCommitted(tabId, safeUri)
                     }
                     callbacks.onTabMetaUpdated(tabId) {
-                        it.copy(isSecure = false, isLoading = false, hasFirstPaint = true)
+                        val isSecurityFailure = error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
+                            error.code == WebRequestError.ERROR_HTTPS_ONLY ||
+                            safeUri.startsWith("http://", ignoreCase = true)
+                        it.copy(
+                            isSecure = false,
+                            securityState = if (isSecurityFailure) {
+                                PageSecurityState.INSECURE_WARNING
+                            } else {
+                                PageSecurityState.LOADING_NEUTRAL
+                            },
+                            isLoading = false,
+                            hasFirstPaint = true
+                        )
                     }
                     val isHttpsOnly = error.code == WebRequestError.ERROR_HTTPS_ONLY
                     val httpFallback = when {
@@ -1131,6 +1179,9 @@ class TabSessionManager(
             override fun onPageStart(session: GeckoSession, url: String) {
                 SafeUtils.safeRun("TabSessionManager") {
                     lastCapturedUrlByTab.remove(tabId)
+                    val previousCommitted = lastCommittedUrlByTab[tabId]
+                    val isDifferentDocument = previousCommitted == null ||
+                        previousCommitted.substringBefore('#') != url.substringBefore('#')
                     if (url.startsWith("http://") || url.startsWith("https://")) {
                         if (lastCommittedUrlByTab[tabId] != url) {
                             lastCommittedUrlByTab[tabId] = url
@@ -1144,10 +1195,11 @@ class TabSessionManager(
                     callbacks.onTabMetaUpdated(tabId) {
                         it.copy(
                             isLoading = true,
-                            progress = 12,
+                            progress = 14,
                             hasCrashed = false,
-                            hasFirstPaint = false,
-                            isSecure = if (url.startsWith("http://", ignoreCase = true)) false else it.isSecure,
+                            hasFirstPaint = if (isDifferentDocument) false else it.hasFirstPaint,
+                            isSecure = false,
+                            securityState = PageSecurityState.LOADING_NEUTRAL,
                             blockedTrackersCount = 0
                         )
                     }
@@ -1207,7 +1259,20 @@ class TabSessionManager(
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
             ) {
                 SafeUtils.safeRun("TabSessionManager") {
-                    callbacks.onTabMetaUpdated(tabId) { it.copy(isSecure = securityInfo.isSecure) }
+                    val tabUrl = callbacks.currentTab(tabId)?.url.orEmpty()
+                    val verifiedSecure = securityInfo.isSecure && tabUrl.startsWith("https://", ignoreCase = true)
+                    val nextState = when {
+                        verifiedSecure -> PageSecurityState.SECURE
+                        tabUrl.startsWith("http://", ignoreCase = true) -> PageSecurityState.INSECURE_WARNING
+                        !securityInfo.isSecure && tabUrl.startsWith("https://", ignoreCase = true) -> PageSecurityState.INSECURE_WARNING
+                        else -> PageSecurityState.LOADING_NEUTRAL
+                    }
+                    callbacks.onTabMetaUpdated(tabId) {
+                        it.copy(
+                            isSecure = verifiedSecure,
+                            securityState = nextState
+                        )
+                    }
                 }
             }
         }

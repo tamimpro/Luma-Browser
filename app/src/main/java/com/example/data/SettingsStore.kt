@@ -60,6 +60,7 @@ class SettingsStore(context: Context) {
         val LAST_UPDATE_PROMPT_DISMISSED_MS = longPreferencesKey("last_update_prompt_dismissed_ms")
         val REMEMBERED_REDIRECT_AD_DOMAINS = stringSetPreferencesKey("remembered_redirect_ad_domains")
         val REMEMBERED_DOH_PROVIDERS = stringSetPreferencesKey("remembered_doh_providers")
+        val FORCE_DARK_DISABLED_HOSTS = stringSetPreferencesKey("force_dark_disabled_hosts")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -84,7 +85,8 @@ class SettingsStore(context: Context) {
                 popupAllowedSites = prefs[Keys.POPUP_ALLOWED_SITES] ?: emptySet(),
                 themeMode = LumaThemeMode.fromId(prefs[Keys.THEME_MODE]),
                 defaultTextZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
-                entryUpdatePromptsEnabled = prefs[Keys.ENTRY_UPDATE_PROMPTS_ENABLED] ?: true
+                entryUpdatePromptsEnabled = prefs[Keys.ENTRY_UPDATE_PROMPTS_ENABLED] ?: true,
+                forceDarkDisabledHosts = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet()
             )
         }
 
@@ -221,5 +223,15 @@ class SettingsStore(context: Context) {
 
     suspend fun saveRememberedDohProviders(entries: Set<String>) = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.REMEMBERED_DOH_PROVIDERS] = entries.take(120).toSet() }
+    }
+
+    suspend fun setForceDarkDisabledForSite(urlOrHost: String, disabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        val canonical = com.example.core.DarkWebsitePolicy.canonicalHostKey(urlOrHost)
+        if (canonical.isBlank()) return@safeRun
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet()
+            prefs[Keys.FORCE_DARK_DISABLED_HOSTS] = com.example.core.DarkWebsitePolicy
+                .withHostForceDarkDisabled(current, canonical, disabled)
+        }
     }
 }

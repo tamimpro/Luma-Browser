@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,19 +29,17 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,11 +55,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.core.AstronomySnapshot
 import com.example.core.LumaThemeMode
 import com.example.data.ShortcutEntity
@@ -80,16 +87,22 @@ fun HomepageScreen(
     entranceReady: Boolean,
     playEntranceAnimation: Boolean,
     onEntranceAnimationPlayed: () -> Unit,
-    onTapSearch: () -> Unit,
-    onQrScan: () -> Unit,
-    onOpenMenu: () -> Unit,
     onRequestLocation: () -> Unit,
     onOpenShortcut: (ShortcutEntity) -> Unit,
     onLongPressShortcut: (ShortcutEntity) -> Unit,
     onAddShortcut: () -> Unit,
+    isKeyboardOrEditorOpen: Boolean = false,
+    bottomChromePadding: Dp = 96.dp,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
+    val listState = rememberLazyListState()
+    val parallaxOffsetPx by remember {
+        derivedStateOf {
+            (listState.firstVisibleItemIndex * 120f + listState.firstVisibleItemScrollOffset * 0.14f)
+                .coerceIn(0f, 140f)
+        }
+    }
     var revealed by remember {
         mutableStateOf(reducedMotion || !playEntranceAnimation)
     }
@@ -110,18 +123,38 @@ fun HomepageScreen(
         }
     }
 
+    val skyCardAlpha by animateFloatAsState(
+        targetValue = if (isKeyboardOrEditorOpen) 0.42f else 1f,
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 220),
+        label = "skyCardKeyboardAlpha"
+    )
+    val skyCardLiftDp by animateDpAsState(
+        targetValue = if (isKeyboardOrEditorOpen) (-10).dp else 0.dp,
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 240),
+        label = "skyCardKeyboardLift"
+    )
+
     Box(modifier = modifier.fillMaxSize()) {
-        StarfieldBackdrop(themeMode = themeMode, isPrivateMode = isPrivate)
+        StarfieldBackdrop(
+            themeMode = themeMode,
+            isPrivateMode = isPrivate,
+            modifier = Modifier.graphicsLayer {
+                if (!reducedMotion) {
+                    translationY = -parallaxOffsetPx
+                }
+            }
+        )
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
             contentPadding = PaddingValues(
                 start = LumaSpace.lg,
                 end = LumaSpace.lg,
-                top = LumaSpace.md,
-                bottom = LumaSpace.xl
+                top = LumaSpace.lg,
+                bottom = bottomChromePadding + LumaSpace.xl
             ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -131,15 +164,47 @@ fun HomepageScreen(
                         .widthIn(max = 580.dp)
                         .fillMaxWidth()
                 ) {
-                    // Minimal top utility strip: private badge when private, clear Menu button on right (no logo/engine header)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    // Clean, balanced LumaBrowser brand header (single bottom address bar & menu live below)
+                    AnimatedVisibility(
+                        visible = revealed,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 240)) +
+                            slideInVertically(
+                                initialOffsetY = { -it / 5 },
+                                animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 260)
+                            )
                     ) {
-                        Box(contentAlignment = Alignment.CenterStart) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = LumaSpace.xs)
+                                .testTag("homepage_brand_header"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_luma_logo),
+                                    contentDescription = "LumaBrowser",
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "LumaBrowser",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = if (isPrivate) "Private session" else "Fast • Private • Ad-free",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = isPrivate,
                                 enter = LumaMotion.pillEnter(reducedMotion),
@@ -161,18 +226,18 @@ fun HomepageScreen(
                                         StarlightPulseDot(
                                             color = MaterialTheme.colorScheme.primary,
                                             reducedMotion = reducedMotion,
-                                            size = 9.dp
+                                            size = 8.dp
                                         )
                                         Spacer(modifier = Modifier.width(5.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.VisibilityOff,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
                                         Text(
-                                            text = "Private Browsing",
+                                            text = "Private",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
@@ -180,90 +245,9 @@ fun HomepageScreen(
                                 }
                             }
                         }
-
-                        IconButton(
-                            onClick = onOpenMenu,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("homepage_menu_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Menu",
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
                     }
 
-                    Spacer(modifier = Modifier.height(LumaSpace.md))
-
-                    // Search Field rises and fades in on cold start entrance
-                    AnimatedVisibility(
-                        visible = revealed,
-                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 240)) +
-                            slideInVertically(
-                                initialOffsetY = { it / 3 },
-                                animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 260)
-                            )
-                    ) {
-                        val searchInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 52.dp)
-                                .pressScale(searchInteraction, pressedScale = 0.985f)
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline,
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(
-                                    interactionSource = searchInteraction,
-                                    indication = androidx.compose.material3.ripple(),
-                                    onClick = onTapSearch
-                                )
-                                .testTag("homepage_search_box")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = LumaSpace.lg, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = "Search",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(LumaSpace.md))
-                                Text(
-                                    text = if (isPrivate) "Search privately or enter URL" else "Search or enter address",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = onQrScan,
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.QrCodeScanner,
-                                        contentDescription = "Scan QR code",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(LumaSpace.xl))
+                    Spacer(modifier = Modifier.height(LumaSpace.lg))
 
                     // Shortcuts Header
                     Row(
@@ -373,6 +357,12 @@ fun HomepageScreen(
                             color = MaterialTheme.colorScheme.surface,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = skyCardAlpha
+                                    if (!reducedMotion) {
+                                        translationY = skyCardLiftDp.toPx()
+                                    }
+                                }
                                 .border(
                                     1.dp,
                                     MaterialTheme.colorScheme.outline,

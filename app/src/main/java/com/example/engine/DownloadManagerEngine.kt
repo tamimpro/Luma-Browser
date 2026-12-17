@@ -8,6 +8,8 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.core.LocalNetworkPolicy
+import com.example.core.ParsedFtpUrl
 import com.example.core.SafeUtils
 import com.example.core.UrlUtils
 import com.example.data.BrowserRepository
@@ -597,6 +599,293 @@ object DownloadManagerEngine {
         }
     }
 
+    private val ftpAuthByDownloadId = ConcurrentHashMap<Long, Pair<FtpCredentials?, Boolean>>()
+
+    fun startFtpDownload(
+        context: Context,
+        repository: BrowserRepository,
+        parsedUrl: ParsedFtpUrl,
+        fileNameHint: String,
+        knownSizeBytes: Long = -1L,
+        credentials: FtpCredentials? = null,
+        preferExplicitTls: Boolean = parsedUrl.isFtps,
+        onDownloadStarted: ((downloadId: Long, fileName: String) -> Unit)? = null,
+        onStatusMessage: (String) -> Unit
+    ) {
+        val appContext = context.applicationContext
+        val redactedUrl = parsedUrl.toRedactedUrl()
+        val rawName = fileNameHint.ifBlank { parsedUrl.path.substringAfterLast('/') }
+        val baseSanitized = UrlUtils.sanitizeFileName(rawName, null)
+        val guessedMime = guessMimeFromFileName(baseSanitized)
+
+        engineScope.launch {
+            val existingNames = repository.getExistingDownloadFileNames()
+            val fileName = deduplicateFileName(baseSanitized, existingNames)
+
+            if (knownSizeBytes > 0L && !hasSufficientStorage(availableStorageBytes(appContext), knownSizeBytes)) {
+                val rowId = repository.insertDownload(
+                    DownloadEntity(
+                        fileName = fileName,
+                        url = redactedUrl,
+                        mimeType = guessedMime,
+                        totalBytes = knownSizeBytes,
+                        status = DownloadStatus.FAILED.name,
+                        errorMessage = "Not enough storage space to download $fileName."
+                    )
+                )
+                DownloadNotificationHelper.showFailed(appContext, rowId, fileName, "Not enough storage space")
+                onStatusMessage("Not enough storage space for $fileName.")
+                return@launch
+            }
+
+            val rowId = repository.insertDownload(
+                DownloadEntity(
+                    fileName = fileName,
+                    url = redactedUrl,
+                    mimeType = guessedMime,
+                    bytesDownloaded = 0L,
+                    totalBytes = knownSizeBytes,
+                    status = DownloadStatus.DOWNLOADING.name,
+                    connectionModeNote = if (preferExplicitTls) {
+                        "FTPS encrypted (single connection)"
+                    } else {
+                        "FTP (single connection)"
+                    }
+                )
+            )
+            ftpAuthByDownloadId[rowId] = credentials to preferExplicitTls
+            onDownloadStarted?.invoke(rowId, fileName)
+            if (onDownloadStarted == null) {
+                onStatusMessage("Downloading $fileName")
+            }
+
+            launchFtpManagedDownload(
+                context = appContext,
+                repository = repository,
+                downloadId = rowId,
+                parsedUrl = parsedUrl.copy(username = null, password = null),
+                fileName = fileName,
+                mimeType = guessedMime,
+                knownTotalBytes = knownSizeBytes,
+                credentials = credentials,
+                preferExplicitTls = preferExplicitTls,
+                resumeFromDisk = false,
+                onStatusMessage = onStatusMessage
+            )
+        }
+    }
+
+    private fun launchFtpManagedDownload(
+        context: Context,
+        repository: BrowserRepository,
+        downloadId: Long,
+        parsedUrl: ParsedFtpUrl,
+        fileName: String,
+        mimeType: String,
+        knownTotalBytes: Long,
+        credentials: FtpCredentials?,
+        preferExplicitTls: Boolean,
+        resumeFromDisk: Boolean,
+        onStatusMessage: (String) -> Unit
+    ) {
+        val pauseFlag = AtomicBoolean(false)
+        val cancelFlag = AtomicBoolean(false)
+        val job = engineScope.launch {
+            val partFile = partFileFor(context, downloadId)
+            try {
+                var totalBytes = knownTotalBytes
+                var supportsRest = false
+                var usedTls = preferExplicitTls
+
+                val probe = SafeUtils.safeCall(TAG, null) {
+                    FtpClientEngine.probeFile(parsedUrl, credentials, preferExplicitTls)
+                }
+                if (probe != null) {
+                    if (probe.sizeBytes > 0L) totalBytes = probe.sizeBytes
+                    supportsRest = probe.supportsRest
+                    usedTls = probe.usedTls
+                }
+
+                val existingBytes = if (resumeFromDisk && partFile.exists() && partFile.length() > 0L && supportsRest) {
+                    partFile.length()
+                } else {
+                    0L
+                }
+
+                val modeNote = buildString {
+                    append(if (usedTls) "FTPS encrypted" else "FTP")
+                    append(" • Single connection")
+                    if (supportsRest) append(" (REST resume)")
+                }
+                repository.updateDownloadConnectionModeNote(downloadId, modeNote)
+
+                var lastReportMs = System.currentTimeMillis()
+                var lastReportBytes = existingBytes
+                var smoothedSpeed = 0L
+
+                publishLiveMetrics(
+                    DownloadLiveMetrics(
+                        downloadId = downloadId,
+                        bytesDownloaded = existingBytes,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = -1L,
+                        activeThreads = 1,
+                        connectionModeNote = modeNote
+                    )
+                )
+
+                val writtenTotal = FtpClientEngine.downloadFileToDisk(
+                    parsed = parsedUrl,
+                    targetFile = partFile,
+                    startOffset = existingBytes,
+                    credentials = credentials,
+                    preferExplicitTls = preferExplicitTls,
+                    pauseFlag = pauseFlag,
+                    cancelFlag = cancelFlag,
+                    onProgress = { totalWritten, tlsNow, restNow ->
+                        val now = System.currentTimeMillis()
+                        val elapsed = now - lastReportMs
+                        if (elapsed >= 320L) {
+                            val delta = (totalWritten - lastReportBytes).coerceAtLeast(0L)
+                            val instant = (delta * 1000L) / elapsed.coerceAtLeast(1L)
+                            smoothedSpeed = if (smoothedSpeed == 0L) instant else ((smoothedSpeed * 6L) + (instant * 4L)) / 10L
+                            lastReportMs = now
+                            lastReportBytes = totalWritten
+                            val eta = if (totalBytes > 0L && smoothedSpeed > 0L) {
+                                ((totalBytes - totalWritten).coerceAtLeast(0L)) / smoothedSpeed
+                            } else {
+                                -1L
+                            }
+                            val liveNote = buildString {
+                                append(if (tlsNow) "FTPS encrypted" else "FTP")
+                                append(" • Single connection")
+                                if (restNow) append(" (REST resume)")
+                            }
+                            publishLiveMetrics(
+                                DownloadLiveMetrics(
+                                    downloadId = downloadId,
+                                    bytesDownloaded = totalWritten,
+                                    totalBytes = totalBytes,
+                                    speedBytesPerSec = smoothedSpeed,
+                                    etaSeconds = eta,
+                                    activeThreads = 1,
+                                    connectionModeNote = liveNote
+                                )
+                            )
+                            engineScope.launch {
+                                repository.updateDownloadProgress(
+                                    downloadId,
+                                    totalWritten,
+                                    totalBytes,
+                                    DownloadStatus.DOWNLOADING,
+                                    "",
+                                    ""
+                                )
+                            }
+                            DownloadNotificationHelper.showProgress(
+                                context = context,
+                                downloadId = downloadId,
+                                fileName = fileName,
+                                downloadedBytes = totalWritten,
+                                totalBytes = totalBytes,
+                                speedBytesPerSec = smoothedSpeed,
+                                etaSeconds = eta,
+                                activeThreads = 1
+                            )
+                        }
+                    }
+                )
+
+                if (cancelFlag.get()) {
+                    cleanupPartialFiles(context, downloadId)
+                    ftpAuthByDownloadId.remove(downloadId)
+                    repository.updateDownloadProgress(downloadId, 0L, totalBytes, DownloadStatus.CANCELLED, "", "Cancelled")
+                    DownloadNotificationHelper.cancel(context, downloadId)
+                    return@launch
+                }
+                if (pauseFlag.get()) {
+                    val savedBytes = if (partFile.exists()) partFile.length() else writtenTotal
+                    repository.updateDownloadProgress(downloadId, savedBytes, totalBytes, DownloadStatus.PAUSED, "", "Paused")
+                    DownloadNotificationHelper.showPaused(context, downloadId, fileName, savedBytes, totalBytes)
+                    return@launch
+                }
+                if (!verifyFileIntegrity(partFile, totalBytes)) {
+                    cleanupPartialFiles(context, downloadId)
+                    repository.updateDownloadProgress(
+                        downloadId,
+                        0L,
+                        totalBytes,
+                        DownloadStatus.FAILED,
+                        "",
+                        "FTP download verification failed: file size mismatch."
+                    )
+                    DownloadNotificationHelper.showFailed(context, downloadId, fileName, "File integrity check failed")
+                    onStatusMessage("Download verification failed for $fileName")
+                    return@launch
+                }
+
+                val finalSize = partFile.length()
+                val savedUri = publishPartFileToDownloads(context, partFile, fileName, mimeType)
+                cleanupPartialFiles(context, downloadId)
+                ftpAuthByDownloadId.remove(downloadId)
+                if (savedUri.isNotBlank()) {
+                    repository.updateDownloadProgress(
+                        id = downloadId,
+                        bytes = finalSize,
+                        total = if (totalBytes > 0L) totalBytes else finalSize,
+                        status = DownloadStatus.COMPLETED,
+                        localUri = savedUri,
+                        errorMessage = ""
+                    )
+                    DownloadNotificationHelper.showCompleted(context, downloadId, fileName, savedUri, mimeType, finalSize)
+                    onStatusMessage("Downloaded $fileName")
+                } else {
+                    repository.updateDownloadProgress(downloadId, 0L, totalBytes, DownloadStatus.FAILED, "", "Could not save file to Downloads.")
+                    DownloadNotificationHelper.showFailed(context, downloadId, fileName, "Could not save file")
+                    onStatusMessage("Could not save $fileName")
+                }
+            } catch (e: CancellationException) {
+                if (cancelFlag.get()) {
+                    cleanupPartialFiles(context, downloadId)
+                    ftpAuthByDownloadId.remove(downloadId)
+                    DownloadNotificationHelper.cancel(context, downloadId)
+                }
+            } catch (t: Throwable) {
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: "FTP transfer interrupted."
+                val partial = if (partFile.exists()) partFile.length() else 0L
+                repository.updateDownloadProgress(downloadId, partial, knownTotalBytes, DownloadStatus.FAILED, "", msg)
+                DownloadNotificationHelper.showFailed(context, downloadId, fileName, msg)
+                onStatusMessage("FTP download failed for $fileName")
+            } finally {
+                activeHandles.remove(downloadId)
+                clearMetrics(downloadId)
+            }
+        }
+        activeHandles[downloadId] = ActiveDownloadHandle(job, pauseFlag, cancelFlag)
+    }
+
+    private fun guessMimeFromFileName(name: String): String {
+        return when (name.substringAfterLast('.', "").lowercase(Locale.US)) {
+            "pdf" -> "application/pdf"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "zip" -> "application/zip"
+            "apk" -> "application/vnd.android.package-archive"
+            "txt", "log", "md" -> "text/plain"
+            "json" -> "application/json"
+            else -> "application/octet-stream"
+        }
+    }
+
     fun resume(
         context: Context,
         repository: BrowserRepository,
@@ -608,6 +897,36 @@ object DownloadManagerEngine {
         engineScope.launch {
             val entity = repository.findDownloadById(downloadId) ?: return@launch
             if (entity.status == DownloadStatus.COMPLETED.name) return@launch
+            if (LocalNetworkPolicy.isFtpUrl(entity.url)) {
+                val parsed = LocalNetworkPolicy.parseFtpUrl(entity.url)
+                if (parsed == null) {
+                    onStatusMessage("Could not parse FTP link to resume.")
+                    return@launch
+                }
+                val (creds, preferTls) = ftpAuthByDownloadId[downloadId] ?: (null to parsed.isFtps)
+                repository.updateDownloadProgress(
+                    downloadId,
+                    entity.bytesDownloaded,
+                    entity.totalBytes,
+                    DownloadStatus.DOWNLOADING,
+                    "",
+                    ""
+                )
+                launchFtpManagedDownload(
+                    context = appContext,
+                    repository = repository,
+                    downloadId = downloadId,
+                    parsedUrl = parsed,
+                    fileName = entity.fileName,
+                    mimeType = entity.mimeType.ifBlank { guessMimeFromFileName(entity.fileName) },
+                    knownTotalBytes = entity.totalBytes,
+                    credentials = creds,
+                    preferExplicitTls = preferTls,
+                    resumeFromDisk = true,
+                    onStatusMessage = onStatusMessage
+                )
+                return@launch
+            }
             val savedState = loadStateFile(appContext, downloadId)
             val request = DownloadRequestMeta(
                 url = savedState?.url ?: entity.url,
@@ -654,6 +973,7 @@ object DownloadManagerEngine {
             handle.job.cancel()
         }
         clearMetrics(downloadId)
+        ftpAuthByDownloadId.remove(downloadId)
         DownloadNotificationHelper.cancel(appContext, downloadId)
         engineScope.launch {
             cleanupPartialFiles(appContext, downloadId)
@@ -679,6 +999,7 @@ object DownloadManagerEngine {
             handle.job.cancel()
         }
         clearMetrics(downloadId)
+        ftpAuthByDownloadId.remove(downloadId)
         DownloadNotificationHelper.cancel(appContext, downloadId)
         engineScope.launch {
             cleanupPartialFiles(appContext, downloadId)
@@ -695,6 +1016,7 @@ object DownloadManagerEngine {
             }
             DownloadNotificationHelper.cancel(appContext, id)
         }
+        ftpAuthByDownloadId.clear()
         _liveMetrics.value = emptyMap()
         engineScope.launch {
             partsDir(appContext).listFiles()?.forEach { it.delete() }

@@ -35,6 +35,19 @@
       "all_frames": true
     },
     {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": ["*://m.youtube.com/*", "*://www.youtube.com/*"],
+      "js": ["floating_ad_guard.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["dark_mode.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
       "matches": ["<all_urls>"],
       "js": ["reader_content.js"],
       "run_at": "document_idle"

@@ -246,7 +246,12 @@ fun TabSwitcherScreen(
                         ) {
                             AstronomyEmptyState(
                                 kind = EmptyIllustrationKind.TABS,
-                                title = if (isPrivateTab) "No private tabs open" else "No tabs open"
+                                title = if (isPrivateTab) "No private tabs open" else "No tabs open",
+                                subtitle = if (isPrivateTab) {
+                                    "Private tabs clear cookies and history when closed."
+                                } else {
+                                    "Start a new tab to explore the web cleanly."
+                                }
                             )
                             Button(
                                 onClick = { onNewTab(isPrivateTab) },
@@ -612,11 +617,11 @@ private fun TabPreviewCard(
                 )
             }
 
-            // Card Header with favicon, title + host and reachable actions
+            // Card Header with favicon, domain/title and 48dp touch-safe close/options controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
                     .padding(start = 10.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -625,60 +630,163 @@ private fun TabPreviewCard(
                         imageVector = Icons.Rounded.PushPin,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     tab.isPrivate -> Icon(
                         imageVector = Icons.Rounded.VisibilityOff,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     tab.isHomepage -> Icon(
                         imageVector = Icons.Rounded.Public,
                         contentDescription = null,
                         tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     else -> SiteFavicon(
                         url = tab.url,
                         title = tab.title,
-                        size = 16.dp,
-                        cornerRadius = 4.dp
+                        size = 18.dp,
+                        cornerRadius = 5.dp
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
-                Column(
+                Text(
+                    text = if (tab.isHomepage) "Home" else tab.host.ifBlank { tab.title.ifBlank { "New Tab" } },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                IconButton(
+                    onClick = onClose,
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 6.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("tab_close_${tab.id}")
                 ) {
-                    Text(
-                        text = tab.title.ifBlank { "New Tab" },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (tab.isHomepage) "Home" else tab.host,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close tab",
+                        modifier = Modifier.size(18.dp)
                     )
                 }
+            }
 
-                Box {
+            // Thumbnail or strong page-identity area with readable 2-line title & options trigger
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                if (thumbnailBitmap != null) {
+                    Image(
+                        bitmap = thumbnailBitmap!!.asImageBitmap(),
+                        contentDescription = tab.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Subtle readable title banner over bottom of thumbnail
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                            .padding(start = 10.dp, end = 44.dp, top = 6.dp, bottom = 6.dp)
+                    ) {
+                        Text(
+                            text = tab.title.ifBlank { if (tab.isHomepage) "LumaBrowser Home" else tab.host },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.Start,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = if (isActive) 0.14f else 0.08f),
+                                        MaterialTheme.colorScheme.background
+                                    )
+                                )
+                            )
+                            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (tab.isPrivate || tab.isHomepage) {
+                                Icon(
+                                    imageVector = if (tab.isPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            } else {
+                                SiteFavicon(
+                                    url = tab.url,
+                                    title = tab.title,
+                                    size = 28.dp,
+                                    cornerRadius = 7.dp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            if (tab.isFtpPage) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "FTP",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = tab.title.ifBlank { if (tab.isHomepage) "LumaBrowser Home" else tab.host.ifBlank { "New Tab" } },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 28.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (tab.isHomepage) "Start page" else tab.host,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 28.dp)
+                        )
+                    }
+                }
+
+                // Reachable 48dp options trigger anchored at bottom-end so header title never gets crushed
+                Box(modifier = Modifier.align(Alignment.BottomEnd)) {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(width = 32.dp, height = 44.dp)
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
                             contentDescription = "Tab options",
-                            modifier = Modifier.size(16.dp)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     DropdownMenu(
@@ -704,63 +812,6 @@ private fun TabPreviewCard(
                         DropdownMenuItem(
                             text = { Text("Close other tabs") },
                             onClick = { menuExpanded = false; onCloseOthers() }
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(width = 34.dp, height = 44.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close tab",
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-
-            // Thumbnail area
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background),
-                contentAlignment = Alignment.Center
-            ) {
-                if (thumbnailBitmap != null) {
-                    Image(
-                        bitmap = thumbnailBitmap!!.asImageBitmap(),
-                        contentDescription = tab.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-                        if (tab.isPrivate || tab.isHomepage) {
-                            Icon(
-                                imageVector = if (tab.isPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        } else {
-                            SiteFavicon(
-                                url = tab.url,
-                                title = tab.title,
-                                size = 32.dp,
-                                cornerRadius = 8.dp
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (tab.isHomepage) "Home" else tab.host,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

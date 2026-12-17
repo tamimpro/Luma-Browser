@@ -44,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -115,6 +116,7 @@ fun SettingsScreen(
     onClearSitePermissions: () -> Unit,
     onUpsertSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onDeleteSiteControl: (host: String) -> Unit = {},
+    onToggleSiteForceDark: (host: String, disabled: Boolean) -> Unit = { _, _ -> },
     onSetBlockPopups: (Boolean) -> Unit = {},
     onAllowPopupsForSite: (String) -> Unit = {},
     onDisallowPopupsForSite: (String) -> Unit = {},
@@ -489,7 +491,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Dns
                 ) {
                     Text(
-                        text = "DoH-only mode with IP bootstrap and strict Encrypted Client Hello (ECH) is active. If one DoH server fails, LumaBrowser retries an alternate DoH server instead of silently leaking to ISP DNS. DoH and ECH bypass DNS and SNI blocking, but they do not hide your IP address like a VPN, so IP-blocked sites will still fail to connect.",
+                        text = "DoH-only mode with IP bootstrap and Encrypted Client Hello (ECH) is active while DoH is enabled. If one DoH server fails, LumaBrowser retries an alternate DoH server instead of silently leaking to ISP DNS. Local network addresses (192.168.x.x, 10.x.x.x, localhost, .local) bypass DoH so local servers and FTP work directly. DoH and ECH protect DNS and SNI lookups, not your IP address.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -558,17 +560,67 @@ fun SettingsScreen(
                             Text(mode.displayName, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Default Text Zoom: ${settings.defaultTextZoomPercent}%",
+                        text = "Dark themes automatically load websites in dark mode (native dark mode first, then smart dark styling on light pages without inverting photos or videos). Light theme keeps websites light.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (settings.forceDarkDisabledHosts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Sites with dark mode turned off (${settings.forceDarkDisabledHosts.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        settings.forceDarkDisabledHosts.sorted().forEach { host ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = host,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { onToggleSiteForceDark(host, false) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text("Re-enable")
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val clampedZoom = settings.defaultTextZoomPercent.coerceIn(50, 150)
+                    Text(
+                        text = if (clampedZoom == 100) "Default Text Size: 100% (Default)" else "Default Text Size: $clampedZoom%",
                         style = MaterialTheme.typography.labelLarge
                     )
                     Slider(
-                        value = settings.defaultTextZoomPercent.toFloat(),
-                        onValueChange = { onSetTextZoom((it / 10f).roundToInt() * 10) },
-                        valueRange = 70f..170f,
-                        steps = 9
+                        value = clampedZoom.toFloat(),
+                        onValueChange = { onSetTextZoom(((it / 10f).roundToInt() * 10).coerceIn(50, 150)) },
+                        valueRange = 50f..150f,
+                        steps = 9,
+                        modifier = Modifier.testTag("text_size_slider")
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("50%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("100% (Default)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text("150%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
 
@@ -609,6 +661,7 @@ fun SettingsScreen(
                         title = "Check for updates",
                         subtitle = updateSubtitle,
                         showBadge = updateState is AppUpdateState.Available || updateState is AppUpdateState.ReadyToInstall,
+                        isLoading = updateState is AppUpdateState.Checking,
                         tag = "check_updates_button",
                         onClick = onCheckForUpdates
                     )
@@ -867,6 +920,7 @@ private fun SettingsActionRow(
     title: String,
     subtitle: String? = null,
     showBadge: Boolean = false,
+    isLoading: Boolean = false,
     tag: String? = null,
     onClick: () -> Unit
 ) {
@@ -900,7 +954,14 @@ private fun SettingsActionRow(
                 )
             }
         }
-        if (showBadge) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .size(18.dp)
+                    .testTag("settings_row_loading"),
+                strokeWidth = 2.2.dp
+            )
+        } else if (showBadge) {
             val reducedMotion = rememberReducedMotion()
             StarlightPulseDot(
                 color = MaterialTheme.colorScheme.primary,

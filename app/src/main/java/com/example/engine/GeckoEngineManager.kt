@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.LocaleList
 import android.os.Looper
 import com.example.core.BrowserSettings
+import com.example.core.DarkWebsitePolicy
 import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
+import com.example.core.LocalNetworkPolicy
 import com.example.core.LumaThemeMode
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
@@ -72,9 +74,27 @@ object GeckoEngineManager {
     private var lastLiveAppliedSettings: BrowserSettings? = null
     private var lastAppliedLocales: Array<String> = emptyArray()
     private var temporaryHttpsBypassActive: Boolean = false
-    private val dohExcludedDomains = LinkedHashSet<String>()
+    private val dohExcludedDomains = LinkedHashSet<String>(LocalNetworkPolicy.defaultDohExcludedDomains)
     private var activeDohOverride: DohProvider? = null
     private var disabledAdHosts: Set<String> = emptySet()
+    @Volatile
+    private var systemDarkMode: Boolean = true
+
+    fun setSystemDarkTheme(isDark: Boolean) {
+        if (systemDarkMode == isDark) return
+        systemDarkMode = isDark
+        if (lastAppliedSettings.themeMode == LumaThemeMode.DYNAMIC) {
+            applyThemeAndDarkWebsitesLive(lastAppliedSettings)
+        }
+    }
+
+    fun isDarkWebsiteThemeActive(settings: BrowserSettings = lastAppliedSettings): Boolean {
+        return DarkWebsitePolicy.isDarkThemeActive(
+            themeMode = settings.themeMode,
+            isPrivateMode = false,
+            isSystemDark = systemDarkMode
+        )
+    }
 
     @Volatile
     var isDohWarmedUp: Boolean = false
@@ -336,10 +356,15 @@ object GeckoEngineManager {
             if (bootstrap.isNotBlank()) {
                 GeckoPreferenceController.setGeckoPref("network.trr.bootstrapAddr", bootstrap, branch)
             }
-            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_ms", 4000, branch)
-            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_mode_trronly_ms", 6000, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_ms", 2500, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_mode_trronly_ms", 3200, branch)
             GeckoPreferenceController.setGeckoPref("network.trr.retry_on_error", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dnsCacheExpirationGracePeriod", 0, branch)
+            GeckoPreferenceController.setGeckoPref(
+                "network.trr.excluded-domains",
+                dohExcludedDomains.joinToString(","),
+                branch
+            )
             // Keep ECH strict across alternate DoH retry so blocked hostnames are not exposed in plaintext.
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
@@ -404,7 +429,7 @@ object GeckoEngineManager {
             val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
             val configPath = writeRuntimeConfigYaml(context, settings)
             val contentBlocking = buildContentBlockingSettings(settings)
-            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(70, 170)) / 100f
+            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(50, 150)) / 100f
             val locales = resolveSystemLocaleTags()
             val builder = GeckoRuntimeSettings.Builder()
                 .javaScriptEnabled(true)
@@ -463,20 +488,46 @@ object GeckoEngineManager {
     }
 
     fun applySettingsLive(settings: BrowserSettings) {
-        val dohSelectionChanged = lastAppliedSettings.dohProvider != settings.dohProvider ||
-            lastAppliedSettings.customDohUri != settings.customDohUri
+        val prev = lastAppliedSettings
+        val dohSelectionChanged = prev.dohProvider != settings.dohProvider ||
+            prev.customDohUri != settings.customDohUri
         if (dohSelectionChanged) {
             activeDohOverride = null
         }
         lastAppliedSettings = settings
-        appContextRef?.let { writeRuntimeConfigYaml(it, settings) }
+        // Write config YAML asynchronously off the UI thread so live theme/setting toggles never stutter.
+        appContextRef?.let { ctx ->
+            val snapshot = settings
+            Thread {
+                writeRuntimeConfigYaml(ctx, snapshot)
+            }.apply {
+                name = "luma-config-write"
+                isDaemon = true
+                start()
+            }
+        }
         val rt = runtime ?: return
-        if (lastLiveAppliedSettings == settings) return
+        val prevLive = lastLiveAppliedSettings
+        if (prevLive == settings) return
         lastLiveAppliedSettings = settings
+
+        val themeOrDarkOnly = prevLive != null &&
+            prevLive.privacyLevel == settings.privacyLevel &&
+            prevLive.webRtcEnabled == settings.webRtcEnabled &&
+            prevLive.dohProvider == settings.dohProvider &&
+            prevLive.customDohUri == settings.customDohUri &&
+            prevLive.httpsOnlyEnabled == settings.httpsOnlyEnabled &&
+            prevLive.blockPopupsEnabled == settings.blockPopupsEnabled &&
+            prevLive.defaultTextZoomPercent == settings.defaultTextZoomPercent
+        if (themeOrDarkOnly) {
+            applyThemeAndDarkWebsitesLive(settings)
+            return
+        }
+
         SafeUtils.safeRun(TAG) {
             val s = rt.settings
             val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
-            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(70, 170)) / 100f
+            val zoomFactor = (settings.defaultTextZoomPercent.coerceIn(50, 150)) / 100f
             s.setAutomaticFontSizeAdjustment(false)
             s.setFontSizeFactor(zoomFactor)
             val locales = resolveSystemLocaleTags()
@@ -518,6 +569,29 @@ object GeckoEngineManager {
         }
     }
 
+    private fun applyThemeAndDarkWebsitesLive(settings: BrowserSettings) {
+        val rt = runtime ?: return
+        SafeUtils.safeRun(TAG) {
+            rt.settings.setPreferredColorScheme(resolveColorScheme(settings.themeMode))
+            applyDarkModePrefs(settings)
+            pushPrivacyToExtension(settings)
+        }
+    }
+
+    private fun applyDarkModePrefs(settings: BrowserSettings) {
+        val darkActive = isDarkWebsiteThemeActive(settings)
+        val contentOverride = when (settings.themeMode) {
+            LumaThemeMode.LUNAR_LIGHT -> 1 // Light
+            LumaThemeMode.DYNAMIC -> if (systemDarkMode) 0 else 1
+            else -> 0 // Dark
+        }
+        val bgHex = if (darkActive) "#0B0F1E" else "#FFFFFF"
+        val branch = GeckoPreferenceController.PREF_BRANCH_USER
+        GeckoPreferenceController.setGeckoPref("layout.css.prefers-color-scheme.content-override", contentOverride, branch)
+        GeckoPreferenceController.setGeckoPref("ui.systemUsesDarkTheme", if (darkActive) 1 else 0, branch)
+        GeckoPreferenceController.setGeckoPref("browser.display.background_color", bgHex, branch)
+    }
+
     fun excludeHostFromDoh(rawHost: String): Boolean {
         val host = GoogleDomainPolicy.normalizeHost(rawHost)
         if (host.isBlank()) return false
@@ -527,6 +601,11 @@ object GeckoEngineManager {
         runtime?.let { rt ->
             SafeUtils.safeRun(TAG) {
                 rt.settings.setTrustedRecursiveResolverExcludedDomains(dohExcludedDomains.toList())
+                GeckoPreferenceController.setGeckoPref(
+                    "network.trr.excluded-domains",
+                    dohExcludedDomains.joinToString(","),
+                    GeckoPreferenceController.PREF_BRANCH_USER
+                )
             }
         }
         return addedHost || addedCanonical
@@ -561,14 +640,20 @@ object GeckoEngineManager {
                 GeckoPreferenceController.setGeckoPref("network.trr.bootstrapAddr", bootstrap, branch)
             }
             GeckoPreferenceController.setGeckoPref("network.trr.wait-for-portal", false, branch)
-            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_ms", 4000, branch)
-            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_mode_trronly_ms", 6000, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_ms", 2500, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_mode_trronly_ms", 3200, branch)
             GeckoPreferenceController.setGeckoPref("network.trr.retry_on_error", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dnsCacheExpirationGracePeriod", 0, branch)
+            GeckoPreferenceController.setGeckoPref(
+                "network.trr.excluded-domains",
+                dohExcludedDomains.joinToString(","),
+                branch
+            )
             GeckoPreferenceController.setGeckoPref("network.http.http3.enable", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.fallback_to_origin_when_all_failed", false, branch)
+            applyDarkModePrefs(settings)
             GeckoPreferenceController.setGeckoPref("dom.disable_open_during_load", settings.blockPopupsEnabled, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_maximum", 3, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_allowed_events", "click dblclick", branch)
@@ -967,6 +1052,8 @@ object GeckoEngineManager {
                 .put("pathMarkers", JSONArray(PopupBlockerPolicy.fakeDownloadOrPopunderPathMarkers))
                 .put("queryKeys", JSONArray(PopupBlockerPolicy.popupAdQueryKeys.toList()))
                 .put("disabledAdHosts", JSONArray(disabledAdHosts.toList()))
+                .put("darkModeEnabled", isDarkWebsiteThemeActive(settings))
+                .put("forceDarkDisabledHosts", JSONArray(settings.forceDarkDisabledHosts.toList()))
             helperPort?.postMessage(msg)
         }
     }
@@ -1081,11 +1168,22 @@ object GeckoEngineManager {
             if (bootstrap.isNotBlank()) {
                 appendLine("  network.trr.bootstrapAddr: \"$bootstrap\"")
             }
+            val darkActive = isDarkWebsiteThemeActive(settings)
+            val contentOverride = when (settings.themeMode) {
+                LumaThemeMode.LUNAR_LIGHT -> 1
+                LumaThemeMode.DYNAMIC -> if (systemDarkMode) 0 else 1
+                else -> 0
+            }
+            val bgHex = if (darkActive) "#0B0F1E" else "#FFFFFF"
+            appendLine("  layout.css.prefers-color-scheme.content-override: $contentOverride")
+            appendLine("  ui.systemUsesDarkTheme: ${if (darkActive) 1 else 0}")
+            appendLine("  browser.display.background_color: \"$bgHex\"")
             appendLine("  network.trr.wait-for-portal: false")
-            appendLine("  network.trr.request_timeout_ms: 4000")
-            appendLine("  network.trr.request_timeout_mode_trronly_ms: 6000")
+            appendLine("  network.trr.request_timeout_ms: 2500")
+            appendLine("  network.trr.request_timeout_mode_trronly_ms: 3200")
             appendLine("  network.trr.retry_on_error: true")
             appendLine("  network.dnsCacheExpirationGracePeriod: 0")
+            appendLine("  network.trr.excluded-domains: \"${dohExcludedDomains.joinToString(",")}\"")
             appendLine("  network.http.http3.enable: true")
             appendLine("  network.dns.echconfig.enabled: true")
             appendLine("  network.dns.http3_echconfig.enabled: true")

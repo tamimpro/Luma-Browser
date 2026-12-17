@@ -29,7 +29,10 @@ import com.example.core.FullscreenTransition
 import com.example.core.FullscreenVideoState
 import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
+import com.example.core.LocalNetworkPolicy
 import com.example.core.LumaThemeMode
+import com.example.core.PageSecurityState
+import com.example.core.ParsedFtpUrl
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
@@ -60,12 +63,18 @@ import com.example.engine.DownloadStreamer
 import com.example.engine.EngineStatus
 import com.example.engine.ExternalSchemeHandler
 import com.example.engine.FileUploadRequest
+import com.example.engine.FtpClientEngine
+import com.example.engine.FtpCredentials
+import com.example.engine.FtpEntry
+import com.example.engine.FtpErrorKind
+import com.example.engine.FtpListOutcome
 import com.example.engine.GeckoEngineManager
 import com.example.engine.PendingAddonInstall
 import com.example.engine.SessionHostCallbacks
 import com.example.engine.SitePermissionRequest
 import com.example.engine.TabSessionManager
 import com.example.engine.WebPromptRequest
+import com.example.ui.screens.FtpTabUiState
 import com.example.update.ApkDownloadOutcome
 import com.example.update.AppUpdateState
 import com.example.update.AppUpdater
@@ -248,6 +257,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _downloadStartedNotice = MutableStateFlow<DownloadStartedNotice?>(null)
     val downloadStartedNotice: StateFlow<DownloadStartedNotice?> = _downloadStartedNotice.asStateFlow()
     private var downloadNoticeDismissJob: Job? = null
+
+    private val _ftpStatesByTab = MutableStateFlow<Map<String, FtpTabUiState>>(emptyMap())
+    val ftpStatesByTab: StateFlow<Map<String, FtpTabUiState>> = _ftpStatesByTab.asStateFlow()
+    // Held in RAM only — NEVER written to URL bar, Room history, DataStore, or logs.
+    private val ftpCredentialsByOrigin = mutableMapOf<String, Pair<FtpCredentials, Boolean>>()
+    private val ftpHistoryBackStackByTab = mutableMapOf<String, ArrayDeque<String>>()
+    private val ftpLoadJobsByTab = mutableMapOf<String, Job>()
 
     private var lastReleaseAsset: ReleaseAssetInfo? = null
     private var updateDownloadJob: Job? = null
@@ -506,6 +522,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val tab = activeTab() ?: return
+        if (LocalNetworkPolicy.isFtpUrl(resolved)) {
+            openFtpUrlInTab(tab.id, resolved, recordHistoryStep = false)
+            return
+        }
+        // Leaving FTP mode cleanly if tab was previously showing FTP
+        clearFtpStateForTab(tab.id)
         val prepared = UrlUtils.applyYoutubeMobilePreference(
             UrlUtils.stripTrackingParams(resolved),
             tab.desktopMode
@@ -520,11 +542,290 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 title = UrlUtils.extractHost(prepared).ifBlank { prepared },
                 isLoading = true,
                 progress = 10,
+                isSecure = false,
+                securityState = PageSecurityState.LOADING_NEUTRAL,
                 hasCrashed = false
             )
         }
         loadUrlWhenSettingsReady(tab.copy(url = prepared), prepared, setActive = true)
         persistNormalTabs()
+    }
+
+    private fun ftpOriginKey(parsed: ParsedFtpUrl): String =
+        "${parsed.scheme.lowercase()}://${parsed.host.lowercase()}:${parsed.port}"
+
+    private fun clearFtpStateForTab(tabId: String) {
+        ftpLoadJobsByTab.remove(tabId)?.cancel()
+        ftpHistoryBackStackByTab.remove(tabId)
+        if (_ftpStatesByTab.value.containsKey(tabId)) {
+            _ftpStatesByTab.value = _ftpStatesByTab.value - tabId
+        }
+    }
+
+    fun openFtpUrlInTab(tabId: String, rawFtpUrl: String, recordHistoryStep: Boolean = false) {
+        val parsedRaw = LocalNetworkPolicy.parseFtpUrl(rawFtpUrl)
+        if (parsedRaw == null) {
+            showToast("Invalid FTP address.")
+            return
+        }
+        val cleanParsed = parsedRaw.copy(username = null, password = null)
+        val redactedUrl = cleanParsed.toRedactedUrl()
+        val originKey = ftpOriginKey(cleanParsed)
+
+        // Close GeckoSession so Gecko doesn't stay active underneath the FTP browser
+        sessionManager.closeSession(tabId)
+        exitFullscreen { FullscreenStateMachine.onPageLoadStarted(it, tabId) }
+
+        val prevFtp = _ftpStatesByTab.value[tabId]
+        if (recordHistoryStep && prevFtp != null && prevFtp.parsedUrl.toRedactedUrl() != redactedUrl) {
+            val stack = ftpHistoryBackStackByTab.getOrPut(tabId) { ArrayDeque() }
+            stack.addLast(prevFtp.parsedUrl.toRedactedUrl())
+        } else if (!recordHistoryStep) {
+            ftpHistoryBackStackByTab.remove(tabId)
+        }
+
+        // If user typed embedded credentials on plain FTP, strip them from URL and require confirmation via login dialog with unencrypted warning.
+        val needsUnencryptedPrompt = !parsedRaw.username.isNullOrBlank() && !parsedRaw.isFtps
+        if (!parsedRaw.username.isNullOrBlank() && parsedRaw.isFtps) {
+            ftpCredentialsByOrigin[originKey] = FtpCredentials(
+                username = parsedRaw.username,
+                password = parsedRaw.password.orEmpty()
+            ) to true
+        }
+
+        val savedCreds = ftpCredentialsByOrigin[originKey]
+        val canGoBack = !ftpHistoryBackStackByTab[tabId].isNullOrEmpty() ||
+            LocalNetworkPolicy.parentPath(cleanParsed.path) != null
+
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        if (isActiveTab(tabId)) {
+            _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, redactedUrl)
+            resetAddressBarScroll()
+        }
+
+        updateTab(tabId) {
+            it.copy(
+                url = redactedUrl,
+                title = "FTP • ${cleanParsed.host}",
+                isLoading = !needsUnencryptedPrompt,
+                progress = if (needsUnencryptedPrompt) 100 else 30,
+                canGoBack = canGoBack,
+                canGoForward = false,
+                isSecure = cleanParsed.isFtps,
+                securityState = if (needsUnencryptedPrompt) {
+                    PageSecurityState.INSECURE_WARNING
+                } else {
+                    PageSecurityState.LOADING_NEUTRAL
+                },
+                hasCrashed = false,
+                hasFirstPaint = true
+            )
+        }
+
+        _ftpStatesByTab.value = _ftpStatesByTab.value + (
+            tabId to FtpTabUiState(
+                parsedUrl = cleanParsed,
+                isLoading = !needsUnencryptedPrompt,
+                entries = emptyList(),
+                usedTls = cleanParsed.isFtps || (savedCreds?.second == true),
+                hasExplicitCredentials = savedCreds != null,
+                showLoginDialog = needsUnencryptedPrompt,
+                prefillUsername = parsedRaw.username.orEmpty()
+            )
+        )
+
+        persistNormalTabs()
+        if (!needsUnencryptedPrompt) {
+            loadFtpDirectory(tabId, cleanParsed, savedCreds?.first, savedCreds?.second ?: cleanParsed.isFtps)
+        }
+    }
+
+    fun navigateFtpPath(path: String) {
+        val tab = activeTab() ?: return
+        val cur = _ftpStatesByTab.value[tab.id] ?: return
+        val nextUrl = cur.parsedUrl.withPath(path).toRedactedUrl()
+        openFtpUrlInTab(tab.id, nextUrl, recordHistoryStep = true)
+    }
+
+    fun navigateFtpParent() {
+        val tab = activeTab() ?: return
+        val cur = _ftpStatesByTab.value[tab.id] ?: return
+        val parent = LocalNetworkPolicy.parentPath(cur.parsedUrl.path) ?: return
+        val nextUrl = cur.parsedUrl.withPath(parent).toRedactedUrl()
+        openFtpUrlInTab(tab.id, nextUrl, recordHistoryStep = true)
+    }
+
+    fun refreshFtpTab(tabId: String? = null) {
+        val targetId = tabId ?: activeTab()?.id ?: return
+        val cur = _ftpStatesByTab.value[targetId] ?: return
+        val saved = ftpCredentialsByOrigin[ftpOriginKey(cur.parsedUrl)]
+        loadFtpDirectory(targetId, cur.parsedUrl, saved?.first, saved?.second ?: cur.parsedUrl.isFtps)
+    }
+
+    fun openFtpLoginDialog() {
+        val tabId = activeTab()?.id ?: return
+        val cur = _ftpStatesByTab.value[tabId] ?: return
+        _ftpStatesByTab.value = _ftpStatesByTab.value + (tabId to cur.copy(showLoginDialog = true))
+    }
+
+    fun dismissFtpLoginDialog() {
+        val tabId = activeTab()?.id ?: return
+        val cur = _ftpStatesByTab.value[tabId] ?: return
+        _ftpStatesByTab.value = _ftpStatesByTab.value + (tabId to cur.copy(showLoginDialog = false))
+    }
+
+    fun submitFtpCredentials(username: String, password: String, useFtps: Boolean) {
+        val tabId = activeTab()?.id ?: return
+        val cur = _ftpStatesByTab.value[tabId] ?: return
+        val effectiveUrl = if (useFtps && !cur.parsedUrl.isFtps) {
+            cur.parsedUrl.copy(scheme = "ftps")
+        } else if (!useFtps && cur.parsedUrl.isFtps) {
+            cur.parsedUrl.copy(scheme = "ftp")
+        } else {
+            cur.parsedUrl
+        }
+        val originKey = ftpOriginKey(effectiveUrl)
+        val creds = if (username.isBlank()) {
+            ftpCredentialsByOrigin.remove(originKey)
+            null
+        } else {
+            FtpCredentials(username, password).also {
+                ftpCredentialsByOrigin[originKey] = it to useFtps
+            }
+        }
+        val redacted = effectiveUrl.toRedactedUrl()
+        updateTab(tabId) { it.copy(url = redacted) }
+        if (isActiveTab(tabId)) {
+            _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, redacted)
+        }
+        _ftpStatesByTab.value = _ftpStatesByTab.value + (
+            tabId to cur.copy(
+                parsedUrl = effectiveUrl,
+                showLoginDialog = false,
+                hasExplicitCredentials = creds != null,
+                errorKind = null,
+                errorMessage = "",
+                isLoading = true
+            )
+        )
+        loadFtpDirectory(tabId, effectiveUrl, creds, useFtps)
+    }
+
+    fun downloadFtpEntry(entry: FtpEntry) {
+        val tabId = activeTab()?.id ?: return
+        val cur = _ftpStatesByTab.value[tabId] ?: return
+        if (entry.isDirectory) {
+            navigateFtpPath(entry.fullPath)
+            return
+        }
+        val fileUrl = cur.parsedUrl.withPath(entry.fullPath)
+        val saved = ftpCredentialsByOrigin[ftpOriginKey(cur.parsedUrl)]
+        DownloadManagerEngine.startFtpDownload(
+            context = app,
+            repository = repository,
+            parsedUrl = fileUrl,
+            fileNameHint = entry.name,
+            knownSizeBytes = entry.sizeBytes,
+            credentials = saved?.first,
+            preferExplicitTls = saved?.second ?: cur.usedTls,
+            onDownloadStarted = ::showDownloadStartedNotice,
+            onStatusMessage = ::showToast
+        )
+    }
+
+    private fun loadFtpDirectory(
+        tabId: String,
+        parsed: ParsedFtpUrl,
+        credentials: FtpCredentials?,
+        preferTls: Boolean
+    ) {
+        ftpLoadJobsByTab.remove(tabId)?.cancel()
+        val prev = _ftpStatesByTab.value[tabId]
+        _ftpStatesByTab.value = _ftpStatesByTab.value + (
+            tabId to (prev ?: FtpTabUiState(parsedUrl = parsed)).copy(
+                parsedUrl = parsed,
+                isLoading = true,
+                errorKind = null,
+                errorMessage = ""
+            )
+        )
+        updateTab(tabId) {
+            it.copy(
+                isLoading = true,
+                progress = 35,
+                securityState = PageSecurityState.LOADING_NEUTRAL
+            )
+        }
+        ftpLoadJobsByTab[tabId] = viewModelScope.launch {
+            when (val outcome = FtpClientEngine.listDirectory(parsed, credentials, preferTls)) {
+                is FtpListOutcome.Success -> {
+                    val cleanUrl = outcome.url.toRedactedUrl()
+                    val canGoBack = !ftpHistoryBackStackByTab[tabId].isNullOrEmpty() ||
+                        LocalNetworkPolicy.parentPath(outcome.url.path) != null
+                    _ftpStatesByTab.value = _ftpStatesByTab.value + (
+                        tabId to FtpTabUiState(
+                            parsedUrl = outcome.url,
+                            isLoading = false,
+                            entries = outcome.entries,
+                            usedTls = outcome.usedTls,
+                            supportsRestResume = outcome.supportsRestResume,
+                            serverBanner = outcome.serverBanner,
+                            hasExplicitCredentials = credentials != null,
+                            showLoginDialog = false
+                        )
+                    )
+                    updateTab(tabId) {
+                        it.copy(
+                            url = cleanUrl,
+                            title = if (outcome.url.path == "/") {
+                                "FTP • ${outcome.url.host}"
+                            } else {
+                                "${outcome.url.path.substringAfterLast('/')} • ${outcome.url.host}"
+                            },
+                            isLoading = false,
+                            progress = 100,
+                            canGoBack = canGoBack,
+                            isSecure = outcome.usedTls,
+                            securityState = if (outcome.usedTls) {
+                                PageSecurityState.SECURE
+                            } else {
+                                PageSecurityState.INSECURE_WARNING
+                            },
+                            hasFirstPaint = true
+                        )
+                    }
+                    if (!currentTab(tabId)?.isPrivate.let { it == true }) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            repository.recordHistory("FTP • ${outcome.url.host}", cleanUrl, isPrivate = false)
+                        }
+                    }
+                }
+                is FtpListOutcome.Failure -> {
+                    val autoPrompt = outcome.kind == FtpErrorKind.LOGIN_REQUIRED ||
+                        outcome.kind == FtpErrorKind.LOGIN_REJECTED
+                    val cur = _ftpStatesByTab.value[tabId] ?: FtpTabUiState(parsedUrl = parsed)
+                    _ftpStatesByTab.value = _ftpStatesByTab.value + (
+                        tabId to cur.copy(
+                            isLoading = false,
+                            errorKind = outcome.kind,
+                            errorMessage = outcome.message,
+                            canRetryWithLogin = outcome.canRetryWithLogin,
+                            showLoginDialog = autoPrompt
+                        )
+                    )
+                    updateTab(tabId) {
+                        it.copy(
+                            isLoading = false,
+                            progress = 100,
+                            isSecure = false,
+                            securityState = PageSecurityState.INSECURE_WARNING,
+                            hasFirstPaint = true
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun retryEngineAndReload() {
@@ -539,6 +840,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openHomepageInActiveTab() {
         val tab = activeTab() ?: return
         exitFullscreen { FullscreenStateMachine.onPageLoadStarted(it, tab.id) }
+        clearFtpStateForTab(tab.id)
         sessionManager.closeSession(tab.id)
         updateTab(tab.id) {
             it.copy(
@@ -548,6 +850,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 progress = 0,
                 canGoBack = false,
                 canGoForward = false,
+                isSecure = false,
+                securityState = PageSecurityState.LOADING_NEUTRAL,
                 hasFirstPaint = false,
                 blockedTrackersCount = 0,
                 isPopupTab = false,
@@ -666,7 +970,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _activePanel.value = ActivePanel.None
         _showFindBar.value = false
         sessionManager.setActiveTab(tabId)
-        if (next != null && !next.isHomepage && sessionManager.getExistingSession(next.id) == null) {
+        if (next != null && next.isFtpPage) {
+            if (!_ftpStatesByTab.value.containsKey(next.id)) {
+                openFtpUrlInTab(next.id, next.url, recordHistoryStep = false)
+            }
+        } else if (next != null && !next.isHomepage && sessionManager.getExistingSession(next.id) == null) {
             loadUrlWhenSettingsReady(next, next.url, setActive = true)
         }
         persistNormalTabs()
@@ -796,6 +1104,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (wasFullscreen) {
             exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
         }
+        clearFtpStateForTab(tabId)
         sessionManager.closeSession(tabId)
         _blockedPopupsByTab.value = _blockedPopupsByTab.value - tabId
         if (_externalAppNotice.value?.tabId == tabId) {
@@ -960,6 +1269,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             applyAddressBarScrollState(afterBackScroll)
             return true
         }
+        if (tab.isFtpPage) {
+            val stack = ftpHistoryBackStackByTab[tab.id]
+            val prevUrl = if (!stack.isNullOrEmpty()) stack.removeLast() else null
+            if (prevUrl != null) {
+                openFtpUrlInTab(tab.id, prevUrl, recordHistoryStep = false)
+                return true
+            }
+            val curFtp = _ftpStatesByTab.value[tab.id]
+            val parent = curFtp?.let { LocalNetworkPolicy.parentPath(it.parsedUrl.path) }
+            if (parent != null) {
+                openFtpUrlInTab(tab.id, curFtp.parsedUrl.withPath(parent).toRedactedUrl(), recordHistoryStep = false)
+                return true
+            }
+            openHomepageInActiveTab()
+            return true
+        }
         if (!tab.isHomepage) {
             if (tab.canGoBack) {
                 sessionManager.goBack(tab.id)
@@ -972,11 +1297,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun goForward() {
-        activeTab()?.let { sessionManager.goForward(it.id) }
+        activeTab()?.let { if (!it.isFtpPage) sessionManager.goForward(it.id) }
     }
 
     fun reloadOrStop() {
         val tab = activeTab() ?: return
+        if (tab.isFtpPage) {
+            refreshFtpTab(tab.id)
+            return
+        }
         if (tab.isLoading) sessionManager.stop(tab.id) else sessionManager.reload(tab.id)
     }
 
@@ -1211,40 +1540,72 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Settings updates
+    // Settings updates (optimistic state update so UI and theme respond immediately without flicker/restart)
     fun setSearchEngine(engine: SearchEngine) {
+        _settings.value = _settings.value.copy(searchEngine = engine)
         viewModelScope.launch { settingsStore.setSearchEngine(engine) }
     }
 
     fun setPrivacyLevel(level: PrivacyLevel) {
+        _settings.value = _settings.value.copy(privacyLevel = level)
         viewModelScope.launch { settingsStore.setPrivacyLevel(level) }
     }
 
     fun setWebRtcEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(webRtcEnabled = enabled)
         viewModelScope.launch { settingsStore.setWebRtcEnabled(enabled) }
     }
 
     fun setDohProvider(provider: DohProvider, customUri: String? = null) {
+        _settings.value = _settings.value.copy(
+            dohProvider = provider,
+            customDohUri = customUri ?: _settings.value.customDohUri
+        )
         viewModelScope.launch { settingsStore.setDohProvider(provider, customUri) }
     }
 
     fun setHttpsOnlyEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(httpsOnlyEnabled = enabled)
         viewModelScope.launch { settingsStore.setHttpsOnlyEnabled(enabled) }
     }
 
     fun setThemeMode(mode: LumaThemeMode) {
+        val next = _settings.value.copy(themeMode = mode)
+        _settings.value = next
+        GeckoEngineManager.applySettingsLive(next)
         viewModelScope.launch { settingsStore.setThemeMode(mode) }
     }
 
+    fun setForceDarkDisabledForSite(urlOrHost: String, disabled: Boolean) {
+        val host = PopupBlockerPolicy.canonicalSiteHost(urlOrHost)
+        if (host.isBlank()) return
+        val updatedHosts = if (disabled) {
+            _settings.value.forceDarkDisabledHosts + host
+        } else {
+            _settings.value.forceDarkDisabledHosts - host
+        }
+        val next = _settings.value.copy(forceDarkDisabledHosts = updatedHosts)
+        _settings.value = next
+        GeckoEngineManager.applySettingsLive(next)
+        viewModelScope.launch { settingsStore.setForceDarkDisabledForSite(host, disabled) }
+        showToast(if (disabled) "Dark mode off for $host" else "Dark mode on for $host")
+    }
+
     fun setTextZoom(percent: Int) {
-        viewModelScope.launch { settingsStore.setDefaultTextZoom(percent) }
+        val clamped = percent.coerceIn(50, 150)
+        val next = _settings.value.copy(defaultTextZoomPercent = clamped)
+        _settings.value = next
+        GeckoEngineManager.applySettingsLive(next)
+        viewModelScope.launch { settingsStore.setDefaultTextZoom(clamped) }
     }
 
     fun setBlockPopupsEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(blockPopupsEnabled = enabled)
         viewModelScope.launch { settingsStore.setBlockPopupsEnabled(enabled) }
     }
 
     fun setEntryUpdatePromptsEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(entryUpdatePromptsEnabled = enabled)
         viewModelScope.launch { settingsStore.setEntryUpdatePromptsEnabled(enabled) }
         if (!enabled) {
             _entryUpdatePromptRelease.value = null
@@ -1923,6 +2284,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             settingsStore.saveRememberedRedirectAdDomains(
                 PopupBlockerPolicy.exportRememberedRedirectDomains()
             )
+        }
+    }
+
+    override fun onFtpUrlRequested(tabId: String, url: String) {
+        viewModelScope.launch {
+            openFtpUrlInTab(tabId, url, recordHistoryStep = false)
         }
     }
 

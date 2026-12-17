@@ -133,9 +133,12 @@ object PopupBlockerPolicy {
         "googleadservices.com",
         "adservice.google.com",
         "pagead2.googlesyndication.com",
+        "tpc.googlesyndication.com",
+        "googleads.g.doubleclick.net",
         "adnxs.com",
         "adroll.com",
         "criteo.com",
+        "criteo.net",
         "pubmatic.com",
         "rubiconproject.com",
         "openx.net",
@@ -159,6 +162,60 @@ object PopupBlockerPolicy {
         "revcontent.com",
         "adskeeper.co.uk",
         "adskeeper.com",
+        // Sticky, anchor, vignette, corner, and floating publisher ad SDKs
+        "amazon-adsystem.com",
+        "media.net",
+        "adsrvr.org",
+        "adform.net",
+        "gumgum.com",
+        "seedtag.com",
+        "kargo.com",
+        "primis.tech",
+        "anyclip.com",
+        "ex.co",
+        "vdo.ai",
+        "brid.tv",
+        "vi.ai",
+        "carambo.la",
+        "ezojs.com",
+        "ezoic.net",
+        "ezodn.com",
+        "mediavine.com",
+        "adthrive.com",
+        "raptive.com",
+        "pub.network",
+        "snigelweb.com",
+        "intergient.com",
+        "setupad.com",
+        "clickio.com",
+        "adpushup.com",
+        "publift.com",
+        "nitropay.com",
+        "yieldlove.com",
+        "33across.com",
+        "sovrn.com",
+        "lijit.com",
+        "a-mo.net",
+        "vibrantmedia.com",
+        "propellerads.net",
+        "hilltopads.org",
+        "clickaine.com",
+        "highrevenuegate.com",
+        "profitablegatetocontent.com",
+        "effectivegatetocontent.com",
+        "highcpmrevenuenetwork.com",
+        "al5sm.com",
+        "thubanoa.com",
+        "upskittyan.com",
+        "gloaphoo.net",
+        "iclickcdn.com",
+        "groleegni.net",
+        "phengung.net",
+        "in-page-push.com",
+        "inpagepush.net",
+        "push-sdk.com",
+        "pushsdk.com",
+        "pushimg.com",
         // Popunder, clickunder, in-page push, and fake notification ad networks
         "popads.net",
         "popcash.net",
@@ -334,6 +391,24 @@ object PopupBlockerPolicy {
         "bka.sh"
     )
 
+    /**
+     * Legally required cookie/privacy consent management platforms (CMPs) that must NEVER be blocked.
+     */
+    val allowedConsentPlatformDomains: Set<String> = setOf(
+        "fundingchoicesmessages.google.com",
+        "cookielaw.org",
+        "onetrust.com",
+        "cookiebot.com",
+        "didomi.io",
+        "privacy-center.org",
+        "consensu.org",
+        "trustarc.com",
+        "usercentrics.eu",
+        "privacy-mgmt.com",
+        "cmp.osano.com",
+        "consentmanager.net"
+    )
+
     val fakeDownloadOrPopunderPathMarkers: List<String> = listOf(
         "/afu.php",
         "/popunder",
@@ -345,12 +420,28 @@ object PopupBlockerPolicy {
         "/download-now-ad",
         "/inpage-push",
         "/inpage_push",
+        "/inpage.js",
+        "/ipp.js",
         "/push-ad",
+        "/push_ad",
+        "/social-bar",
+        "/socialbar",
+        "/anchor-ad",
+        "/sticky-ad",
+        "/floating-ad",
+        "/corner-ad",
+        "/slider-ad",
+        "/vignette-ad",
         "/sw-check-permissions",
         "/ntfc.php",
         "/pfe/current/",
         "/400/",
-        "/invoke.js"
+        "/invoke.js",
+        "/pagead/js/adsbygoogle",
+        "/pagead/managed/js/adsense",
+        "/tag/js/gpt.js",
+        "/gpt/pubads_impl",
+        "/apstag.js"
     )
 
     val popupAdQueryKeys: Set<String> = linkedSetOf(
@@ -454,10 +545,17 @@ object PopupBlockerPolicy {
         return videoAdTagPathRegex.containsMatchIn(url)
     }
 
+    fun isAllowedConsentPlatformHost(urlOrHost: String): Boolean {
+        val host = GoogleDomainPolicy.normalizeHost(urlOrHost)
+        if (host.isBlank()) return false
+        return allowedConsentPlatformDomains.any { hostMatches(host, it) }
+    }
+
     fun isBlockedAdOrPopupDomain(urlOrHost: String): Boolean {
         val host = GoogleDomainPolicy.normalizeHost(urlOrHost)
         if (host.isBlank()) return false
         if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(host)) return false
+        if (isAllowedConsentPlatformHost(host)) return false
         if (host.startsWith("adservice.google.")) return true
         if (blockedAdAndPopunderDomains.any { hostMatches(host, it) }) return true
 

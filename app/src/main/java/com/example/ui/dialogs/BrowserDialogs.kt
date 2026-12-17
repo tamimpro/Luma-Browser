@@ -62,9 +62,11 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -79,6 +81,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,6 +93,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -105,8 +109,10 @@ import com.example.R
 import com.example.core.BlockedPopupEntry
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
+import com.example.core.DarkWebsitePolicy
 import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
+import com.example.core.PageSecurityState
 import com.example.core.SiteControlRule
 import com.example.core.SiteTrackingPolicy
 import com.example.core.TabGroup
@@ -154,228 +160,276 @@ fun BrowserMenuSheet(
     onOpenSettings: () -> Unit
 ) {
     val onWebPage = tab != null && !tab.isHomepage
+    val isFtpPage = tab?.isFtpPage == true
     val reducedMotion = rememberReducedMotion()
     var revealed by remember { mutableStateOf(reducedMotion) }
     LaunchedEffect(Unit) { revealed = true }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val verticalScrollState = rememberScrollState()
+    val surfaceColor = MaterialTheme.colorScheme.surface
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
+        sheetState = sheetState,
+        containerColor = surfaceColor,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.xs)
-        ) {
-            // Compact navigation + page utilities strip at the top so the 10 primary items keep strict order
-            Row(
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm)
+                    .verticalScroll(verticalScrollState)
+                    .navigationBarsPadding()
+                    .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.xs)
             ) {
+                // Only show the horizontal quick-action strip when on a web or FTP page
                 if (onWebPage) {
-                    QuickActionChip(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        label = "Back",
-                        enabled = true,
-                        onClick = { onDismiss(); onBack() }
-                    )
-                    QuickActionChip(
-                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                        label = "Forward",
-                        enabled = tab.canGoForward,
-                        onClick = { onDismiss(); onForward() }
-                    )
-                    QuickActionChip(
-                        icon = if (tab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                        label = if (tab.isLoading) "Stop" else "Reload",
-                        onClick = { onDismiss(); onReloadOrStop() }
-                    )
-                    QuickActionChip(
-                        icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        label = if (isBookmarked) "Saved" else "Bookmark",
-                        onClick = { onDismiss(); onToggleBookmark() }
-                    )
-                    QuickActionChip(
-                        icon = Icons.Rounded.Home,
-                        label = "Home",
-                        onClick = { onDismiss(); onGoHome() }
-                    )
-                    QuickActionChip(
-                        icon = Icons.Rounded.ContentCopy,
-                        label = "Copy link",
-                        onClick = { onDismiss(); onCopyLink() }
-                    )
-                    QuickActionChip(
-                        icon = Icons.Rounded.ChromeReaderMode,
-                        label = "Reader",
-                        onClick = { onDismiss(); onToggleReaderMode() }
-                    )
-                    QuickActionChip(
-                        icon = Icons.Rounded.Translate,
-                        label = "Translate",
-                        onClick = { onDismiss(); onTranslatePage() }
-                    )
-                    QuickActionChip(
-                        icon = Icons.Rounded.PictureAsPdf,
-                        label = "Save PDF",
-                        onClick = { onDismiss(); onSaveAsPdf() }
-                    )
-                    QuickActionChip(
-                        icon = Icons.Rounded.AddToHomeScreen,
-                        label = "Pin site",
-                        onClick = { onDismiss(); onPinToHomeScreen() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm)
+                    ) {
+                        QuickActionChip(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            label = "Back",
+                            enabled = true,
+                            onClick = { onDismiss(); onBack() }
+                        )
+                        if (!isFtpPage) {
+                            QuickActionChip(
+                                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                label = "Forward",
+                                enabled = tab.canGoForward,
+                                onClick = { onDismiss(); onForward() }
+                            )
+                        }
+                        QuickActionChip(
+                            icon = if (tab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                            label = if (tab.isLoading) "Stop" else "Reload",
+                            onClick = { onDismiss(); onReloadOrStop() }
+                        )
+                        QuickActionChip(
+                            icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            label = if (isBookmarked) "Saved" else "Bookmark",
+                            onClick = { onDismiss(); onToggleBookmark() }
+                        )
+                        QuickActionChip(
+                            icon = Icons.Rounded.Home,
+                            label = "Home",
+                            onClick = { onDismiss(); onGoHome() }
+                        )
+                        QuickActionChip(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Copy link",
+                            onClick = { onDismiss(); onCopyLink() }
+                        )
+                        if (!isFtpPage) {
+                            QuickActionChip(
+                                icon = Icons.Rounded.ChromeReaderMode,
+                                label = "Reader",
+                                onClick = { onDismiss(); onToggleReaderMode() }
+                            )
+                            QuickActionChip(
+                                icon = Icons.Rounded.Translate,
+                                label = "Translate",
+                                onClick = { onDismiss(); onTranslatePage() }
+                            )
+                            QuickActionChip(
+                                icon = Icons.Rounded.PictureAsPdf,
+                                label = "Save PDF",
+                                onClick = { onDismiss(); onSaveAsPdf() }
+                            )
+                            QuickActionChip(
+                                icon = Icons.Rounded.AddToHomeScreen,
+                                label = "Pin site",
+                                onClick = { onDismiss(); onPinToHomeScreen() }
+                            )
+                        }
+                        QuickActionChip(
+                            icon = Icons.Rounded.QrCodeScanner,
+                            label = "Scan QR",
+                            onClick = { onDismiss(); onOpenQr() }
+                        )
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = LumaSpace.md),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                     )
                 }
-                QuickActionChip(
-                    icon = Icons.Rounded.QrCodeScanner,
-                    label = "Scan QR",
-                    onClick = { onDismiss(); onOpenQr() }
+
+                // Primary menu items in predictable order, hiding page-only items cleanly on Home
+                AnimatedMenuEntry(visible = revealed, index = 0, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.Add,
+                        label = "New tab",
+                        tag = "menu_new_tab",
+                        onClick = { onDismiss(); onNewTab() }
+                    )
+                }
+                AnimatedMenuEntry(visible = revealed, index = 1, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.VisibilityOff,
+                        label = "New private tab",
+                        tag = "menu_new_private_tab",
+                        onClick = { onDismiss(); onNewPrivateTab() }
+                    )
+                }
+                AnimatedMenuEntry(visible = revealed, index = 2, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.Bookmark,
+                        label = "Bookmarks",
+                        tag = "menu_bookmarks",
+                        onClick = { onDismiss(); onOpenBookmarks() }
+                    )
+                }
+                AnimatedMenuEntry(visible = revealed, index = 3, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.History,
+                        label = "History",
+                        tag = "menu_history",
+                        onClick = { onDismiss(); onOpenHistory() }
+                    )
+                }
+                AnimatedMenuEntry(visible = revealed, index = 4, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.Download,
+                        label = "Downloads",
+                        tag = "menu_downloads",
+                        onClick = { onDismiss(); onOpenDownloads() }
+                    )
+                }
+                AnimatedMenuEntry(visible = revealed, index = 5, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.Extension,
+                        label = "Add-ons",
+                        tag = "menu_addons",
+                        onClick = { onDismiss(); onOpenAddons() }
+                    )
+                }
+                if (!onWebPage) {
+                    AnimatedMenuEntry(visible = revealed, index = 6, reducedMotion = reducedMotion) {
+                        MenuRow(
+                            icon = Icons.Rounded.QrCodeScanner,
+                            label = "Scan QR code",
+                            tag = "menu_scan_qr",
+                            onClick = { onDismiss(); onOpenQr() }
+                        )
+                    }
+                }
+
+                if (onWebPage) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = LumaSpace.sm),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                    )
+
+                    if (!isFtpPage) {
+                        AnimatedMenuEntry(visible = revealed, index = 6, reducedMotion = reducedMotion) {
+                            val interaction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .pressScale(interaction, 0.985f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = androidx.compose.material3.ripple()
+                                    ) {
+                                        onDismiss()
+                                        onToggleDesktopMode()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .testTag("menu_desktop_mode"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DesktopWindows,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Text(
+                                    text = "Desktop mode",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = tab?.desktopMode == true,
+                                    onCheckedChange = {
+                                        onDismiss()
+                                        onToggleDesktopMode()
+                                    }
+                                )
+                            }
+                        }
+
+                        AnimatedMenuEntry(visible = revealed, index = 7, reducedMotion = reducedMotion) {
+                            MenuRow(
+                                icon = Icons.Rounded.FindInPage,
+                                label = "Find in page",
+                                tag = "menu_find_in_page",
+                                onClick = { onDismiss(); onFindInPage() }
+                            )
+                        }
+                    }
+                    AnimatedMenuEntry(visible = revealed, index = 8, reducedMotion = reducedMotion) {
+                        MenuRow(
+                            icon = Icons.Rounded.Share,
+                            label = "Share",
+                            tag = "menu_share",
+                            onClick = { onDismiss(); onShare() }
+                        )
+                    }
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = LumaSpace.sm),
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
                 )
+
+                AnimatedMenuEntry(visible = revealed, index = 9, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.Settings,
+                        label = "Settings",
+                        tint = MaterialTheme.colorScheme.primary,
+                        tag = "menu_settings_item",
+                        showBadge = hasUpdateBadge,
+                        onClick = { onDismiss(); onOpenSettings() }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(LumaSpace.md))
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = LumaSpace.md),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-            )
-
-            // Primary menu items in strict, predictable order:
-            // 1. New tab, 2. New private tab, 3. Bookmarks, 4. History, 5. Downloads,
-            // 6. Add-ons, 7. Desktop mode, 8. Find in page, 9. Share, 10. Settings (always last)
-            AnimatedMenuEntry(visible = revealed, index = 0, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.Add,
-                    label = "New tab",
-                    tag = "menu_new_tab",
-                    onClick = { onDismiss(); onNewTab() }
-                )
-            }
-            AnimatedMenuEntry(visible = revealed, index = 1, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.VisibilityOff,
-                    label = "New private tab",
-                    tag = "menu_new_private_tab",
-                    onClick = { onDismiss(); onNewPrivateTab() }
-                )
-            }
-            AnimatedMenuEntry(visible = revealed, index = 2, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.Bookmark,
-                    label = "Bookmarks",
-                    tag = "menu_bookmarks",
-                    onClick = { onDismiss(); onOpenBookmarks() }
-                )
-            }
-            AnimatedMenuEntry(visible = revealed, index = 3, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.History,
-                    label = "History",
-                    tag = "menu_history",
-                    onClick = { onDismiss(); onOpenHistory() }
-                )
-            }
-            AnimatedMenuEntry(visible = revealed, index = 4, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.Download,
-                    label = "Downloads",
-                    tag = "menu_downloads",
-                    onClick = { onDismiss(); onOpenDownloads() }
-                )
-            }
-            AnimatedMenuEntry(visible = revealed, index = 5, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.Extension,
-                    label = "Add-ons",
-                    tag = "menu_addons",
-                    onClick = { onDismiss(); onOpenAddons() }
-                )
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = LumaSpace.sm),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-            )
-
-            AnimatedMenuEntry(visible = revealed, index = 6, reducedMotion = reducedMotion) {
-                val interaction = remember { MutableInteractionSource() }
-                Row(
+            if (verticalScrollState.canScrollBackward) {
+                Box(
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .pressScale(interaction, 0.985f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = androidx.compose.material3.ripple()
-                        ) {
-                            onDismiss()
-                            onToggleDesktopMode()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("menu_desktop_mode"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DesktopWindows,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Text(
-                        text = "Desktop mode",
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Switch(
-                        checked = tab?.desktopMode == true,
-                        onCheckedChange = {
-                            onDismiss()
-                            onToggleDesktopMode()
-                        }
-                    )
-                }
-            }
-
-            AnimatedMenuEntry(visible = revealed, index = 7, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.FindInPage,
-                    label = "Find in page",
-                    enabled = onWebPage,
-                    tag = "menu_find_in_page",
-                    onClick = { onDismiss(); onFindInPage() }
+                        .height(16.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(surfaceColor, surfaceColor.copy(alpha = 0f))
+                            )
+                        )
                 )
             }
-            AnimatedMenuEntry(visible = revealed, index = 8, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.Share,
-                    label = "Share",
-                    enabled = onWebPage,
-                    tag = "menu_share",
-                    onClick = { onDismiss(); onShare() }
+            if (verticalScrollState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(surfaceColor.copy(alpha = 0f), surfaceColor)
+                            )
+                        )
                 )
             }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = LumaSpace.sm),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-            )
-
-            AnimatedMenuEntry(visible = revealed, index = 9, reducedMotion = reducedMotion) {
-                MenuRow(
-                    icon = Icons.Rounded.Settings,
-                    label = "Settings",
-                    tint = MaterialTheme.colorScheme.primary,
-                    tag = "menu_settings_item",
-                    showBadge = hasUpdateBadge,
-                    onClick = { onDismiss(); onOpenSettings() }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(LumaSpace.md))
         }
     }
 }
@@ -510,15 +564,27 @@ fun SiteShieldDialog(
     settings: BrowserSettings,
     siteRule: SiteControlRule? = null,
     onUpdateSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
+    onToggleSiteForceDark: (host: String, disabled: Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val onPage = tab != null && !tab.isHomepage
-    val isHttps = onPage && tab.isSecure
+    val isFtp = tab?.isFtpPage == true
+    val isFtps = isFtp && tab?.url?.lowercase()?.startsWith("ftps://") == true
+    val securityState = tab?.securityState ?: PageSecurityState.LOADING_NEUTRAL
+    val isSecureConnection = onPage && securityState == PageSecurityState.SECURE
+    val isInsecureWarning = onPage && securityState == PageSecurityState.INSECURE_WARNING
     val host = if (onPage) tab.host else "LumaBrowser Home"
-    val controlHost = if (onPage) GoogleDomainPolicy.canonicalControlHost(tab.url) else ""
+    val controlHost = if (onPage && !isFtp) GoogleDomainPolicy.canonicalControlHost(tab.url) else ""
+    val darkSiteHost = if (onPage && !isFtp) DarkWebsitePolicy.canonicalHostKey(tab.url) else ""
+    val isDarkTheme = DarkWebsitePolicy.isDarkThemeActive(
+        themeMode = settings.themeMode,
+        isPrivateMode = tab?.isPrivate == true,
+        isSystemDark = isSystemInDarkTheme()
+    )
+    val isSiteForceDarkDisabled = darkSiteHost.isNotBlank() && darkSiteHost in settings.forceDarkDisabledHosts
     val isYt = onPage && GoogleDomainPolicy.isYoutubeHost(tab.url)
-    val effectiveTpEnabled = if (onPage) {
+    val effectiveTpEnabled = if (onPage && !isFtp) {
         GoogleDomainPolicy.shouldEnableTrackingProtection(tab.url, settings.privacyLevel, siteRule)
     } else {
         true
@@ -531,9 +597,17 @@ fun SiteShieldDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                imageVector = if (isHttps || !onPage) Icons.Rounded.Shield else Icons.Rounded.LockOpen,
+                imageVector = when {
+                    !onPage || isSecureConnection -> Icons.Rounded.Shield
+                    isInsecureWarning -> Icons.Rounded.LockOpen
+                    else -> Icons.Rounded.Shield
+                },
                 contentDescription = null,
-                tint = if (!onPage || isHttps) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                tint = when {
+                    isInsecureWarning -> MaterialTheme.colorScheme.error
+                    !onPage || isSecureConnection -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         },
         title = {
@@ -544,46 +618,84 @@ fun SiteShieldDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = if (!onPage || isHttps) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        imageVector = if (isInsecureWarning) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = if (!onPage || isHttps) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        tint = when {
+                            isInsecureWarning -> MaterialTheme.colorScheme.error
+                            !onPage || isSecureConnection -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
                             !onPage -> "Local start page"
-                            isHttps -> "Encrypted HTTPS connection"
-                            else -> "Connection is not encrypted"
+                            isFtps && isSecureConnection -> "Encrypted FTPS connection (TLS)"
+                            isFtp -> "Plain FTP connection (unencrypted)"
+                            isSecureConnection -> "Encrypted HTTPS connection"
+                            isInsecureWarning -> "Connection is not encrypted"
+                            else -> "Checking connection security..."
                         },
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                 ShieldStatRow("Global privacy", settings.privacyLevel.title)
-                ShieldStatRow(
-                    "Site tracking shield",
-                    when {
-                        isYt -> "Strict (YouTube Ad-Free)"
-                        effectiveTpEnabled -> "Strict blocking"
-                        else -> "Allowed (Google-friendly)"
-                    }
-                )
-                ShieldStatRow("Ads & trackers blocked (tab)", "${tab?.blockedTrackersCount ?: 0}")
+                if (!isFtp) {
+                    ShieldStatRow(
+                        "Site tracking shield",
+                        when {
+                            isYt -> "Strict (YouTube Ad-Free)"
+                            effectiveTpEnabled -> "Strict blocking"
+                            else -> "Allowed (Google-friendly)"
+                        }
+                    )
+                    ShieldStatRow("Ads & trackers blocked (tab)", "${tab?.blockedTrackersCount ?: 0}")
+                }
                 ShieldStatRow("HTTPS-Only mode", if (settings.httpsOnlyEnabled) "On" else "Off")
                 ShieldStatRow("DNS-over-HTTPS", settings.dohProvider.displayName)
                 ShieldStatRow("WebRTC", if (settings.webRtcEnabled) "Enabled" else "Blocked")
 
-                if (onPage && controlHost.isNotBlank()) {
+                if (onPage && !isFtp && controlHost.isNotBlank()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     Text(
                         text = "Site Controls ($controlHost)",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (isDarkTheme && darkSiteHost.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Dark mode on this site",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "Turn off only for $darkSiteHost without changing your theme.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = !isSiteForceDarkDisabled,
+                                onCheckedChange = { enableDark ->
+                                    onToggleSiteForceDark(darkSiteHost, !enableDark)
+                                },
+                                modifier = Modifier.testTag("site_force_dark_switch")
+                            )
+                        }
+                    }
                     if (!isYt) {
                         val adBlockEnabledForSite = policy != SiteTrackingPolicy.STANDARD
                         Row(
@@ -1489,10 +1601,19 @@ fun AppUpdateDialog(
                 when (state) {
                     AppUpdateState.Idle,
                     AppUpdateState.Checking -> {
-                        Text(
-                            text = "Checking for the latest LumaBrowser release...",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.4.dp
+                            )
+                            Text(
+                                text = "Checking for the latest LumaBrowser release...",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     is AppUpdateState.UpToDate -> {

@@ -5,32 +5,48 @@
 
 const DEFAULT_AD_DOMAINS = [
   "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
-  "popads.net", "popcash.net", "popunder.net", "propellerads.com", "propellerclick.com",
-  "monetag.com", "exoclick.com", "exosrv.com", "realsrv.com", "juicyads.com",
-  "adsterra.com", "adsterratools.com", "highcpmrevenuegate.com", "effectivegatecpm.com",
-  "profitablegatecpm.com", "topcreativeformat.com", "highperformanceformat.com",
-  "profitableratecpm.com", "highcpmgate.com", "clickadu.com", "clickadilla.com",
-  "hilltopads.net", "hilltopads.com", "adcash.com", "acscdn.com", "admaven.com",
-  "ad-maven.com", "pushground.com", "richpush.co", "richads.com", "galaksion.com",
-  "evadav.com", "pushame.com", "dolohen.com", "inpagepush.com", "alwingulla.com",
-  "pemsrv.com", "trwl1.com", "tsyndicate.com", "magsrv.com", "adxadserv.com",
-  "adsco.re", "pushance.com", "notix.io", "propu.sh", "fpyf8.com", "pushnami.com",
-  "webpushs.com", "pushwelcome.com", "pushub.net", "pushhouse.net", "push.house",
-  "rollerads.com", "mybid.io", "kadam.net", "dao.ad", "daopush.com", "froggyads.com",
-  "mondiad.com", "exdynsrv.com", "tzegilo.com", "glizauvo.net", "stoampaliy.net",
-  "grookilteepsou.net", "vemtoutcheeg.com", "mgid.com", "taboola.com", "outbrain.com",
-  "revcontent.com", "adskeeper.com", "adskeeper.co.uk", "1xbet.com", "1win.pro",
-  "1win.xyz", "melbet.com", "mostbet.com", "betwinner.com", "linebet.com",
-  "pin-up.bet", "pin-up.casino", "parimatch.com", "glorycasino.com", "jeetbuzz.com",
-  "baji999.live", "mcwcasino.com", "babu88.com", "krikya.com", "nagad88.com",
-  "crickex.com", "marvelbet.com"
+  "pagead2.googlesyndication.com", "tpc.googlesyndication.com", "googleads.g.doubleclick.net",
+  "amazon-adsystem.com", "media.net", "adsrvr.org", "adform.net", "criteo.com", "criteo.net",
+  "gumgum.com", "seedtag.com", "kargo.com", "primis.tech", "anyclip.com", "ex.co", "vdo.ai",
+  "brid.tv", "vi.ai", "carambo.la", "ezojs.com", "ezoic.net", "ezodn.com", "mediavine.com",
+  "adthrive.com", "raptive.com", "pub.network", "snigelweb.com", "intergient.com", "setupad.com",
+  "clickio.com", "adpushup.com", "publift.com", "nitropay.com", "yieldlove.com", "33across.com",
+  "sovrn.com", "lijit.com", "a-mo.net", "vibrantmedia.com", "adnxs.com", "pubmatic.com",
+  "rubiconproject.com", "openx.net", "casalemedia.com", "smartadserver.com", "yieldmo.com",
+  "sharethrough.com", "triplelift.com", "teads.tv", "undertone.com", "infolinks.com",
+  "popads.net", "popcash.net", "popunder.net", "propellerads.com", "propellerads.net",
+  "propellerclick.com", "monetag.com", "exoclick.com", "exosrv.com", "realsrv.com",
+  "juicyads.com", "adsterra.com", "adsterratools.com", "highcpmrevenuegate.com",
+  "highrevenuegate.com", "effectivegatecpm.com", "effectivegatetocontent.com",
+  "profitablegatecpm.com", "profitablegatetocontent.com", "highcpmrevenuenetwork.com",
+  "topcreativeformat.com", "highperformanceformat.com", "profitableratecpm.com",
+  "highcpmgate.com", "clickadu.com", "clickadilla.com", "clickaine.com",
+  "hilltopads.net", "hilltopads.com", "hilltopads.org", "adcash.com", "acscdn.com",
+  "admaven.com", "ad-maven.com", "pushground.com", "richpush.co", "richads.com",
+  "galaksion.com", "evadav.com", "pushame.com", "dolohen.com", "inpagepush.com",
+  "in-page-push.com", "inpagepush.net", "push-sdk.com", "pushsdk.com", "pushimg.com",
+  "alwingulla.com", "al5sm.com", "thubanoa.com", "upskittyan.com", "gloaphoo.net",
+  "iclickcdn.com", "groleegni.net", "phengung.net", "pemsrv.com", "trwl1.com",
+  "tsyndicate.com", "magsrv.com", "adxadserv.com", "adsco.re", "pushance.com",
+  "notix.io", "propu.sh", "fpyf8.com", "pushnami.com", "webpushs.com", "pushwelcome.com",
+  "pushub.net", "pushhouse.net", "push.house", "rollerads.com", "mybid.io", "kadam.net",
+  "dao.ad", "daopush.com", "froggyads.com", "mondiad.com", "exdynsrv.com", "tzegilo.com",
+  "glizauvo.net", "stoampaliy.net", "grookilteepsou.net", "vemtoutcheeg.com", "mgid.com",
+  "taboola.com", "outbrain.com", "revcontent.com", "adskeeper.com", "adskeeper.co.uk",
+  "1xbet.com", "1win.pro", "1win.xyz", "melbet.com", "mostbet.com", "betwinner.com",
+  "linebet.com", "pin-up.bet", "pin-up.casino", "parimatch.com", "glorycasino.com",
+  "jeetbuzz.com", "baji999.live", "mcwcasino.com", "babu88.com", "krikya.com",
+  "nagad88.com", "crickex.com", "marvelbet.com"
 ];
 
 const DEFAULT_PATH_MARKERS = [
   "/afu.php", "/popunder", "/clickunder", "/adclick", "/ad_redirect",
   "/offer/redirect", "/fake-player", "/download-now-ad", "/inpage-push",
-  "/inpage_push", "/push-ad", "/sw-check-permissions", "/ntfc.php",
-  "/pfe/current/", "/invoke.js"
+  "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
+  "/social-bar", "/socialbar", "/anchor-ad", "/sticky-ad", "/floating-ad",
+  "/corner-ad", "/slider-ad", "/vignette-ad", "/sw-check-permissions",
+  "/ntfc.php", "/pfe/current/", "/invoke.js", "/pagead/js/adsbygoogle",
+  "/pagead/managed/js/adsense", "/tag/js/gpt.js", "/gpt/pubads_impl", "/apstag.js"
 ];
 
 const DEFAULT_QUERY_KEYS = [
@@ -48,6 +64,12 @@ const DEFAULT_VIDEO_AD_DOMAINS = [
 
 const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com"];
 const GOOGLE_ALLOWLIST = new Set(["www.google.com", "accounts.google.com", "www.gstatic.com"]);
+// Legally required cookie/privacy consent platforms must never be blocked at network level.
+const CONSENT_CMP_DOMAINS = new Set([
+  "fundingchoicesmessages.google.com", "cookielaw.org", "onetrust.com", "cookiebot.com",
+  "didomi.io", "privacy-center.org", "consensu.org", "trustarc.com", "usercentrics.eu",
+  "privacy-mgmt.com", "cmp.osano.com", "consentmanager.net"
+]);
 
 // Media manifests, streaming segments, subtitles, and range-fetches must NEVER be blocked or stalled.
 const MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|m4a|m4v|mp4|webm|mkv|aac|mp3|ogg|opus|vtt|srt|fmp4|cmfv|cmfa)(\?|#|$)/i;
@@ -66,7 +88,10 @@ let pathMarkers = DEFAULT_PATH_MARKERS.slice();
 let queryKeys = DEFAULT_QUERY_KEYS.slice();
 let adBlockGlobalEnabled = true;
 let disabledSiteHosts = new Set();
+let darkModeEnabled = true;
+let forceDarkDisabledHosts = new Set();
 let nativePort = null;
+const recentHeaderPostByHost = new Map();
 
 function extractHost(url) {
   try {
@@ -154,7 +179,7 @@ function isBlockedVideoAdRequest(url, host) {
 function isBlockedAdRequestUrl(url) {
   const host = extractHost(url);
   if (!host) return false;
-  if (GOOGLE_ALLOWLIST.has(host) || isYoutubeHost(host)) return false;
+  if (GOOGLE_ALLOWLIST.has(host) || isYoutubeHost(host) || hostMatchesSet(host, CONSENT_CMP_DOMAINS)) return false;
   if (host.startsWith("adservice.google.")) return true;
   if (hostMatchesSet(host, adDomainSet)) return true;
   if (isBlockedVideoAdRequest(url, host)) return true;
@@ -210,9 +235,51 @@ function applyPrivacyConfig(msg) {
     if (Array.isArray(msg.disabledAdHosts)) {
       disabledSiteHosts = new Set(msg.disabledAdHosts.map((h) => canonicalHost(String(h))));
     }
+    const darkChanged =
+      (typeof msg.darkModeEnabled === "boolean" && msg.darkModeEnabled !== darkModeEnabled) ||
+      Array.isArray(msg.forceDarkDisabledHosts);
+    if (typeof msg.darkModeEnabled === "boolean") {
+      darkModeEnabled = msg.darkModeEnabled;
+    }
+    if (Array.isArray(msg.forceDarkDisabledHosts)) {
+      forceDarkDisabledHosts = new Set(msg.forceDarkDisabledHosts.map((h) => canonicalHost(String(h))));
+    }
+    if (darkChanged) {
+      sendToAllTabs({
+        action: "apply_dark_mode",
+        darkEnabled: darkModeEnabled,
+        disabledHosts: Array.from(forceDarkDisabledHosts)
+      });
+    }
   } catch (_) {
     // Ignore unsupported privacy APIs gracefully
   }
+}
+
+function isForceDarkDisabledForHost(host) {
+  if (!host || forceDarkDisabledHosts.size === 0) return false;
+  const canon = canonicalHost(host);
+  if (forceDarkDisabledHosts.has(canon) || forceDarkDisabledHosts.has(host)) return true;
+  let idx = canon.indexOf(".");
+  while (idx !== -1) {
+    const suffix = canon.slice(idx + 1);
+    if (forceDarkDisabledHosts.has(suffix)) return true;
+    idx = canon.indexOf(".", idx + 1);
+  }
+  return false;
+}
+
+function sendToAllTabs(payload) {
+  try {
+    browser.tabs.query({}).then((tabs) => {
+      if (!tabs || tabs.length === 0) return;
+      tabs.forEach((tab) => {
+        if (typeof tab.id === "number") {
+          browser.tabs.sendMessage(tab.id, payload).catch(() => {});
+        }
+      });
+    }).catch(() => {});
+  } catch (_) {}
 }
 
 function sendToActiveTabs(payload) {
@@ -287,6 +354,17 @@ try {
       (details) => {
         try {
           if (!nativePort || !details || !details.url || !Array.isArray(details.requestHeaders)) return;
+          const host = extractHost(details.url);
+          const now = Date.now();
+          const isDownloadLike = isRealDownloadFileRequest(details, host);
+          if (!isDownloadLike && host) {
+            const last = recentHeaderPostByHost.get(host) || 0;
+            if (now - last < 8000) return;
+            recentHeaderPostByHost.set(host, now);
+            if (recentHeaderPostByHost.size > 64) {
+              recentHeaderPostByHost.clear();
+            }
+          }
           let cookie = "";
           let referer = "";
           let userAgent = "";
@@ -311,7 +389,7 @@ try {
       },
       {
         urls: ["http://*/*", "https://*/*"],
-        types: ["main_frame", "sub_frame", "other"]
+        types: ["main_frame", "other"]
       },
       ["requestHeaders"]
     );
@@ -369,6 +447,14 @@ try {
           adDomains: Array.from(adDomainSet),
           videoAdDomains: Array.from(videoAdDomainSet),
           pathMarkers: pathMarkers
+        });
+        return false;
+      }
+      if (msg.type === "get_dark_mode_config") {
+        const host = extractHost(msg.pageUrl || (sender && sender.url) || "");
+        sendResponse({
+          darkEnabled: darkModeEnabled,
+          hostDisabled: isForceDarkDisabledForHost(host)
         });
         return false;
       }

@@ -94,6 +94,7 @@ fun GeckoSurfaceContainer(
     tabSwitchDirection: Int,
     isScrollAtTop: Boolean,
     addressBarVisible: Boolean = true,
+    bottomInsetPx: Int = 0,
     engineStatus: EngineStatus,
     isFullscreen: Boolean,
     isInPip: Boolean,
@@ -148,11 +149,7 @@ fun GeckoSurfaceContainer(
         }
     }
 
-    val firstPaintCoverAlpha by animateFloatAsState(
-        targetValue = if (!activeTab.hasFirstPaint && activeTab.isLoading && activeTab.progress < 35) 0.55f else 0f,
-        animationSpec = LumaMotion.spec(reducedMotion, 200),
-        label = "firstPaintFade"
-    )
+    val showLoadingSkeleton = activeTab.isLoading && !activeTab.hasFirstPaint && !isFullscreen && !isInPip
     val bgArgb = MaterialTheme.colorScheme.background.toArgb()
 
     Box(
@@ -233,8 +230,11 @@ fun GeckoSurfaceContainer(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        coverUntilFirstPaint(bgArgb)
-                        setDynamicToolbarMaxHeight(0)
+                        if (!activeTab.hasFirstPaint) {
+                            coverUntilFirstPaint(bgArgb)
+                        }
+                        setDynamicToolbarMaxHeight(bottomInsetPx.coerceAtLeast(0))
+                        setVerticalClipping(if (bottomInsetPx > 0 && !isFullscreen && !isInPip) -bottomInsetPx else 0)
                     }
                     host.addView(gv)
                     onAttachGeckoView(gv)
@@ -266,9 +266,15 @@ fun GeckoSurfaceContainer(
                             if (dir < 0) onGoBack() else if (dir > 0) onGoForward()
                         }
                         if (gv != null) {
-                            gv.setDynamicToolbarMaxHeight(0)
+                            val effectiveBottomInset = if (!isFullscreen && !isInPip) bottomInsetPx.coerceAtLeast(0) else 0
+                            gv.setDynamicToolbarMaxHeight(effectiveBottomInset)
+                            gv.setVerticalClipping(if (effectiveBottomInset > 0) -effectiveBottomInset else 0)
                             onAttachGeckoView(gv)
                             if (session != null && gv.session !== session) {
+                                // Already-painted tabs switch instantaneously without black cover flash!
+                                gv.coverUntilFirstPaint(
+                                    if (activeTab.hasFirstPaint) android.graphics.Color.TRANSPARENT else bgArgb
+                                )
                                 gv.setSession(session)
                             }
                         }
@@ -285,12 +291,19 @@ fun GeckoSurfaceContainer(
                     }
             )
 
-            // Soft theme-matched transition veil until GeckoView delivers first paint on page load
-            if (firstPaintCoverAlpha > 0.01f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = firstPaintCoverAlpha))
+            // Theme-matched astronomy loading skeleton shown only before first paint, fading cleanly when content arrives
+            AnimatedVisibility(
+                visible = showLoadingSkeleton,
+                enter = fadeIn(LumaMotion.spec(reducedMotion, 140)),
+                exit = fadeOut(LumaMotion.spec(reducedMotion, 200)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+            ) {
+                AstronomyLoadingOverlay(
+                    host = activeTab.host,
+                    progress = activeTab.progress,
+                    reducedMotion = reducedMotion
                 )
             }
 
@@ -491,6 +504,118 @@ private fun OrbitalPullIndicator(
                     radius = 2.4.dp.toPx(),
                     center = Offset(size.width / 2f, size.height / 2f)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AstronomyLoadingOverlay(
+    host: String,
+    progress: Int,
+    reducedMotion: Boolean
+) {
+    val shimmerAlpha = if (reducedMotion) {
+        0.72f
+    } else {
+        val transition = rememberInfiniteTransition(label = "lumaSkeletonShimmer")
+        val value by transition.animateFloat(
+            initialValue = 0.48f,
+            targetValue = 0.92f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "skeletonPulse"
+        )
+        value
+    }
+    val stageLabel = when {
+        progress < 25 -> "Connecting to $host…"
+        progress < 65 -> "Loading $host…"
+        else -> "Rendering page…"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 20.dp, vertical = 22.dp)
+            .testTag("astronomy_loading_skeleton"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StarlightPulseDot(
+                color = MaterialTheme.colorScheme.primary,
+                reducedMotion = reducedMotion,
+                size = 9.dp
+            )
+            Text(
+                text = stageLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+
+        // Theme-matched structural shimmer blocks (no blank black void)
+        val blockColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = shimmerAlpha)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .weight(1f, fill = false)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = blockColor,
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .height(148.dp)
+                        .fillMaxSize()
+                ) {}
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = blockColor,
+                    modifier = Modifier
+                        .width(220.dp)
+                        .height(22.dp)
+                ) {}
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = blockColor.copy(alpha = shimmerAlpha * 0.78f),
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .height(14.dp)
+                        .fillMaxSize()
+                ) {}
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = blockColor.copy(alpha = shimmerAlpha * 0.68f),
+                    modifier = Modifier
+                        .width(260.dp)
+                        .height(14.dp)
+                ) {}
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = blockColor.copy(alpha = shimmerAlpha * 0.85f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(92.dp)
+                    ) {}
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = blockColor.copy(alpha = shimmerAlpha * 0.85f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(92.dp)
+                    ) {}
+                }
             }
         }
     }

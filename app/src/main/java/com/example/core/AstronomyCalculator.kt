@@ -50,25 +50,44 @@ object AstronomyCalculator {
         "Asia/Dhaka" to TimezonePreset(23.8103, 90.4125, "Dhaka"),
         "Asia/Kolkata" to TimezonePreset(28.6139, 77.2090, "New Delhi"),
         "Asia/Calcutta" to TimezonePreset(22.5726, 88.3639, "Kolkata"),
+        "Asia/Kathmandu" to TimezonePreset(27.7172, 85.3240, "Kathmandu"),
+        "Asia/Colombo" to TimezonePreset(6.9271, 79.8612, "Colombo"),
         "Asia/Karachi" to TimezonePreset(24.8607, 67.0011, "Karachi"),
+        "Asia/Bangkok" to TimezonePreset(13.7563, 100.5018, "Bangkok"),
+        "Asia/Jakarta" to TimezonePreset(-6.2088, 106.8456, "Jakarta"),
+        "Asia/Manila" to TimezonePreset(14.5995, 120.9842, "Manila"),
+        "Asia/Hong_Kong" to TimezonePreset(22.3193, 114.1694, "Hong Kong"),
+        "Asia/Taipei" to TimezonePreset(25.0330, 121.5654, "Taipei"),
         "Asia/Tokyo" to TimezonePreset(35.6762, 139.6503, "Tokyo"),
         "Asia/Seoul" to TimezonePreset(37.5665, 126.9780, "Seoul"),
         "Asia/Singapore" to TimezonePreset(1.3521, 103.8198, "Singapore"),
         "Asia/Shanghai" to TimezonePreset(31.2304, 121.4737, "Shanghai"),
         "Asia/Dubai" to TimezonePreset(25.2048, 55.2708, "Dubai"),
         "Asia/Riyadh" to TimezonePreset(24.7136, 46.6753, "Riyadh"),
+        "Asia/Tehran" to TimezonePreset(35.6892, 51.3890, "Tehran"),
         "Europe/London" to TimezonePreset(51.5074, -0.1278, "London"),
         "Europe/Paris" to TimezonePreset(48.8566, 2.3522, "Paris"),
         "Europe/Berlin" to TimezonePreset(52.5200, 13.4050, "Berlin"),
+        "Europe/Rome" to TimezonePreset(41.9028, 12.4964, "Rome"),
+        "Europe/Madrid" to TimezonePreset(40.4168, -3.7038, "Madrid"),
+        "Europe/Amsterdam" to TimezonePreset(52.3676, 4.9041, "Amsterdam"),
+        "Europe/Warsaw" to TimezonePreset(52.2297, 21.0122, "Warsaw"),
         "Europe/Istanbul" to TimezonePreset(41.0082, 28.9784, "Istanbul"),
         "America/New_York" to TimezonePreset(40.7128, -74.0060, "New York"),
         "America/Chicago" to TimezonePreset(41.8781, -87.6298, "Chicago"),
         "America/Denver" to TimezonePreset(39.7392, -104.9903, "Denver"),
         "America/Los_Angeles" to TimezonePreset(34.0522, -118.2437, "Los Angeles"),
+        "America/Vancouver" to TimezonePreset(49.2827, -123.1207, "Vancouver"),
         "America/Toronto" to TimezonePreset(43.6532, -79.3832, "Toronto"),
+        "America/Mexico_City" to TimezonePreset(19.4326, -99.1332, "Mexico City"),
         "America/Sao_Paulo" to TimezonePreset(-23.5505, -46.6333, "Sao Paulo"),
+        "America/Argentina/Buenos_Aires" to TimezonePreset(-34.6037, -58.3816, "Buenos Aires"),
         "Africa/Cairo" to TimezonePreset(30.0444, 31.2357, "Cairo"),
+        "Africa/Lagos" to TimezonePreset(6.5244, 3.3792, "Lagos"),
+        "Africa/Nairobi" to TimezonePreset(-1.2921, 36.8219, "Nairobi"),
+        "Africa/Johannesburg" to TimezonePreset(-26.2041, 28.0473, "Johannesburg"),
         "Australia/Sydney" to TimezonePreset(-33.8688, 151.2093, "Sydney"),
+        "Australia/Melbourne" to TimezonePreset(-37.8136, 144.9631, "Melbourne"),
         "Pacific/Auckland" to TimezonePreset(-36.8485, 174.7633, "Auckland"),
         "UTC" to TimezonePreset(51.4769, 0.0005, "Greenwich"),
         "Etc/UTC" to TimezonePreset(51.4769, 0.0005, "Greenwich")
@@ -78,26 +97,30 @@ object AstronomyCalculator {
         timezonePresets[now.zone.id]?.let { return it }
         val offsetHours = now.offset.totalSeconds / 3600.0
         val estimatedLon = (offsetHours * 15.0).coerceIn(-180.0, 180.0)
+        val southernRegion = now.zone.id.startsWith("Australia/") ||
+            now.zone.id.startsWith("Pacific/Auckland") ||
+            now.zone.id.startsWith("Antarctica/")
+        val estimatedLat = if (southernRegion) -30.0 else 25.0
         val rawCity = now.zone.id.substringAfterLast('/').replace('_', ' ')
             .takeIf { it.isNotBlank() && !it.startsWith("GMT") && !it.startsWith("UTC") }
-            ?: "Timezone horizon"
-        return TimezonePreset(lat = 25.0, lon = estimatedLon, place = rawCity)
+            ?: "Local timezone"
+        return TimezonePreset(lat = estimatedLat, lon = estimatedLon, place = rawCity)
     }
 
     fun compute(
-        now: ZonedDateTime = ZonedDateTime.now(),
+        now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()),
         latitude: Double? = null,
         longitude: Double? = null,
         locationName: String? = null
     ): AstronomySnapshot {
-        val usingGps = latitude != null && longitude != null
-        val fallbackPreset = if (!usingGps) estimateTimezoneLocation(now) else null
+        val usingDeviceLocation = latitude != null && longitude != null
+        val fallbackPreset = if (!usingDeviceLocation) estimateTimezoneLocation(now) else null
         val lat = latitude ?: fallbackPreset!!.lat
         val lon = longitude ?: fallbackPreset!!.lon
         val label = when {
-            usingGps && !locationName.isNullOrBlank() -> locationName
-            usingGps -> String.format(Locale.US, "%.2f, %.2f", lat, lon)
-            else -> "${fallbackPreset!!.place} (timezone). Tap Update for GPS."
+            usingDeviceLocation && !locationName.isNullOrBlank() -> locationName
+            usingDeviceLocation -> String.format(Locale.US, "Approximate location (%.2f, %.2f)", lat, lon)
+            else -> "${fallbackPreset!!.place} (local timezone). Tap Update for approximate location."
         }
 
         val jd = toJulianDate(now)
@@ -119,7 +142,7 @@ object AstronomyCalculator {
             sunsetTime = sunset,
             nextEvent = nextEvent,
             locationLabel = label,
-            usingGpsLocation = usingGps
+            usingGpsLocation = usingDeviceLocation
         )
     }
 
