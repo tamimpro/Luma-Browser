@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SitePermissionEntity::class,
         SiteSettingsEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -86,6 +86,12 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN connectionModeNote TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -93,7 +99,7 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

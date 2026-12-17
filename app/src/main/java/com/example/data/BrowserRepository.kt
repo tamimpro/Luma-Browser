@@ -303,6 +303,13 @@ class BrowserRepository(
         }
     }
 
+    suspend fun updateDownloadConnectionModeNote(id: Long, note: String) {
+        if (id < 0) return
+        SafeUtils.safeRun("BrowserRepository") {
+            db.downloadDao().updateConnectionModeNote(id, note)
+        }
+    }
+
     suspend fun recoverInterruptedDownloads(): Int {
         return SafeUtils.safeCall("BrowserRepository", 0) {
             db.downloadDao().markInterruptedAsPaused()

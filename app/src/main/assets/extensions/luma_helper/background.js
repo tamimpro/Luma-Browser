@@ -282,6 +282,40 @@ try {
       ["blocking"]
     );
   }
+  if (browser.webRequest && browser.webRequest.onSendHeaders) {
+    browser.webRequest.onSendHeaders.addListener(
+      (details) => {
+        try {
+          if (!nativePort || !details || !details.url || !Array.isArray(details.requestHeaders)) return;
+          let cookie = "";
+          let referer = "";
+          let userAgent = "";
+          for (let i = 0; i < details.requestHeaders.length; i++) {
+            const h = details.requestHeaders[i];
+            if (!h || !h.name) continue;
+            const n = h.name.toLowerCase();
+            if (n === "cookie") cookie = h.value || "";
+            else if (n === "referer") referer = h.value || "";
+            else if (n === "user-agent") userAgent = h.value || "";
+          }
+          if (cookie || referer || userAgent) {
+            nativePort.postMessage({
+              type: "request_headers_hint",
+              url: details.url,
+              cookie: cookie,
+              referer: referer,
+              userAgent: userAgent
+            });
+          }
+        } catch (_) {}
+      },
+      {
+        urls: ["http://*/*", "https://*/*"],
+        types: ["main_frame", "sub_frame", "other"]
+      },
+      ["requestHeaders"]
+    );
+  }
 } catch (_) {}
 
 try {
@@ -310,10 +344,18 @@ try {
   browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     try {
       if (!msg) return false;
+      if (msg.type === "video_state") {
+        const enriched = Object.assign({}, msg, {
+          tabUrl: (sender && sender.tab && sender.tab.url) ? sender.tab.url : (msg.pageUrl || ""),
+          frameId: (sender && typeof sender.frameId === "number") ? sender.frameId : 0
+        });
+        if (nativePort) nativePort.postMessage(enriched);
+        return false;
+      }
       if (
         msg.type === "user_tap_context" ||
         msg.type === "ad_blocked" ||
-        msg.type === "video_state" ||
+        msg.type === "video_command_ack" ||
         msg.type === "page_scroll_metrics" ||
         msg.type === "redirect_stub_detected"
       ) {

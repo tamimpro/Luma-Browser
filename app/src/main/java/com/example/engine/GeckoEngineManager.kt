@@ -77,6 +77,25 @@ object GeckoEngineManager {
     private var disabledAdHosts: Set<String> = emptySet()
 
     @Volatile
+    var isDohWarmedUp: Boolean = false
+        private set
+
+    private val rememberedDohByHost = java.util.concurrent.ConcurrentHashMap<String, DohProvider>()
+    private val dohWarmupStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    data class CapturedRequestHeaders(
+        val url: String,
+        val host: String,
+        val cookie: String,
+        val referer: String,
+        val userAgent: String,
+        val capturedAtMs: Long
+    )
+
+    private val recentRequestHeaders = java.util.concurrent.ConcurrentHashMap<String, CapturedRequestHeaders>()
+    private const val HEADER_CACHE_TTL_MS = 5L * 60L * 1000L
+
+    @Volatile
     private var lastUserTapContext: UserTapContext? = null
 
     @Volatile
@@ -86,10 +105,16 @@ object GeckoEngineManager {
     var onVideoStateListener: ((JSONObject) -> Unit)? = null
 
     @Volatile
+    var onVideoCommandAckListener: ((command: String, handled: Boolean, currentTimeSec: Double) -> Unit)? = null
+
+    @Volatile
     var onPageScrollMetricsListener: ((pageUrl: String, scrollHeight: Int, viewportHeight: Int, scrollY: Int) -> Unit)? = null
 
     @Volatile
     var onRedirectStubDetectedListener: ((pageUrl: String, targetUrl: String) -> Unit)? = null
+
+    @Volatile
+    var onRememberedDohChangedListener: ((Map<String, DohProvider>) -> Unit)? = null
 
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
 
@@ -101,6 +126,123 @@ object GeckoEngineManager {
         val current = lastUserTapContext
         if (current != null && current.timestampMs == timestampMs) {
             lastUserTapContext = null
+        }
+    }
+
+    fun recordRequestHeadersHint(url: String, cookie: String, referer: String, userAgent: String) {
+        if (url.isBlank()) return
+        val host = GoogleDomainPolicy.normalizeHost(url)
+        val now = System.currentTimeMillis()
+        val entry = CapturedRequestHeaders(
+            url = url,
+            host = host,
+            cookie = cookie,
+            referer = referer,
+            userAgent = userAgent,
+            capturedAtMs = now
+        )
+        recentRequestHeaders[url] = entry
+        if (host.isNotBlank() && cookie.isNotBlank()) {
+            recentRequestHeaders["host:$host"] = entry
+        }
+        if (recentRequestHeaders.size > 64) {
+            val cutoff = now - HEADER_CACHE_TTL_MS
+            recentRequestHeaders.entries.removeIf { it.value.capturedAtMs < cutoff }
+        }
+    }
+
+    fun lookupRequestHeadersForDownload(url: String): CapturedRequestHeaders? {
+        if (url.isBlank()) return null
+        val now = System.currentTimeMillis()
+        val exact = recentRequestHeaders[url]?.takeIf { now - it.capturedAtMs <= HEADER_CACHE_TTL_MS }
+        if (exact != null) return exact
+        val host = GoogleDomainPolicy.normalizeHost(url)
+        if (host.isBlank()) return null
+        return recentRequestHeaders["host:$host"]?.takeIf { now - it.capturedAtMs <= HEADER_CACHE_TTL_MS }
+    }
+
+    fun clearRequestHeadersCache() {
+        recentRequestHeaders.clear()
+    }
+
+    fun loadRememberedDohProviders(entries: Map<String, DohProvider>) {
+        rememberedDohByHost.clear()
+        rememberedDohByHost.putAll(entries)
+    }
+
+    fun getRememberedDohProvider(urlOrHost: String): DohProvider? {
+        val key = com.example.core.UnblockNavigationPolicy.canonicalHostKey(urlOrHost)
+        if (key.isBlank()) return null
+        return rememberedDohByHost[key]
+    }
+
+    fun rememberWorkingDohProvider(urlOrHost: String, provider: DohProvider) {
+        if (provider == DohProvider.OFF) return
+        val key = com.example.core.UnblockNavigationPolicy.canonicalHostKey(urlOrHost)
+        if (key.isBlank()) return
+        val prev = rememberedDohByHost.put(key, provider)
+        if (prev != provider) {
+            onRememberedDohChangedListener?.invoke(rememberedDohByHost.toMap())
+        }
+    }
+
+    fun clearRememberedDohProvider(urlOrHost: String) {
+        val key = com.example.core.UnblockNavigationPolicy.canonicalHostKey(urlOrHost)
+        if (key.isBlank()) return
+        if (rememberedDohByHost.remove(key) != null) {
+            onRememberedDohChangedListener?.invoke(rememberedDohByHost.toMap())
+        }
+    }
+
+    /**
+     * Warms up the active and alternate DoH TLS connections early in the background
+     * without delaying app startup or homepage rendering, eliminating cold-TRR first-navigation races.
+     */
+    fun warmUpSecureDnsAsync(settings: BrowserSettings) {
+        if (settings.dohProvider == DohProvider.OFF) return
+        if (!dohWarmupStarted.compareAndSet(false, true)) return
+        val chain = com.example.core.UnblockNavigationPolicy.buildProviderChain(settings).take(2)
+        if (chain.isEmpty()) return
+        Thread {
+            var anyReady = false
+            for (provider in chain) {
+                val uri = when (provider) {
+                    DohProvider.CUSTOM -> settings.customDohUri.trim()
+                    DohProvider.OFF -> ""
+                    else -> provider.dohUri
+                }
+                if (uri.isBlank()) continue
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    conn = (java.net.URL(uri).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "HEAD"
+                        connectTimeout = 2500
+                        readTimeout = 2500
+                        useCaches = false
+                        setRequestProperty("Accept", "application/dns-message")
+                    }
+                    val code = conn.responseCode
+                    if (code in 200..499) {
+                        anyReady = true
+                        // If primary failed and alternate responded cleanly, promote alternate early.
+                        if (provider != activeDohProvider(settings) && !isDohWarmedUp && provider != settings.dohProvider) {
+                            activeDohOverride = provider
+                        }
+                        break
+                    }
+                } catch (_: Throwable) {
+                    // Try next provider in chain silently.
+                } finally {
+                    SafeUtils.safeRun(TAG) { conn?.disconnect() }
+                }
+            }
+            if (anyReady) {
+                isDohWarmedUp = true
+            }
+        }.apply {
+            name = "luma-doh-warmup"
+            isDaemon = true
+            start()
         }
     }
 
@@ -130,6 +272,29 @@ object GeckoEngineManager {
     }
 
     /**
+     * Switches directly to a specific DoH provider (still in TRR_MODE_ONLY with strict ECH and IP bootstrap).
+     */
+    fun switchToDohProvider(provider: DohProvider, settings: BrowserSettings): DohProvider? {
+        if (settings.dohProvider == DohProvider.OFF || provider == DohProvider.OFF) return null
+        val uri = if (provider == DohProvider.CUSTOM) settings.customDohUri.trim() else provider.dohUri
+        if (uri.isBlank()) return null
+        activeDohOverride = if (provider == settings.dohProvider) null else provider
+        applyActiveDohToRuntime(settings)
+        return provider
+    }
+
+    /**
+     * Applies a previously remembered working DoH provider for this host before navigation starts
+     * so repeat visits unblock immediately on the first try.
+     */
+    fun applyRememberedDohForUrl(url: String, settings: BrowserSettings): DohProvider? {
+        if (settings.dohProvider == DohProvider.OFF) return null
+        val remembered = getRememberedDohProvider(url) ?: return null
+        if (remembered == activeDohProvider(settings)) return remembered
+        return switchToDohProvider(remembered, settings)
+    }
+
+    /**
      * Switches to the backup DoH provider (still in TRR_MODE_ONLY with strict ECH and IP bootstrap)
      * when the primary provider is unreachable or fails ECH/DNS resolution.
      */
@@ -147,6 +312,10 @@ object GeckoEngineManager {
 
     internal fun resetDohOverrideForTesting() {
         activeDohOverride = null
+        isDohWarmedUp = false
+        dohWarmupStarted.set(false)
+        rememberedDohByHost.clear()
+        recentRequestHeaders.clear()
     }
 
     private fun applyActiveDohToRuntime(settings: BrowserSettings) {
@@ -167,6 +336,10 @@ object GeckoEngineManager {
             if (bootstrap.isNotBlank()) {
                 GeckoPreferenceController.setGeckoPref("network.trr.bootstrapAddr", bootstrap, branch)
             }
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_ms", 4000, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_mode_trronly_ms", 6000, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.retry_on_error", true, branch)
+            GeckoPreferenceController.setGeckoPref("network.dnsCacheExpirationGracePeriod", 0, branch)
             // Keep ECH strict across alternate DoH retry so blocked hostnames are not exposed in plaintext.
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
@@ -388,22 +561,43 @@ object GeckoEngineManager {
                 GeckoPreferenceController.setGeckoPref("network.trr.bootstrapAddr", bootstrap, branch)
             }
             GeckoPreferenceController.setGeckoPref("network.trr.wait-for-portal", false, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_ms", 4000, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.request_timeout_mode_trronly_ms", 6000, branch)
+            GeckoPreferenceController.setGeckoPref("network.trr.retry_on_error", true, branch)
+            GeckoPreferenceController.setGeckoPref("network.dnsCacheExpirationGracePeriod", 0, branch)
+            GeckoPreferenceController.setGeckoPref("network.http.http3.enable", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.fallback_to_origin_when_all_failed", false, branch)
             GeckoPreferenceController.setGeckoPref("dom.disable_open_during_load", settings.blockPopupsEnabled, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_maximum", 3, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_allowed_events", "click dblclick", branch)
-            // Hardware video decoding & smooth streaming buffer configuration (H.264, VP9, AV1 where supported).
+            // Maximum video & audio quality configuration (H.264, VP9, AV1 HW decode; full-channel/full-rate audio; no voice routing or downmix).
             GeckoPreferenceController.setGeckoPref("media.hardware-video-decoding.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.hardware-video-decoding.force-enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("media.av1.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.av1.use-dav1d", true, branch)
             GeckoPreferenceController.setGeckoPref("media.mediasource.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.audio.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("media.mediasource.mp4.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("media.mediasource.vp9.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("media.mediasource.webm.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.opus.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.flac.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.ogg.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.wave.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.hls.enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.cubeb.output_voice_routing", false, branch)
+            GeckoPreferenceController.setGeckoPref("media.audio.max_channels", 8, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.audio", 33554432, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.video", 209715200, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_size", 512000, branch)
+            GeckoPreferenceController.setGeckoPref("media.video-queue.default-size", 16, branch)
             GeckoPreferenceController.setGeckoPref("media.cache_readahead_limit", 120, branch)
             GeckoPreferenceController.setGeckoPref("media.cache_resume_threshold", 60, branch)
             GeckoPreferenceController.setGeckoPref("media.suspend-bkgnd-video.enabled", false, branch)
+            GeckoPreferenceController.setGeckoPref("gfx.color_management.mode", 2, branch)
+            GeckoPreferenceController.setGeckoPref("gfx.color_management.enablev4", true, branch)
             // Match active display refresh rate (90/120/144 Hz) and hardware compositing for smooth scrolling.
             GeckoPreferenceController.setGeckoPref("layout.frame_rate", -1, branch)
             GeckoPreferenceController.setGeckoPref("gfx.webrender.all", true, branch)
@@ -716,6 +910,21 @@ object GeckoEngineManager {
                                                         "video_state" -> {
                                                             onVideoStateListener?.invoke(obj)
                                                         }
+                                                        "video_command_ack" -> {
+                                                            onVideoCommandAckListener?.invoke(
+                                                                obj.optString("command", ""),
+                                                                obj.optBoolean("handled", false),
+                                                                obj.optDouble("currentTime", -1.0)
+                                                            )
+                                                        }
+                                                        "request_headers_hint" -> {
+                                                            recordRequestHeadersHint(
+                                                                url = obj.optString("url", ""),
+                                                                cookie = obj.optString("cookie", ""),
+                                                                referer = obj.optString("referer", ""),
+                                                                userAgent = obj.optString("userAgent", "")
+                                                            )
+                                                        }
                                                         "page_scroll_metrics" -> {
                                                             onPageScrollMetricsListener?.invoke(
                                                                 obj.optString("pageUrl", ""),
@@ -834,14 +1043,30 @@ object GeckoEngineManager {
             appendLine("prefs:")
             appendLine("  media.peerconnection.enabled: ${settings.webRtcEnabled}")
             appendLine("  media.hardware-video-decoding.enabled: true")
+            appendLine("  media.hardware-video-decoding.force-enabled: true")
             appendLine("  media.av1.enabled: true")
+            appendLine("  media.av1.use-dav1d: true")
             appendLine("  media.mediasource.enabled: true")
+            appendLine("  media.mediasource.audio.enabled: true")
             appendLine("  media.mediasource.mp4.enabled: true")
             appendLine("  media.mediasource.vp9.enabled: true")
             appendLine("  media.mediasource.webm.enabled: true")
+            appendLine("  media.opus.enabled: true")
+            appendLine("  media.flac.enabled: true")
+            appendLine("  media.ogg.enabled: true")
+            appendLine("  media.wave.enabled: true")
+            appendLine("  media.hls.enabled: true")
+            appendLine("  media.cubeb.output_voice_routing: false")
+            appendLine("  media.audio.max_channels: 8")
+            appendLine("  media.mediasource.eviction_threshold.audio: 33554432")
+            appendLine("  media.mediasource.eviction_threshold.video: 209715200")
+            appendLine("  media.cache_size: 512000")
+            appendLine("  media.video-queue.default-size: 16")
             appendLine("  media.cache_readahead_limit: 120")
             appendLine("  media.cache_resume_threshold: 60")
             appendLine("  media.suspend-bkgnd-video.enabled: false")
+            appendLine("  gfx.color_management.mode: 2")
+            appendLine("  gfx.color_management.enablev4: true")
             appendLine("  layout.frame_rate: -1")
             appendLine("  gfx.webrender.all: true")
             appendLine("  layers.acceleration.force-enabled: true")
@@ -857,6 +1082,11 @@ object GeckoEngineManager {
                 appendLine("  network.trr.bootstrapAddr: \"$bootstrap\"")
             }
             appendLine("  network.trr.wait-for-portal: false")
+            appendLine("  network.trr.request_timeout_ms: 4000")
+            appendLine("  network.trr.request_timeout_mode_trronly_ms: 6000")
+            appendLine("  network.trr.retry_on_error: true")
+            appendLine("  network.dnsCacheExpirationGracePeriod: 0")
+            appendLine("  network.http.http3.enable: true")
             appendLine("  network.dns.echconfig.enabled: true")
             appendLine("  network.dns.http3_echconfig.enabled: true")
             appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed: false")

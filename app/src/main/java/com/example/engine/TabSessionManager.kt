@@ -16,6 +16,7 @@ import com.example.core.RedirectResolver
 import com.example.core.SafeUtils
 import com.example.core.SiteControlRule
 import com.example.core.SmartBypassAction
+import com.example.core.UnblockNavigationPolicy
 import com.example.core.UrlUtils
 import com.example.data.BrowserRepository
 import com.example.data.SitePermissionType
@@ -111,8 +112,10 @@ class TabSessionManager(
     private val popupUserNavDepthByTab = mutableMapOf<String, Int>()
     private val pendingPopupUserNavByTab = mutableSetOf<String>()
     private val privateSessionPermissions = ConcurrentHashMap<Pair<String, SitePermissionType>, Boolean>()
-    private val dohRetriedUrlsByTab = ConcurrentHashMap<String, MutableSet<String>>()
-    private val wwwRetriedUrlsByTab = ConcurrentHashMap<String, MutableSet<String>>()
+    private val autoUnblockAttemptsByTab = ConcurrentHashMap<String, Int>()
+    private val triedDohProvidersByTab = ConcurrentHashMap<String, MutableSet<DohProvider>>()
+    private val unblockRetryActiveByTab = ConcurrentHashMap<String, Boolean>()
+    private val pendingSeekFallbackByTab = ConcurrentHashMap<String, Runnable>()
     private val followedStubRedirectsByTab = ConcurrentHashMap<String, MutableSet<String>>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -188,21 +191,38 @@ class TabSessionManager(
         MediaPlaybackBridge.onStopCommand = {
             mainHandler.post { SafeUtils.safeRun("TabSessionManager") { mediaSession.stop() } }
         }
+        MediaPlaybackBridge.onSeekToCommand = { positionSec ->
+            val targetSec = positionSec.coerceAtLeast(0.0)
+            mainHandler.post {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val sent = GeckoEngineManager.sendVideoCommand("seek_to", targetSec)
+                    if (!sent) {
+                        mediaSession.seekTo(targetSec, false)
+                    }
+                }
+            }
+        }
     }
 
     fun loadUrl(tab: BrowserTab, rawUrl: String) {
         val session = getOrCreateSession(tab) ?: return
         SafeUtils.safeRun("TabSessionManager") {
-            dohRetriedUrlsByTab.remove(tab.id)
-            wwwRetriedUrlsByTab.remove(tab.id)
+            resetUnblockRetryState(tab.id)
             followedStubRedirectsByTab.remove(tab.id)
             val unwrapped = RedirectResolver.unwrapKnownRedirectUrl(rawUrl) ?: rawUrl
             val siteRule = callbacks.siteRuleForUrl(unwrapped)
             val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
             val normalized = prepareUrl(unwrapped, desktop)
+            GeckoEngineManager.applyRememberedDohForUrl(normalized, callbacks.currentSettings())
             applyPolicyToSession(tab.id, tab.isPrivate, session, normalized, tabDesktopOverride = desktop)
             session.loadUri(normalized)
         }
+    }
+
+    private fun resetUnblockRetryState(tabId: String) {
+        autoUnblockAttemptsByTab.remove(tabId)
+        triedDohProvidersByTab.remove(tabId)
+        unblockRetryActiveByTab.remove(tabId)
     }
 
     fun handleRedirectStubDetected(tabId: String, stubPageUrl: String, rawTargetUrl: String) {
@@ -270,12 +290,35 @@ class TabSessionManager(
         }
     }
 
+    fun notifyVideoCommandAck(command: String, handled: Boolean) {
+        if (!handled) return
+        if (command == "seek_to" || command == "seek_by") {
+            pendingSeekFallbackByTab.values.forEach { mainHandler.removeCallbacks(it) }
+            pendingSeekFallbackByTab.clear()
+        }
+    }
+
+    private fun scheduleSeekFallback(tabId: String, targetSec: Double) {
+        pendingSeekFallbackByTab.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        val fallback = Runnable {
+            pendingSeekFallbackByTab.remove(tabId)
+            SafeUtils.safeRun("TabSessionManager") {
+                mediaSessions[tabId]?.seekTo(targetSec.coerceAtLeast(0.0), false)
+            }
+        }
+        pendingSeekFallbackByTab[tabId] = fallback
+        mainHandler.postDelayed(fallback, 240L)
+    }
+
     fun mediaSeekTo(tabId: String, seconds: Double) {
         if (!seconds.isFinite() || seconds < 0.0) return
         SafeUtils.safeRun("TabSessionManager") {
             val sentToScript = GeckoEngineManager.sendVideoCommand("seek_to", seconds)
             if (!sentToScript) {
                 mediaSessions[tabId]?.seekTo(seconds, false)
+            } else {
+                // If no frame confirms the seek within 240ms (e.g. restricted player), fall back cleanly to MediaSession.
+                scheduleSeekFallback(tabId, seconds)
             }
         }
     }
@@ -283,10 +326,12 @@ class TabSessionManager(
     fun mediaSeekBy(tabId: String, deltaSeconds: Double, fallbackCurrentSec: Double) {
         if (!deltaSeconds.isFinite()) return
         SafeUtils.safeRun("TabSessionManager") {
+            val target = (fallbackCurrentSec + deltaSeconds).coerceAtLeast(0.0)
             val sentToScript = GeckoEngineManager.sendVideoCommand("seek_by", deltaSeconds)
             if (!sentToScript) {
-                val target = (fallbackCurrentSec + deltaSeconds).coerceAtLeast(0.0)
                 mediaSessions[tabId]?.seekTo(target, false)
+            } else {
+                scheduleSeekFallback(tabId, target)
             }
         }
     }
@@ -450,8 +495,10 @@ class TabSessionManager(
             MediaPlaybackBridge.onPlayCommand = null
             MediaPlaybackBridge.onPauseCommand = null
             MediaPlaybackBridge.onStopCommand = null
+            MediaPlaybackBridge.onSeekToCommand = null
             MediaPlaybackBridge.stopService(context)
         }
+        pendingSeekFallbackByTab.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
         lastCapturedUrlByTab.remove(tabId)
         lastCommittedUrlByTab.remove(tabId)
         titleMatchedUrlByTab.remove(tabId)
@@ -460,8 +507,7 @@ class TabSessionManager(
         popupInitialCommittedByTab.remove(tabId)
         popupUserNavDepthByTab.remove(tabId)
         pendingPopupUserNavByTab.remove(tabId)
-        dohRetriedUrlsByTab.remove(tabId)
-        wwwRetriedUrlsByTab.remove(tabId)
+        resetUnblockRetryState(tabId)
         followedStubRedirectsByTab.remove(tabId)
         SafeUtils.safeRun("TabSessionManager") {
             session?.close()
@@ -537,11 +583,7 @@ class TabSessionManager(
     }
 
     private fun isDnsOrNetworkRecoverableError(code: Int): Boolean {
-        return code == WebRequestError.ERROR_UNKNOWN_HOST ||
-            code == WebRequestError.ERROR_NET_TIMEOUT ||
-            code == WebRequestError.ERROR_CONNECTION_REFUSED ||
-            code == WebRequestError.ERROR_NET_RESET ||
-            code == WebRequestError.ERROR_NET_INTERRUPT
+        return UnblockNavigationPolicy.isRecoverableBlockStyleError(code)
     }
 
     private fun trySmartPopupBypass(
@@ -603,8 +645,8 @@ class TabSessionManager(
                     if (uri.startsWith("luma-retry://")) {
                         val actual = android.net.Uri.decode(uri.removePrefix("luma-retry://"))
                         if (UrlUtils.isHttpOrHttps(actual)) {
-                            dohRetriedUrlsByTab.remove(tabId)
-                            wwwRetriedUrlsByTab.remove(tabId)
+                            resetUnblockRetryState(tabId)
+                            GeckoEngineManager.clearRememberedDohProvider(actual)
                             session.load(
                                 GeckoSession.Loader()
                                     .uri(actual)
@@ -991,54 +1033,59 @@ class TabSessionManager(
                     val settings = callbacks.currentSettings()
                     val isRecoverable = isDnsOrNetworkRecoverableError(error.code)
 
-                    // Bounded retry 1: For ANY http/https host, retry once with the alternate DoH provider
-                    // (staying in TRR_MODE_ONLY with strict ECH and IP bootstrap; never silent ISP DNS).
+                    // Bounded invisible automatic retry (max 2 auto retries) inside the same navigation
+                    // so blocked sites open on the first user attempt without flashing an error page.
                     if (settings.dohProvider != DohProvider.OFF &&
                         isRecoverable &&
                         UrlUtils.isHttpOrHttps(safeUri)
                     ) {
-                        val dohRetried = dohRetriedUrlsByTab.computeIfAbsent(tabId) {
+                        val attemptsSoFar = autoUnblockAttemptsByTab[tabId] ?: 0
+                        val tried = triedDohProvidersByTab.computeIfAbsent(tabId) {
                             ConcurrentHashMap.newKeySet()
                         }
-                        if (dohRetried.add(safeUri)) {
-                            val switched = GeckoEngineManager.switchToAlternateDohProvider(settings)
-                            if (switched != null) {
-                                mainHandler.post {
-                                    SafeUtils.safeRun("TabSessionManager") {
-                                        session.load(
-                                            GeckoSession.Loader()
-                                                .uri(safeUri)
-                                                .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-                                        )
-                                    }
-                                }
-                                return@safeCall GeckoResult.fromValue("")
+                        val activeProvider = GeckoEngineManager.activeDohProvider(settings)
+                        tried.add(activeProvider)
+                        val plan = UnblockNavigationPolicy.planNextRetry(
+                            url = safeUri,
+                            errorCode = error.code,
+                            attemptsSoFar = attemptsSoFar,
+                            settings = settings,
+                            triedProviders = tried,
+                            dohWarmedUp = GeckoEngineManager.isDohWarmedUp
+                        )
+                        if (plan.shouldAutoRetry) {
+                            autoUnblockAttemptsByTab[tabId] = plan.nextAttemptNumber
+                            unblockRetryActiveByTab[tabId] = true
+                            // Never cache a failed DoH provider for this host.
+                            GeckoEngineManager.clearRememberedDohProvider(safeUri)
+                            if (plan.nextProvider != null) {
+                                tried.add(plan.nextProvider)
+                                GeckoEngineManager.switchToDohProvider(plan.nextProvider, settings)
                             }
-                        }
-                    }
-
-                    // Bounded retry 2: If host resolution still failed, try the www / non-www variant once.
-                    if (error.code == WebRequestError.ERROR_UNKNOWN_HOST && UrlUtils.isHttpOrHttps(safeUri)) {
-                        val variant = UrlUtils.toggleWwwVariant(safeUri)
-                        val wwwRetried = wwwRetriedUrlsByTab.computeIfAbsent(tabId) {
-                            ConcurrentHashMap.newKeySet()
-                        }
-                        if (variant != null && wwwRetried.add(safeUri) && wwwRetried.add(variant)) {
-                            dohRetriedUrlsByTab.computeIfAbsent(tabId) { ConcurrentHashMap.newKeySet() }
-                                .add(variant)
-                            mainHandler.post {
+                            val targetUri = plan.useWwwVariantUrl ?: safeUri
+                            callbacks.onTabMetaUpdated(tabId) {
+                                it.copy(isLoading = true, progress = it.progress.coerceAtLeast(22))
+                            }
+                            mainHandler.postDelayed({
                                 SafeUtils.safeRun("TabSessionManager") {
                                     session.load(
                                         GeckoSession.Loader()
-                                            .uri(variant)
-                                            .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                                            .uri(targetUri)
+                                            .flags(
+                                                GeckoSession.LOAD_FLAGS_BYPASS_CACHE or
+                                                    GeckoSession.LOAD_FLAGS_REPLACE_HISTORY
+                                            )
                                     )
                                 }
-                            }
+                            }, plan.delayMs)
                             return@safeCall GeckoResult.fromValue("")
                         }
                     }
 
+                    unblockRetryActiveByTab.remove(tabId)
+                    if (isRecoverable && UrlUtils.isHttpOrHttps(safeUri)) {
+                        GeckoEngineManager.clearRememberedDohProvider(safeUri)
+                    }
                     if (safeUri.startsWith("http://") || safeUri.startsWith("https://")) {
                         callbacks.onPageCommitted(tabId, safeUri)
                     }
@@ -1115,11 +1162,21 @@ class TabSessionManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 SafeUtils.safeRun("TabSessionManager") {
-                    if (success) {
-                        dohRetriedUrlsByTab.remove(tabId)
-                        wwwRetriedUrlsByTab.remove(tabId)
-                    }
                     val currentUrl = callbacks.currentTab(tabId)?.url.orEmpty()
+                    val wasUnblockRetry = unblockRetryActiveByTab[tabId] == true
+                    if (success) {
+                        val settings = callbacks.currentSettings()
+                        if (wasUnblockRetry && settings.dohProvider != DohProvider.OFF && UrlUtils.isHttpOrHttps(currentUrl)) {
+                            GeckoEngineManager.rememberWorkingDohProvider(
+                                currentUrl,
+                                GeckoEngineManager.activeDohProvider(settings)
+                            )
+                        }
+                        resetUnblockRetryState(tabId)
+                    } else if (wasUnblockRetry) {
+                        // Auto-retry load is already scheduled in onLoadError; keep smooth loading bar.
+                        return@safeRun
+                    }
                     val pendingRestore = pendingVideoRestoreByTab[tabId]
                     if (success && pendingRestore != null &&
                         PopupBlockerPolicy.isSameSite(pendingRestore.first, currentUrl)
@@ -1717,6 +1774,18 @@ class TabSessionManager(
                     val dur = state.duration.takeIf { it.isFinite() && it > 0.0 }
                     val pos = state.position.takeIf { it.isFinite() && it >= 0.0 }
                     val rate = state.playbackRate.toFloat().takeIf { it.isFinite() && it > 0f }
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
+                        val curInfo = MediaPlaybackBridge.mediaInfo.value
+                        MediaPlaybackBridge.startOrUpdateService(
+                            context,
+                            curInfo.copy(
+                                positionMs = pos?.let { (it * 1000.0).toLong() } ?: curInfo.positionMs,
+                                durationMs = dur?.let { (it * 1000.0).toLong() } ?: curInfo.durationMs,
+                                playbackRate = rate ?: curInfo.playbackRate,
+                                canSeek = if (dur != null) dur > 0.0 else curInfo.canSeek
+                            )
+                        )
+                    }
                     callbacks.onMediaPlaybackUpdated(
                         tabId = tabId,
                         durationSec = dur,
@@ -1736,6 +1805,13 @@ class TabSessionManager(
                     val hasNext = (features and MediaSession.Feature.NEXT_TRACK) != 0L
                     val hasPrev = (features and MediaSession.Feature.PREVIOUS_TRACK) != 0L
                     val canSeek = (features and MediaSession.Feature.SEEK_TO) != 0L
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
+                        val curInfo = MediaPlaybackBridge.mediaInfo.value
+                        MediaPlaybackBridge.startOrUpdateService(
+                            context,
+                            curInfo.copy(canSeek = canSeek || curInfo.durationMs > 0L)
+                        )
+                    }
                     callbacks.onMediaPlaybackUpdated(
                         tabId = tabId,
                         hasNext = hasNext,

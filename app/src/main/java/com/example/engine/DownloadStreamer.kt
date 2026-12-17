@@ -32,6 +32,7 @@ object DownloadStreamer {
         scope: CoroutineScope,
         response: WebResponse,
         referer: String = "",
+        onDownloadStarted: ((downloadId: Long, fileName: String) -> Unit)? = null,
         onStatusMessage: (String) -> Unit
     ) {
         DownloadManagerEngine.startResponseDownload(
@@ -39,6 +40,7 @@ object DownloadStreamer {
             repository = repository,
             response = response,
             referer = referer,
+            onDownloadStarted = onDownloadStarted,
             onStatusMessage = onStatusMessage
         )
     }

@@ -4,15 +4,20 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.media.AudioManager
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -75,18 +80,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.core.FullscreenVideoState
 import com.example.core.SafeUtils
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class FullscreenMenuSheet {
@@ -130,12 +142,14 @@ fun FullscreenVideoControlsOverlay(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val reducedMotion = rememberReducedMotion()
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
+    var isScrubbingSeekBar by remember { mutableStateOf(false) }
     var interactionNonce by remember { mutableIntStateOf(0) }
     var activeMenu by remember { mutableStateOf(FullscreenMenuSheet.NONE) }
 
@@ -170,9 +184,10 @@ fun FullscreenVideoControlsOverlay(
         }
     }
 
-    // Auto-hide controls after inactivity while playing
-    LaunchedEffect(controlsVisible, state.isPlaying, state.isControlsLocked, activeMenu, interactionNonce) {
+    // Auto-hide controls after inactivity while playing (never hide mid-scrub)
+    LaunchedEffect(controlsVisible, state.isPlaying, state.isControlsLocked, activeMenu, isScrubbingSeekBar, interactionNonce) {
         if (!controlsVisible) return@LaunchedEffect
+        if (isScrubbingSeekBar) return@LaunchedEffect
         if (activeMenu != FullscreenMenuSheet.NONE) return@LaunchedEffect
         if (!state.isPlaying && !state.isControlsLocked) return@LaunchedEffect
         delay(if (state.isControlsLocked) 2400L else 3500L)
@@ -309,9 +324,10 @@ fun FullscreenVideoControlsOverlay(
                 }
         )
 
-        // Double-tap -10s / +10s animated ripple indicator
+        // Double-tap -10s / +10s astronomy orbital arc ripple indicator
         if (doubleTapSide != 0 && state.showDoubleTapSeek) {
             val isLeft = doubleTapSide < 0
+            val progress = if (reducedMotion) 0.65f else rippleProgress.value
             Box(
                 modifier = Modifier
                     .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
@@ -320,14 +336,33 @@ fun FullscreenVideoControlsOverlay(
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val centerX = if (isLeft) size.width * 0.28f else size.width * 0.72f
-                    val maxRadius = size.height * 0.58f
-                    val radius = maxRadius * (0.28f + 0.72f * rippleProgress.value)
-                    val alpha = (1f - rippleProgress.value * 0.65f) * 0.32f
+                    val centerX = if (isLeft) size.width * 0.24f else size.width * 0.76f
+                    val centerY = size.height * 0.5f
+                    val maxRadius = size.height * 0.56f
+                    val radius = maxRadius * (0.28f + 0.72f * progress)
+                    val alpha = (1f - progress * 0.68f) * 0.30f
                     drawCircle(
-                        color = Color.White.copy(alpha = alpha),
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                LumaMotion.OrbitBlue.copy(alpha = alpha * 1.15f),
+                                LumaMotion.OrbitPink.copy(alpha = alpha * 0.65f),
+                                Color.Transparent
+                            ),
+                            center = Offset(centerX, centerY),
+                            radius = radius
+                        ),
                         radius = radius,
-                        center = Offset(centerX, size.height * 0.5f)
+                        center = Offset(centerX, centerY)
+                    )
+                    val arcRadius = radius * 0.78f
+                    drawArc(
+                        color = LumaMotion.StarlightWhite.copy(alpha = (1f - progress) * 0.55f),
+                        startAngle = if (isLeft) 110f else -70f,
+                        sweepAngle = 140f,
+                        useCenter = false,
+                        topLeft = Offset(centerX - arcRadius, centerY - arcRadius),
+                        size = Size(arcRadius * 2f, arcRadius * 2f),
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -607,12 +642,25 @@ fun FullscreenVideoControlsOverlay(
                                     modifier = Modifier.size(58.dp)
                                 )
                             }
-                            Icon(
-                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (state.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(38.dp)
-                            )
+                            AnimatedContent(
+                                targetState = state.isPlaying,
+                                transitionSpec = {
+                                    (fadeIn(LumaMotion.spec(reducedMotion, 140)) +
+                                        scaleIn(initialScale = 0.78f, animationSpec = LumaMotion.orbSpring(reducedMotion)))
+                                        .togetherWith(
+                                            fadeOut(LumaMotion.spec(reducedMotion, 110)) +
+                                                scaleOut(targetScale = 0.78f, animationSpec = LumaMotion.spec(reducedMotion, 110))
+                                        )
+                                },
+                                label = "playPauseMorph"
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (playing) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                            }
                         }
                     }
 
@@ -658,6 +706,10 @@ fun FullscreenVideoControlsOverlay(
                             currentTimeSec = state.currentTimeSec,
                             bufferedEndSec = state.bufferedEndSec,
                             durationSec = state.durationSec,
+                            onScrubStateChanged = { scrubbing ->
+                                isScrubbingSeekBar = scrubbing
+                                interactionNonce++
+                            },
                             onSeekTo = { target ->
                                 onSeekTo(target)
                                 interactionNonce++
@@ -867,11 +919,14 @@ private fun VideoSeekBarWithBuffer(
     currentTimeSec: Double,
     bufferedEndSec: Double,
     durationSec: Double,
+    onScrubStateChanged: (Boolean) -> Unit = {},
     onSeekTo: (Double) -> Unit
 ) {
+    val density = LocalDensity.current
     var trackWidthPx by remember { mutableIntStateOf(1) }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    var precisionScale by remember { mutableFloatStateOf(1f) }
 
     val playedFraction = if (isDragging) {
         dragFraction
@@ -886,43 +941,104 @@ private fun VideoSeekBarWithBuffer(
         0f
     }
     val primaryColor = MaterialTheme.colorScheme.primary
+    val previewSeconds = (dragFraction * durationSec).coerceIn(0.0, durationSec.coerceAtLeast(0.0))
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(52.dp)
             .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+            // Unified single pointerInput handles tap-to-jump + scrub + vertical-distance fine scrubbing cleanly
+            // with zero competition with the parent overlay's single-tap/double-tap gesture layer.
             .pointerInput(durationSec) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                    onSeekTo(frac * durationSec)
+                val fineStep1Px = with(density) { 44.dp.toPx() }
+                val fineStep2Px = with(density) { 96.dp.toPx() }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val width = trackWidthPx.coerceAtLeast(1).toFloat()
+                    val startFrac = (down.position.x / width).coerceIn(0f, 1f)
+                    isDragging = true
+                    dragFraction = startFrac
+                    precisionScale = 1f
+                    onScrubStateChanged(true)
+
+                    val startY = down.position.y
+                    var lastFrac = startFrac
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: event.changes.firstOrNull()
+                            ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val dx = change.positionChange().x
+                        val dyFromBar = abs(change.position.y - startY)
+                        val scale = when {
+                            dyFromBar >= fineStep2Px -> 0.25f
+                            dyFromBar >= fineStep1Px -> 0.5f
+                            else -> 1f
+                        }
+                        precisionScale = scale
+                        if (abs(dx) > 0.01f) {
+                            lastFrac = if (scale >= 0.99f) {
+                                (change.position.x / width).coerceIn(0f, 1f)
+                            } else {
+                                (lastFrac + (dx / width) * scale).coerceIn(0f, 1f)
+                            }
+                            dragFraction = lastFrac
+                            change.consume()
+                        }
+                    }
+
+                    isDragging = false
+                    precisionScale = 1f
+                    onScrubStateChanged(false)
+                    onSeekTo((lastFrac * durationSec).coerceIn(0.0, durationSec.coerceAtLeast(0.0)))
                 }
             }
-            .pointerInput(durationSec) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        isDragging = true
-                        dragFraction = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        dragFraction = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                    },
-                    onDragEnd = {
-                        isDragging = false
-                        onSeekTo(dragFraction * durationSec)
-                    },
-                    onDragCancel = {
-                        isDragging = false
+            .testTag("fullscreen_seek_bar"),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        // Floating preview time pill while scrubbing (shows fine precision label when dragging vertically)
+        if (isDragging) {
+            val pillHalfPx = with(density) { 44.dp.toPx() }
+            val thumbCenterPx = (trackWidthPx * dragFraction).coerceIn(
+                pillHalfPx,
+                (trackWidthPx - pillHalfPx).coerceAtLeast(pillHalfPx)
+            )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xE60B1124),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset {
+                        IntOffset((thumbCenterPx - pillHalfPx).roundToInt(), (-10).dp.roundToPx())
                     }
+                    .testTag("fullscreen_seek_preview_pill")
+            ) {
+                val speedHint = when {
+                    precisionScale <= 0.3f -> " (0.25x)"
+                    precisionScale <= 0.6f -> " (0.5x)"
+                    else -> ""
+                }
+                Text(
+                    text = FullscreenVideoState.formatTimestamp(previewSeconds) + speedHint,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            .testTag("fullscreen_seek_bar"),
-        contentAlignment = Alignment.Center
-    ) {
+        }
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(20.dp)
+                .height(26.dp)
         ) {
             val barHeight = if (isDragging) 6.dp.toPx() else 4.dp.toPx()
             val y = (size.height - barHeight) / 2f
@@ -944,21 +1060,34 @@ private fun VideoSeekBarWithBuffer(
                     cornerRadius = corner
                 )
             }
-            // Played portion
+            // Played portion (astronomy gradient accent)
             if (playedFraction > 0f) {
+                val playedW = size.width * playedFraction
                 drawRoundRect(
-                    color = primaryColor,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(primaryColor, LumaMotion.OrbitPink),
+                        startX = 0f,
+                        endX = playedW.coerceAtLeast(1f)
+                    ),
                     topLeft = Offset(0f, y),
-                    size = Size(size.width * playedFraction, barHeight),
+                    size = Size(playedW, barHeight),
                     cornerRadius = corner
                 )
             }
-            // Thumb
+            // Thumb with subtle starlight halo while scrubbing
             val thumbX = (size.width * playedFraction).coerceIn(0f, size.width)
+            val thumbY = size.height / 2f
+            if (isDragging) {
+                drawCircle(
+                    color = LumaMotion.StarlightWhite.copy(alpha = 0.28f),
+                    radius = 13.dp.toPx(),
+                    center = Offset(thumbX, thumbY)
+                )
+            }
             drawCircle(
-                color = primaryColor,
-                radius = if (isDragging) 8.dp.toPx() else 6.dp.toPx(),
-                center = Offset(thumbX, size.height / 2f)
+                color = LumaMotion.StarlightWhite,
+                radius = if (isDragging) 8.5.dp.toPx() else 6.dp.toPx(),
+                center = Offset(thumbX, thumbY)
             )
         }
     }

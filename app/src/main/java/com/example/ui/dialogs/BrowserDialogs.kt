@@ -1,6 +1,7 @@
 package com.example.ui.dialogs
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
@@ -90,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -1671,14 +1673,30 @@ fun EntryUpdatePromptDialog(
     onDownloadNow: () -> Unit,
     onLater: () -> Unit
 ) {
+    val reducedMotion = rememberReducedMotion()
+    val badgeScale = remember { Animatable(if (reducedMotion) 1f else 0.84f) }
+    LaunchedEffect(reducedMotion) {
+        if (!reducedMotion) {
+            badgeScale.animateTo(1f, animationSpec = LumaMotion.orbSpring(false))
+        }
+    }
     AlertDialog(
         onDismissRequest = onLater,
         icon = {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(LumaBrandNavy),
+                    .graphicsLayer {
+                        scaleX = badgeScale.value
+                        scaleY = badgeScale.value
+                    }
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LumaBrandNavy)
+                    .border(
+                        1.dp,
+                        LumaMotion.OrbitBlue.copy(alpha = 0.55f),
+                        RoundedCornerShape(14.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Image(
@@ -1686,16 +1704,26 @@ fun EntryUpdatePromptDialog(
                     contentDescription = "LumaBrowser logo",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .aspectRatio(1f)
                 )
             }
         },
         title = {
-            Text(
-                text = "New version available",
-                style = MaterialTheme.typography.titleLarge
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.example.ui.components.StarlightPulseDot(
+                    color = LumaMotion.OrbitPink,
+                    reducedMotion = reducedMotion,
+                    size = 10.dp
+                )
+                Text(
+                    text = "New version available",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

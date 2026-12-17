@@ -112,6 +112,9 @@ interface DownloadDao {
         supportsRange: Boolean
     )
 
+    @Query("UPDATE downloads SET connectionModeNote = :note WHERE id = :id")
+    suspend fun updateConnectionModeNote(id: Long, note: String)
+
     @Query("UPDATE downloads SET status = :pausedStatus, errorMessage = :reason WHERE status = :downloadingStatus")
     suspend fun markInterruptedAsPaused(
         downloadingStatus: String = DownloadStatus.DOWNLOADING.name,

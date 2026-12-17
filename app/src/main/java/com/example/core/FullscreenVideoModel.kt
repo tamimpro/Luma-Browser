@@ -32,6 +32,7 @@ enum class FullscreenControlType {
 data class FullscreenVideoState(
     val tabId: String = "",
     val pageUrl: String = "",
+    val tabUrl: String = "",
     val title: String = "",
     val hasActiveVideo: Boolean = false,
     val isPlaying: Boolean = false,
@@ -50,6 +51,7 @@ data class FullscreenVideoState(
     val hasPrevious: Boolean = false,
     val isControlsLocked: Boolean = false,
     val isYoutubeHost: Boolean = false,
+    val seekPendingUntilMs: Long = 0L,
     val updatedAtMs: Long = 0L
 ) {
     val showNativeOverlay: Boolean
@@ -131,31 +133,42 @@ data class FullscreenVideoState(
         }
 
         /**
-         * Parses a video_state message from the luma_helper content script.
+         * Parses a video_state message from the luma_helper content script (main frame or embedded iframe).
          * Never fabricates quality entries; keeps only real entries reported by the site player.
+         * Converges honestly on real player time when seekConfirmed fires or pending seek window expires.
          */
         fun fromBridgeJson(
             json: JSONObject,
             tabId: String,
             fallbackTitle: String,
-            previous: FullscreenVideoState
+            previous: FullscreenVideoState,
+            activeTabUrl: String = previous.tabUrl
         ): FullscreenVideoState {
+            val nowMs = System.currentTimeMillis()
             val pageUrl = json.optString("pageUrl", previous.pageUrl)
-            val isYoutube = GoogleDomainPolicy.isYoutubeHost(pageUrl)
+            val resolvedTabUrl = json.optString("tabUrl", "").ifBlank { activeTabUrl }.ifBlank { pageUrl }
+            val isYoutube = GoogleDomainPolicy.isYoutubeHost(resolvedTabUrl) ||
+                GoogleDomainPolicy.isYoutubeHost(pageUrl)
             val hasVideo = json.optBoolean("hasVideo", false)
             if (!hasVideo) {
+                // Do not let an empty sub-frame overwrite an active fullscreen video from another frame
+                if (previous.hasActiveVideo && previous.tabId == tabId && pageUrl != previous.pageUrl) {
+                    return previous
+                }
                 return previous.copy(
                     tabId = tabId,
                     pageUrl = pageUrl,
+                    tabUrl = resolvedTabUrl,
                     hasActiveVideo = false,
                     isYoutubeHost = isYoutube,
-                    updatedAtMs = System.currentTimeMillis()
+                    seekPendingUntilMs = 0L,
+                    updatedAtMs = nowMs
                 )
             }
 
             val duration = json.optDouble("duration", -1.0)
             val finiteDuration = if (duration.isFinite() && duration > 0.0) duration else 0.0
-            val currentTime = json.optDouble("currentTime", 0.0).let {
+            val reportedCurrentTime = json.optDouble("currentTime", 0.0).let {
                 if (it.isFinite() && it >= 0.0) it else 0.0
             }
             val bufferedEnd = json.optDouble("bufferedEnd", 0.0).let {
@@ -165,6 +178,15 @@ data class FullscreenVideoState(
             val canSeek = json.optBoolean("canSeek", false) && !isLive && finiteDuration > 0.0
             val canChangeSpeed = json.optBoolean("canChangeRate", false) && !isLive
             val rate = json.optDouble("playbackRate", 1.0).toFloat().coerceIn(0.25f, 3.0f)
+            val seekConfirmed = json.optBoolean("seekConfirmed", false)
+
+            // Hold optimistic position briefly while seeked is in flight, then converge honestly to real time.
+            val holdPending = !seekConfirmed &&
+                previous.seekPendingUntilMs > nowMs &&
+                previous.tabId == tabId &&
+                kotlin.math.abs(reportedCurrentTime - previous.currentTimeSec) > 1.25
+            val effectiveCurrentTime = if (holdPending) previous.currentTimeSec else reportedCurrentTime
+            val nextSeekPendingUntil = if (seekConfirmed || !holdPending) 0L else previous.seekPendingUntilMs
 
             val parsedQualities = mutableListOf<VideoQualityOption>()
             val qArr = json.optJSONArray("qualities")
@@ -194,12 +216,13 @@ data class FullscreenVideoState(
             return previous.copy(
                 tabId = tabId,
                 pageUrl = pageUrl,
+                tabUrl = resolvedTabUrl,
                 title = title,
                 hasActiveVideo = true,
                 isPlaying = !json.optBoolean("paused", true),
                 isBuffering = json.optBoolean("buffering", false),
                 isLive = isLive,
-                currentTimeSec = currentTime,
+                currentTimeSec = effectiveCurrentTime,
                 durationSec = finiteDuration,
                 bufferedEndSec = bufferedEnd.coerceAtMost(
                     if (finiteDuration > 0.0) finiteDuration else bufferedEnd
@@ -213,7 +236,8 @@ data class FullscreenVideoState(
                 hasNext = hasNext,
                 hasPrevious = hasPrev,
                 isYoutubeHost = isYoutube,
-                updatedAtMs = System.currentTimeMillis()
+                seekPendingUntilMs = nextSeekPendingUntil,
+                updatedAtMs = nowMs
             )
         }
     }

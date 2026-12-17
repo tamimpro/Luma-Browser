@@ -42,7 +42,8 @@ data class DownloadEntity(
     val lastModified: String = "",
     val referer: String = "",
     val errorMessage: String = "",
-    val supportsRange: Boolean = false
+    val supportsRange: Boolean = false,
+    val connectionModeNote: String = ""
 )
 
 @Entity(tableName = "shortcuts")

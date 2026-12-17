@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -48,9 +51,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,9 +71,14 @@ import com.example.engine.DownloadLiveMetrics
 import com.example.engine.DownloadManagerEngine
 import com.example.ui.components.AstronomyEmptyState
 import com.example.ui.components.EmptyIllustrationKind
+import com.example.ui.components.LumaMotion
+import com.example.ui.components.OrbitalProgressBar
 import com.example.ui.components.SiteFavicon
+import com.example.ui.components.StarlightPulseDot
 import com.example.ui.components.pressScale
+import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LumaSpace
+import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -254,6 +267,7 @@ fun HistoryScreen(
 fun DownloadsScreen(
     downloads: List<DownloadEntity>,
     liveMetrics: Map<Long, DownloadLiveMetrics> = emptyMap(),
+    focusDownloadId: Long? = null,
     onOpenDownload: (DownloadEntity) -> Unit,
     onShareDownload: (DownloadEntity) -> Unit,
     onPause: (Long) -> Unit = {},
@@ -264,6 +278,25 @@ fun DownloadsScreen(
     onClearAll: () -> Unit,
     onBack: () -> Unit
 ) {
+    val reducedMotion = rememberReducedMotion()
+    val listState = rememberLazyListState()
+    var highlightedId by remember(focusDownloadId) { mutableStateOf(focusDownloadId) }
+
+    LaunchedEffect(focusDownloadId, downloads.size) {
+        val targetId = focusDownloadId ?: return@LaunchedEffect
+        val idx = downloads.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            highlightedId = targetId
+            try {
+                listState.animateScrollToItem(idx)
+            } catch (_: Throwable) {}
+            delay(2600L)
+            if (highlightedId == targetId) {
+                highlightedId = null
+            }
+        }
+    }
+
     LibraryScaffold(
         title = "Downloads",
         onBack = onBack,
@@ -289,6 +322,7 @@ fun DownloadsScreen(
             )
         } else {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(LumaSpace.lg),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
@@ -299,11 +333,28 @@ fun DownloadsScreen(
                     val metrics = liveMetrics[item.id]
                     val bytesNow = metrics?.bytesDownloaded ?: item.bytesDownloaded
                     val totalNow = (metrics?.totalBytes?.takeIf { it > 0L } ?: item.totalBytes)
+                    val modeNote = metrics?.connectionModeNote?.takeIf { it.isNotBlank() }
+                        ?: item.connectionModeNote.trim()
+                    val isHighlighted = highlightedId == item.id
+                    val cardBorderColor by animateColorAsState(
+                        targetValue = if (isHighlighted) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                        animationSpec = LumaMotion.spec(reducedMotion, 240),
+                        label = "downloadFocusBorder"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (status == DownloadStatus.COMPLETED && isHighlighted) 1.12f else 1f,
+                        animationSpec = LumaMotion.orbSpring(reducedMotion),
+                        label = "downloadIconScale"
+                    )
                     val interaction = remember { MutableInteractionSource() }
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(if (isHighlighted) 1.6.dp else 1.dp, cardBorderColor),
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem()
@@ -333,24 +384,45 @@ fun DownloadsScreen(
                                         DownloadStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
                                         DownloadStatus.PAUSED -> MaterialTheme.colorScheme.tertiary
                                         DownloadStatus.DOWNLOADING -> MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
                                     }
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.fileName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = item.fileName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (status == DownloadStatus.DOWNLOADING) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            StarlightPulseDot(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                reducedMotion = reducedMotion,
+                                                size = 10.dp
+                                            )
+                                        }
+                                    }
                                     val sizeLabel = if (totalNow > 0L) {
                                         "${formatBytes(bytesNow)} / ${formatBytes(totalNow)}"
                                     } else {
                                         formatBytes(bytesNow)
                                     }
                                     val subtitle = when (status) {
-                                        DownloadStatus.COMPLETED -> "Completed (${formatBytes(bytesNow)})"
-                                        DownloadStatus.PAUSED -> "Paused ($sizeLabel)"
+                                        DownloadStatus.COMPLETED -> buildList {
+                                            add("Completed (${formatBytes(bytesNow)})")
+                                            if (modeNote.isNotBlank()) add(modeNote)
+                                        }.joinToString(" | ")
+                                        DownloadStatus.PAUSED -> buildList {
+                                            add("Paused ($sizeLabel)")
+                                            if (modeNote.isNotBlank()) add(modeNote)
+                                        }.joinToString(" | ")
                                         DownloadStatus.CANCELLED -> "Cancelled"
                                         DownloadStatus.FAILED -> item.errorMessage.ifBlank { "Failed" }
                                         DownloadStatus.DOWNLOADING -> {
@@ -360,7 +432,11 @@ fun DownloadsScreen(
                                             val eta = metrics?.etaSeconds ?: -1L
                                             if (eta > 0L) parts.add(DownloadManagerEngine.formatEta(eta))
                                             val threads = metrics?.activeThreads ?: 1
-                                            if (threads > 1) parts.add("${threads}x")
+                                            if (threads > 1) {
+                                                parts.add("$threads threads")
+                                            } else if (modeNote.isNotBlank()) {
+                                                parts.add(modeNote)
+                                            }
                                             parts.joinToString(" | ")
                                         }
                                     }
@@ -454,9 +530,16 @@ fun DownloadsScreen(
                             if (status == DownloadStatus.DOWNLOADING || status == DownloadStatus.PAUSED) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 if (totalNow > 0L) {
-                                    LinearProgressIndicator(
-                                        progress = { (bytesNow.toFloat() / totalNow.toFloat()).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth()
+                                    val fraction = (bytesNow.toFloat() / totalNow.toFloat()).coerceIn(0f, 1f)
+                                    val smoothFraction by animateFloatAsState(
+                                        targetValue = fraction,
+                                        animationSpec = LumaMotion.spec(reducedMotion, 180),
+                                        label = "downloadProgressBar"
+                                    )
+                                    OrbitalProgressBar(
+                                        progress = smoothFraction,
+                                        reducedMotion = reducedMotion || status == DownloadStatus.PAUSED,
+                                        height = 4.dp
                                     )
                                 } else if (status == DownloadStatus.DOWNLOADING) {
                                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())

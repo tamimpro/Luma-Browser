@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -85,7 +86,10 @@ import com.example.data.SitePermissionType
 import com.example.data.SiteSettingsEntity
 import com.example.engine.AddonInfo
 import com.example.engine.GeckoEngineManager
+import com.example.ui.components.LumaMotion
+import com.example.ui.components.StarlightPulseDot
 import com.example.ui.components.pressScale
+import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LumaBrandNavy
 import com.example.ui.theme.LumaSpace
 import com.example.update.AppUpdateState
@@ -897,11 +901,11 @@ private fun SettingsActionRow(
             }
         }
         if (showBadge) {
-            Box(
-                modifier = Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
+            val reducedMotion = rememberReducedMotion()
+            StarlightPulseDot(
+                color = MaterialTheme.colorScheme.primary,
+                reducedMotion = reducedMotion,
+                size = 11.dp
             )
         }
     }
@@ -929,11 +933,14 @@ private fun SettingsSectionCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     content: @Composable () -> Unit
 ) {
+    val reducedMotion = rememberReducedMotion()
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = LumaMotion.spec(reducedMotion, 210))
     ) {
         Column(modifier = Modifier.padding(LumaSpace.lg)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

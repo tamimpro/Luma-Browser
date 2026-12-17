@@ -65,7 +65,8 @@ class DownloadManagerEngineTest {
 
     @Test
     fun `chooses optimal thread counts and builds contiguous non-overlapping byte segments`() {
-        assertEquals(1, DownloadManagerEngine.chooseThreadCount(1024L * 1024L, supportsRange = true))
+        assertEquals(1, DownloadManagerEngine.chooseThreadCount(512L * 1024L, supportsRange = true))
+        assertEquals(4, DownloadManagerEngine.chooseThreadCount(1024L * 1024L, supportsRange = true))
         assertEquals(1, DownloadManagerEngine.chooseThreadCount(100L * 1024L * 1024L, supportsRange = false))
         assertEquals(4, DownloadManagerEngine.chooseThreadCount(5L * 1024L * 1024L, supportsRange = true))
         assertEquals(6, DownloadManagerEngine.chooseThreadCount(24L * 1024L * 1024L, supportsRange = true))
@@ -236,9 +237,95 @@ class DownloadManagerEngineTest {
         val row = repository.findDownloadById(id)
         assertEquals("Download failed: ${row?.errorMessage}", DownloadStatus.COMPLETED.name, row?.status)
         assertFalse(row?.supportsRange == true)
+        assertTrue(
+            "Expected honest fallback reason in connectionModeNote, got '${row?.connectionModeNote}'",
+            row?.connectionModeNote?.contains("Single connection", ignoreCase = true) == true
+        )
         val publishedUri = row?.localUri.orEmpty()
         assertTrue("Expected non-blank published URI", publishedUri.isNotBlank())
         assertEquals(expectedHash, readPublishedSha256(publishedUri))
+    }
+
+    @Test
+    fun `probes and engages parallel workers even when server omits Accept-Ranges header`() = runBlocking {
+        val payload = buildDeterministicBytes(192 * 1024, seed = 73)
+        val expectedHash = sha256Hex(payload)
+        val receivedRanges = CopyOnWriteArrayList<String>()
+
+        val port = startTestServer { _, method, headers, respond ->
+            val baseHeaders = mutableMapOf(
+                "Content-Type" to "application/octet-stream",
+                "ETag" to "\"no-accept-ranges-etag\""
+            )
+            // Intentionally omit Accept-Ranges and reject HEAD with 405 to simulate real CDNs
+            if (method == "HEAD") {
+                respond(405, baseHeaders, ByteArray(0))
+            } else {
+                val range = headers["range"]
+                if (range != null && range.startsWith("bytes=")) {
+                    receivedRanges.add(range)
+                    val (start, end) = parseRange(range, payload.size)
+                    val slice = payload.copyOfRange(start, end + 1)
+                    baseHeaders["Content-Range"] = "bytes $start-$end/${payload.size}"
+                    baseHeaders["Content-Length"] = slice.size.toString()
+                    respond(206, baseHeaders, slice)
+                } else {
+                    baseHeaders["Content-Length"] = payload.size.toString()
+                    respond(200, baseHeaders, payload)
+                }
+            }
+        }
+
+        val id = repository.insertDownload(
+            DownloadEntity(
+                fileName = "cdn_file.bin",
+                url = "http://127.0.0.1:$port/cdn_file.bin",
+                mimeType = "application/octet-stream",
+                status = DownloadStatus.DOWNLOADING.name
+            )
+        )
+
+        DownloadManagerEngine.executeManagedDownload(
+            context = context,
+            repository = repository,
+            downloadId = id,
+            request = DownloadRequestMeta(
+                url = "http://127.0.0.1:$port/cdn_file.bin",
+                fileNameHint = "cdn_file.bin",
+                expectedSha256 = expectedHash,
+                minParallelBytes = 32L * 1024L
+            ),
+            resumeFromDisk = false,
+            pauseFlag = AtomicBoolean(false),
+            cancelFlag = AtomicBoolean(false),
+            onStatusMessage = {}
+        )
+
+        val row = repository.findDownloadById(id)
+        assertEquals("Download failed: ${row?.errorMessage}", DownloadStatus.COMPLETED.name, row?.status)
+        assertTrue("Expected >= 4 Range requests, got ${receivedRanges.size}", receivedRanges.size >= 4)
+        assertTrue(row?.supportsRange == true)
+        assertEquals(expectedHash, readPublishedSha256(row?.localUri.orEmpty()))
+    }
+
+    @Test
+    fun `forwards cookies only across same-site redirect hops and builds targeted download notification intent`() {
+        assertTrue(
+            DownloadManagerEngine.shouldForwardCookieOnHop(
+                "https://files.example.org/download/1",
+                "https://cdn.example.org/blob/1"
+            )
+        )
+        assertFalse(
+            DownloadManagerEngine.shouldForwardCookieOnHop(
+                "https://files.example.org/download/1",
+                "https://thirdparty-storage.net/blob/1"
+            )
+        )
+
+        val intent = DownloadNotificationHelper.buildOpenDownloadsIntent(context, downloadId = 42L)
+        assertTrue(intent.getBooleanExtra(DownloadNotificationHelper.EXTRA_OPEN_DOWNLOADS, false))
+        assertEquals(42L, intent.getLongExtra(DownloadNotificationHelper.EXTRA_DOWNLOAD_ID, -1L))
     }
 
     @Test

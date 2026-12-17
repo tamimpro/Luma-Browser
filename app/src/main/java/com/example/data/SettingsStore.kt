@@ -59,6 +59,7 @@ class SettingsStore(context: Context) {
         val ENTRY_UPDATE_PROMPTS_ENABLED = booleanPreferencesKey("entry_update_prompts_enabled")
         val LAST_UPDATE_PROMPT_DISMISSED_MS = longPreferencesKey("last_update_prompt_dismissed_ms")
         val REMEMBERED_REDIRECT_AD_DOMAINS = stringSetPreferencesKey("remembered_redirect_ad_domains")
+        val REMEMBERED_DOH_PROVIDERS = stringSetPreferencesKey("remembered_doh_providers")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -212,5 +213,13 @@ class SettingsStore(context: Context) {
 
     suspend fun saveRememberedRedirectAdDomains(entries: Set<String>) = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.REMEMBERED_REDIRECT_AD_DOMAINS] = entries.take(200).toSet() }
+    }
+
+    suspend fun getRememberedDohProviders(): Set<String> = SafeUtils.safeCall("SettingsStore", emptySet()) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.REMEMBERED_DOH_PROVIDERS] ?: emptySet()
+    }
+
+    suspend fun saveRememberedDohProviders(entries: Set<String>) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.REMEMBERED_DOH_PROVIDERS] = entries.take(120).toSet() }
     }
 }

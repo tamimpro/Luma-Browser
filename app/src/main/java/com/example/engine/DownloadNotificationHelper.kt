@@ -23,6 +23,9 @@ import java.util.Locale
  */
 object DownloadNotificationHelper {
 
+    const val EXTRA_OPEN_DOWNLOADS = "com.example.extra.OPEN_DOWNLOADS"
+    const val EXTRA_DOWNLOAD_ID = "com.example.extra.DOWNLOAD_ID"
+
     private const val CHANNEL_PROGRESS = "luma_downloads_progress"
     private const val CHANNEL_COMPLETE = "luma_downloads_complete"
     private const val NOTIF_ID_BASE = 41000
@@ -244,13 +247,20 @@ object DownloadNotificationHelper {
         )
     }
 
-    private fun openAppPendingIntent(context: Context, downloadId: Long): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
+    fun buildOpenDownloadsIntent(context: Context, downloadId: Long): Intent {
+        return Intent(context, MainActivity::class.java).apply {
+            action = "com.example.action.OPEN_DOWNLOAD_$downloadId"
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_DOWNLOADS, true)
+            putExtra(EXTRA_DOWNLOAD_ID, downloadId)
         }
+    }
+
+    private fun openAppPendingIntent(context: Context, downloadId: Long): PendingIntent {
+        val intent = buildOpenDownloadsIntent(context, downloadId)
         return PendingIntent.getActivity(
             context,
-            (downloadId % 10000L).toInt(),
+            NOTIF_ID_BASE + (downloadId % 10000L).toInt(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

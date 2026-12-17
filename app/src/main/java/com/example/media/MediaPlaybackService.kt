@@ -32,7 +32,11 @@ data class ActiveMediaInfo(
     val artist: String = "",
     val isPlaying: Boolean = false,
     val isActive: Boolean = false,
-    val artwork: Bitmap? = null
+    val artwork: Bitmap? = null,
+    val positionMs: Long = PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+    val durationMs: Long = -1L,
+    val playbackRate: Float = 1.0f,
+    val canSeek: Boolean = false
 )
 
 /**
@@ -45,6 +49,7 @@ object MediaPlaybackBridge {
     var onPlayCommand: (() -> Unit)? = null
     var onPauseCommand: (() -> Unit)? = null
     var onStopCommand: (() -> Unit)? = null
+    var onSeekToCommand: ((Double) -> Unit)? = null
 
     fun updateMedia(info: ActiveMediaInfo) {
         _mediaInfo.value = info
@@ -114,6 +119,12 @@ class MediaPlaybackService : Service() {
 
                 override fun onPause() {
                     SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
+                }
+
+                override fun onSeekTo(pos: Long) {
+                    SafeUtils.safeRun("MediaService") {
+                        MediaPlaybackBridge.onSeekToCommand?.invoke((pos.coerceAtLeast(0L)) / 1000.0)
+                    }
                 }
 
                 override fun onStop() {
@@ -195,19 +206,28 @@ class MediaPlaybackService : Service() {
         SafeUtils.safeRun("MediaService") {
             val session = mediaSession ?: return@safeRun
             val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-            val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+            var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
                 PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
+            if (info.canSeek) {
+                actions = actions or PlaybackState.ACTION_SEEK_TO
+            }
+            val speed = if (info.isPlaying) info.playbackRate.coerceIn(0.25f, 3.0f) else 0f
             session.setPlaybackState(
                 PlaybackState.Builder()
                     .setActions(actions)
-                    .setState(stateCode, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                    .setState(stateCode, info.positionMs, speed)
                     .build()
             )
             session.setMetadata(
                 MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, info.title.ifBlank { "Playing Media" })
                     .putString(MediaMetadata.METADATA_KEY_ARTIST, info.artist.ifBlank { "LumaBrowser" })
-                    .apply { info.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ART, it) } }
+                    .apply {
+                        if (info.durationMs > 0L) {
+                            putLong(MediaMetadata.METADATA_KEY_DURATION, info.durationMs)
+                        }
+                        info.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ART, it) }
+                    }
                     .build()
             )
 
@@ -293,6 +313,8 @@ class MediaPlaybackService : Service() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                         .build()
                 )
+                .setAcceptsDelayedFocusGain(true)
+                .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener(focusListener)
                 .build()
             focusRequest = req

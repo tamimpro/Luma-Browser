@@ -65,6 +65,7 @@ import com.example.ui.components.LumaMotion
 import com.example.ui.components.MoonPhaseCanvas
 import com.example.ui.components.SiteFavicon
 import com.example.ui.components.StarfieldBackdrop
+import com.example.ui.components.StarlightPulseDot
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LumaSpace
@@ -138,36 +139,46 @@ fun HomepageScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isPrivate) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                                    RoundedCornerShape(50)
-                                )
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = isPrivate,
+                                enter = LumaMotion.pillEnter(reducedMotion),
+                                exit = LumaMotion.pillExit(reducedMotion)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.48f),
+                                        RoundedCornerShape(50)
+                                    )
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.VisibilityOff,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Private Browsing",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        StarlightPulseDot(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            reducedMotion = reducedMotion,
+                                            size = 9.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.VisibilityOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Private Browsing",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
                                 }
                             }
-                        } else {
-                            Spacer(modifier = Modifier.width(1.dp))
                         }
 
                         IconButton(

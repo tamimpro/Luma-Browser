@@ -65,6 +65,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -108,6 +109,7 @@ import com.example.core.PopupBlockerPolicy
 import com.example.core.SafeUtils
 import com.example.data.ShortcutEntity
 import com.example.engine.AndroidPermRequest
+import com.example.engine.DownloadNotificationHelper
 import com.example.engine.DownloadStreamer
 import com.example.engine.FileUploadRequest
 import com.example.engine.GeckoEngineManager
@@ -118,6 +120,7 @@ import com.example.ui.components.GeckoSurfaceContainer
 import com.example.ui.components.LumaMotion
 import com.example.ui.components.LumaOpeningAnimation
 import com.example.ui.components.MenuChromeButton
+import com.example.ui.components.StarlightPulseDot
 import com.example.ui.components.TabCountPillButton
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.dialogs.AddonInstallPromptDialog
@@ -342,6 +345,14 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         SafeUtils.safeRun("IncomingIntent") {
             if (intent == null) return@safeRun
+            if (intent.getBooleanExtra(DownloadNotificationHelper.EXTRA_OPEN_DOWNLOADS, false)) {
+                val focusId = intent.getLongExtra(DownloadNotificationHelper.EXTRA_DOWNLOAD_ID, -1L)
+                    .takeIf { it > 0L }
+                viewModel.markOpeningFinished()
+                viewModel.markHomepageEntrancePlayed()
+                viewModel.openDownloadsAt(focusId)
+                return@safeRun
+            }
             if (intent.action == Intent.ACTION_VIEW) {
                 val url = intent.dataString ?: return@safeRun
                 viewModel.markOpeningFinished()
@@ -572,6 +583,7 @@ private fun LumaBrowserRoot(
     val sitePermission by viewModel.sitePermission.collectAsStateWithLifecycle()
     val blockedPopupsByTab by viewModel.blockedPopupsByTab.collectAsStateWithLifecycle()
     val externalAppNotice by viewModel.externalAppNotice.collectAsStateWithLifecycle()
+    val downloadStartedNotice by viewModel.downloadStartedNotice.collectAsStateWithLifecycle()
 
     val reducedMotion = rememberReducedMotion()
     var showMenuSheet by remember { mutableStateOf(false) }
@@ -943,6 +955,82 @@ private fun LumaBrowserRoot(
                         .imePadding()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        AnimatedVisibility(
+                            visible = !addressBar.isEditing && downloadStartedNotice != null,
+                            enter = LumaMotion.pillEnter(reducedMotion),
+                            exit = LumaMotion.pillExit(reducedMotion)
+                        ) {
+                            val notice = downloadStartedNotice
+                            if (notice != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 6.dp,
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                        .testTag("download_started_notice")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .padding(start = 12.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        StarlightPulseDot(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            reducedMotion = reducedMotion,
+                                            size = 8.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Downloading ${notice.fileName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { viewModel.openDownloadsAt(notice.downloadId) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_started_details_button")
+                                        ) {
+                                            Text("Details")
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.dismissDownloadStartedNotice() },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("download_started_dismiss_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Dismiss download notice",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         val activeExtNotice = externalAppNotice?.takeIf { it.tabId == activeTab?.id }
                         if (!addressBar.isEditing && activeExtNotice != null) {
                             Surface(
@@ -1191,10 +1279,11 @@ private fun LumaBrowserRoot(
                             onBack = { viewModel.setActivePanel(ActivePanel.None) }
                         )
                     }
-                    ActivePanel.Downloads -> {
+                    is ActivePanel.Downloads -> {
                         DownloadsScreen(
                             downloads = downloads,
                             liveMetrics = downloadMetrics,
+                            focusDownloadId = panel.focusDownloadId,
                             onOpenDownload = { item ->
                                 DownloadStreamer.openDownloadedFile(context, item.localUri, item.mimeType) { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -1363,7 +1452,7 @@ private fun LumaBrowserRoot(
             onToggleBookmark = { viewModel.toggleBookmarkForCurrent() },
             onOpenBookmarks = { viewModel.setActivePanel(ActivePanel.Bookmarks) },
             onOpenHistory = { viewModel.setActivePanel(ActivePanel.History) },
-            onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads) },
+            onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads()) },
             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
             onOpenQr = { viewModel.setActivePanel(ActivePanel.QrScanner) },
             onFindInPage = { viewModel.openFindBar() },

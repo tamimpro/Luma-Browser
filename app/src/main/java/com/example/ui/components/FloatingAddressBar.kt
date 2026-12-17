@@ -236,6 +236,11 @@ fun FloatingAddressBar(
         animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
         label = "barFocusInset"
     )
+    val focusScale by animateFloatAsState(
+        targetValue = if (addressBarState.isEditing && !reducedMotion) 1.012f else 1f,
+        animationSpec = LumaMotion.orbSpring(reducedMotion),
+        label = "barFocusScale"
+    )
     val capsuleBorderColor by animateColorAsState(
         targetValue = when {
             addressBarState.isEditing -> MaterialTheme.colorScheme.primary
@@ -392,6 +397,8 @@ fun FloatingAddressBar(
                     .padding(horizontal = focusHorizontalInset)
                     .graphicsLayer {
                         translationX = barSwipeOffset.value
+                        scaleX = focusScale
+                        scaleY = focusScale
                     }
                     .then(
                         if (!addressBarState.isEditing && groupTabs.size > 1) {
@@ -451,9 +458,10 @@ fun FloatingAddressBar(
             ) {
                 Column {
                     if (tab?.isLoading == true && !addressBarState.isEditing) {
-                        ShimmerProgressBar(
+                        OrbitalProgressBar(
                             progress = animatedProgress.coerceAtLeast(0.06f),
-                            reducedMotion = reducedMotion
+                            reducedMotion = reducedMotion,
+                            height = 2.5.dp
                         )
                     }
 

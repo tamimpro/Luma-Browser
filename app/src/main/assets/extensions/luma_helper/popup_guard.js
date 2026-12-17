@@ -735,13 +735,14 @@
     }
 
     // =========================================================================
-    // PART 4: FULLSCREEN VIDEO CAPABILITY BRIDGE & ADAPTIVE QUALITY GUARD
+    // PART 4: FULLSCREEN VIDEO CAPABILITY BRIDGE, MAX AUDIO/VIDEO QUALITY & UNIVERSAL SEEK
     // =========================================================================
 
     var boundVideos = new WeakSet();
     var lastVideoStateSentAt = 0;
     var activeVideoRef = null;
     var manualQualityLocked = false;
+    var manualQualityId = "";
     var adaptiveNoteText = "";
     var lastDropSampleAt = 0;
     var lastDroppedFrames = 0;
@@ -749,6 +750,7 @@
     var recentStallTimestamps = [];
     var smoothPlaybackSinceAt = 0;
     var steppedDownByAdaptive = false;
+    var initialMaxQualityApplied = new WeakSet();
 
     function pageWindow() {
       try {
@@ -758,18 +760,52 @@
       }
     }
 
+    function querySelectorAllDeep(root, selector, maxDepth) {
+      var results = [];
+      var seen = new Set();
+      function walk(node, depth) {
+        if (!node || depth > maxDepth) return;
+        try {
+          if (node.querySelectorAll) {
+            var found = node.querySelectorAll(selector);
+            for (var i = 0; i < found.length; i++) {
+              if (!seen.has(found[i])) {
+                seen.add(found[i]);
+                results.push(found[i]);
+              }
+            }
+            var all = node.querySelectorAll("*");
+            var limit = Math.min(all.length, 400);
+            for (var j = 0; j < limit; j++) {
+              var el = all[j];
+              if (el && el.shadowRoot) {
+                walk(el.shadowRoot, depth + 1);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      walk(root, 0);
+      return results;
+    }
+
     function findActiveVideoElement() {
       try {
         var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
         if (fsEl) {
           if (fsEl.tagName === "VIDEO") return fsEl;
-          var inside = fsEl.querySelector && fsEl.querySelector("video");
-          if (inside) return inside;
+          var insideDeep = querySelectorAllDeep(fsEl, "video", 4);
+          if (insideDeep.length > 0) {
+            for (var f = 0; f < insideDeep.length; f++) {
+              if (!insideDeep[f].paused && !insideDeep[f].ended) return insideDeep[f];
+            }
+            return insideDeep[0];
+          }
         }
-        if (activeVideoRef && document.contains(activeVideoRef)) {
+        if (activeVideoRef && activeVideoRef.isConnected) {
           return activeVideoRef;
         }
-        var vids = document.querySelectorAll("video");
+        var vids = querySelectorAllDeep(document, "video", 4);
         var best = null;
         var bestScore = -1;
         for (var i = 0; i < vids.length; i++) {
@@ -777,6 +813,7 @@
           var score = 0;
           if (!v.paused && !v.ended) score += 1000;
           if (v.readyState >= 2) score += 200;
+          if (v.videoHeight > 0) score += 150;
           var r = v.getBoundingClientRect();
           score += Math.min(500, (r.width * r.height) / 1000);
           if (score > bestScore) {
@@ -793,14 +830,42 @@
     function detectPlayerBackend(video) {
       var win = pageWindow();
       try {
-        // 1. hls.js attached directly or on window
-        var hls = (video && (video.hls || video._hls)) || win.hls || (win.player && win.player.hls);
-        if (hls && Array.isArray(hls.levels) && hls.levels.length >= 2) {
+        // 1. hls.js attached directly, via Plyr/Artplayer/DPlayer, or on window
+        var hls = (video && (video.hls || video._hls)) ||
+          win.hls ||
+          (win.player && (win.player.hls || (win.player.plugins && win.player.plugins.hls))) ||
+          (win.dp && win.dp.plugins && win.dp.plugins.hls) ||
+          (win.art && win.art.hls);
+        if (hls && Array.isArray(hls.levels) && hls.levels.length >= 1) {
           return { kind: "hls", instance: hls };
         }
       } catch (_) {}
       try {
-        // 2. JW Player
+        // 2. Shaka Player
+        var shakaPlayer = (video && (video.shakaPlayer || video._shaka)) ||
+          (win.player && typeof win.player.getVariantTracks === "function" ? win.player : null) ||
+          (win.shakaPlayer && typeof win.shakaPlayer.getVariantTracks === "function" ? win.shakaPlayer : null);
+        if (shakaPlayer && typeof shakaPlayer.getVariantTracks === "function") {
+          var vTracks = shakaPlayer.getVariantTracks();
+          if (Array.isArray(vTracks) && vTracks.length >= 1) {
+            return { kind: "shaka", instance: shakaPlayer };
+          }
+        }
+      } catch (_) {}
+      try {
+        // 3. dash.js
+        var dashPlayer = (video && (video.dashPlayer || video._dash)) ||
+          (win.player && typeof win.player.getBitrateInfoListFor === "function" ? win.player : null) ||
+          (win.dashPlayer && typeof win.dashPlayer.getBitrateInfoListFor === "function" ? win.dashPlayer : null);
+        if (dashPlayer && typeof dashPlayer.getBitrateInfoListFor === "function") {
+          var vList = dashPlayer.getBitrateInfoListFor("video") || [];
+          if (vList.length >= 1) {
+            return { kind: "dash", instance: dashPlayer };
+          }
+        }
+      } catch (_) {}
+      try {
+        // 4. JW Player
         if (typeof win.jwplayer === "function") {
           var jw = win.jwplayer();
           if (jw && typeof jw.getQualityLevels === "function") {
@@ -812,7 +877,7 @@
         }
       } catch (_) {}
       try {
-        // 3. Video.js with qualityLevels plugin
+        // 5. Video.js with qualityLevels plugin
         if (typeof win.videojs === "function" && win.videojs.getAllPlayers) {
           var players = win.videojs.getAllPlayers();
           for (var i = 0; i < players.length; i++) {
@@ -827,7 +892,7 @@
         }
       } catch (_) {}
       try {
-        // 4. Multiple explicit <source> tags with quality labels
+        // 6. Multiple explicit <source> tags with quality labels
         if (video) {
           var sources = video.querySelectorAll("source[src]");
           var labeled = [];
@@ -843,6 +908,112 @@
       return null;
     }
 
+    function removeArtificialQualityCaps(video, backend) {
+      try {
+        if (!backend) return;
+        if (backend.kind === "hls" && backend.instance) {
+          var hls = backend.instance;
+          if (hls.config) {
+            // Never downscale video to small CSS box size or throttle bitrate artificially
+            hls.config.capLevelToPlayerSize = false;
+            hls.config.capLevelOnFPSDrop = false;
+            hls.config.startLevel = -1;
+            if (typeof hls.config.maxBufferLength === "number" && hls.config.maxBufferLength < 60) {
+              hls.config.maxBufferLength = 60;
+            }
+          }
+          if (typeof hls.autoLevelCapping === "number" && hls.autoLevelCapping >= 0 && !manualQualityLocked) {
+            hls.autoLevelCapping = -1;
+          }
+        } else if (backend.kind === "shaka" && backend.instance && typeof backend.instance.configure === "function") {
+          backend.instance.configure({
+            abr: {
+              restrictions: {
+                maxWidth: Infinity,
+                maxHeight: Infinity,
+                maxBandwidth: Infinity
+              }
+            }
+          });
+        } else if (backend.kind === "dash" && backend.instance && typeof backend.instance.updateSettings === "function") {
+          backend.instance.updateSettings({
+            streaming: {
+              abr: {
+                limitBitrateByPortal: false,
+                maxBitrate: { audio: -1, video: -1 }
+              }
+            }
+          });
+        }
+      } catch (_) {}
+    }
+
+    function selectMaximumAudioQuality(video, backend) {
+      try {
+        if (backend && backend.kind === "hls" && backend.instance) {
+          var hls = backend.instance;
+          var aTracks = hls.audioTracks;
+          if (Array.isArray(aTracks) && aTracks.length > 1) {
+            var curIdx = typeof hls.audioTrack === "number" ? hls.audioTrack : 0;
+            var curLang = (aTracks[curIdx] && aTracks[curIdx].lang) ? String(aTracks[curIdx].lang).toLowerCase() : "";
+            var bestIdx = curIdx;
+            var bestScore = -1;
+            for (var i = 0; i < aTracks.length; i++) {
+              var tr = aTracks[i];
+              if (!tr) continue;
+              var trLang = tr.lang ? String(tr.lang).toLowerCase() : "";
+              if (curLang && trLang && trLang.split("-")[0] !== curLang.split("-")[0]) continue;
+              var ch = parseInt(tr.channels || "2", 10) || 2;
+              var bw = Number(tr.bitrate || tr.bandwidth || 0) || 0;
+              var score = (ch >= 2 ? 10000000 : 0) + (ch * 100000) + bw;
+              if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+              }
+            }
+            if (bestIdx >= 0 && bestIdx !== curIdx) {
+              hls.audioTrack = bestIdx;
+            }
+          }
+        } else if (backend && backend.kind === "dash" && backend.instance) {
+          var dash = backend.instance;
+          var audioList = typeof dash.getBitrateInfoListFor === "function" ? dash.getBitrateInfoListFor("audio") : null;
+          if (Array.isArray(audioList) && audioList.length > 1 && typeof dash.setQualityFor === "function") {
+            var topAudioIdx = 0;
+            var topAudioBitrate = -1;
+            for (var d = 0; d < audioList.length; d++) {
+              var abw = Number(audioList[d] && audioList[d].bitrate) || 0;
+              if (abw >= topAudioBitrate) {
+                topAudioBitrate = abw;
+                topAudioIdx = d;
+              }
+            }
+            dash.setQualityFor("audio", topAudioIdx, true);
+          }
+        } else if (backend && backend.kind === "shaka" && backend.instance) {
+          var shaka = backend.instance;
+          var variants = shaka.getVariantTracks() || [];
+          var activeVar = variants.find(function (v) { return v.active; });
+          if (activeVar && variants.length > 1) {
+            var sameVideoHigherAudio = variants.filter(function (v) {
+              return v.language === activeVar.language &&
+                (v.height || 0) >= (activeVar.height || 0) &&
+                ((v.channelsCount || 2) > (activeVar.channelsCount || 2) ||
+                  (v.audioBandwidth || 0) > (activeVar.audioBandwidth || 0));
+            });
+            if (sameVideoHigherAudio.length > 0 && typeof shaka.selectVariantTrack === "function") {
+              sameVideoHigherAudio.sort(function (a, b) {
+                return ((b.channelsCount || 2) - (a.channelsCount || 2)) ||
+                  ((b.audioBandwidth || 0) - (a.audioBandwidth || 0)) ||
+                  ((b.bandwidth || 0) - (a.bandwidth || 0));
+              });
+              shaka.selectVariantTrack(sameVideoHigherAudio[0], false);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     function extractRealQualities(video) {
       var backend = detectPlayerBackend(video);
       if (!backend) {
@@ -853,14 +1024,67 @@
       try {
         if (backend.kind === "hls") {
           var hls = backend.instance;
-          list.push({ id: "auto", label: "Auto", height: 0, isAuto: true });
+          if (hls.levels.length < 2) {
+            return { qualities: [], activeQualityId: "", backend: backend };
+          }
+          list.push({ id: "auto", label: "Auto", height: 0, bitrate: 0, isAuto: true });
           for (var i = 0; i < hls.levels.length; i++) {
             var lv = hls.levels[i];
             var h = lv && lv.height ? Number(lv.height) : 0;
+            var bw = Number(lv && lv.bitrate) || 0;
             var lbl = h > 0 ? (h + "p") : ("Level " + (i + 1));
-            list.push({ id: "hls:" + i, label: lbl, height: h, isAuto: false });
+            list.push({ id: "hls:" + i, label: lbl, height: h, bitrate: bw, isAuto: false });
           }
           activeId = (hls.autoLevelEnabled || hls.currentLevel < 0) ? "auto" : ("hls:" + hls.currentLevel);
+        } else if (backend.kind === "shaka") {
+          var shaka = backend.instance;
+          var tracks = shaka.getVariantTracks() || [];
+          var uniqueByHeight = new Map();
+          for (var st = 0; st < tracks.length; st++) {
+            var tr = tracks[st];
+            var sh = Number(tr && tr.height) || 0;
+            var sbw = Number(tr && tr.bandwidth) || 0;
+            var prev = uniqueByHeight.get(sh);
+            if (!prev || sbw > (Number(prev.bandwidth) || 0)) {
+              uniqueByHeight.set(sh, tr);
+            }
+          }
+          if (uniqueByHeight.size >= 2) {
+            list.push({ id: "auto", label: "Auto", height: 0, bitrate: 0, isAuto: true });
+            uniqueByHeight.forEach(function (trItem, heightKey) {
+              var sLbl = heightKey > 0 ? (heightKey + "p") : ("Track " + trItem.id);
+              list.push({
+                id: "shaka:" + trItem.id,
+                label: sLbl,
+                height: heightKey,
+                bitrate: Number(trItem.bandwidth) || 0,
+                isAuto: false
+              });
+              if (trItem.active) activeId = "shaka:" + trItem.id;
+            });
+            var cfg = typeof shaka.getConfiguration === "function" ? shaka.getConfiguration() : null;
+            if (cfg && cfg.abr && cfg.abr.enabled) activeId = "auto";
+          }
+        } else if (backend.kind === "dash") {
+          var dash = backend.instance;
+          var dList = dash.getBitrateInfoListFor("video") || [];
+          if (dList.length >= 2) {
+            list.push({ id: "auto", label: "Auto", height: 0, bitrate: 0, isAuto: true });
+            for (var di = 0; di < dList.length; di++) {
+              var dv = dList[di];
+              var dh = Number(dv && dv.height) || 0;
+              var dbw = Number(dv && dv.bitrate) || 0;
+              list.push({
+                id: "dash:" + di,
+                label: dh > 0 ? (dh + "p") : ("Level " + (di + 1)),
+                height: dh,
+                bitrate: dbw,
+                isAuto: false
+              });
+            }
+            var curD = typeof dash.getQualityFor === "function" ? dash.getQualityFor("video") : -1;
+            activeId = manualQualityLocked && curD >= 0 ? ("dash:" + curD) : "auto";
+          }
         } else if (backend.kind === "jw") {
           var jw = backend.instance;
           var qLevels = jw.getQualityLevels() || [];
@@ -868,20 +1092,21 @@
           for (var j = 0; j < qLevels.length; j++) {
             var q = qLevels[j];
             var qLabel = (q && q.label) ? String(q.label) : (q && q.height ? (q.height + "p") : ("Quality " + j));
-            var isAutoQ = qLabel.toLowerCase() === "auto" || j === 0 && qLabel.toLowerCase().indexOf("auto") !== -1;
-            list.push({ id: "jw:" + j, label: qLabel, height: Number(q && q.height) || 0, isAuto: isAutoQ });
+            var isAutoQ = qLabel.toLowerCase() === "auto" || (j === 0 && qLabel.toLowerCase().indexOf("auto") !== -1);
+            list.push({ id: "jw:" + j, label: qLabel, height: Number(q && q.height) || 0, bitrate: Number(q && q.bitrate) || 0, isAuto: isAutoQ });
           }
           activeId = "jw:" + curIdx;
         } else if (backend.kind === "vjs") {
           var ql = backend.levels;
-          list.push({ id: "auto", label: "Auto", height: 0, isAuto: true });
+          list.push({ id: "auto", label: "Auto", height: 0, bitrate: 0, isAuto: true });
           var enabledCount = 0;
           var singleEnabledIdx = -1;
           for (var k = 0; k < ql.length; k++) {
             var item = ql[k];
             var vh = Number(item && item.height) || 0;
+            var vbw = Number(item && item.bitrate) || 0;
             var vLabel = vh > 0 ? (vh + "p") : ("Track " + (k + 1));
-            list.push({ id: "vjs:" + k, label: vLabel, height: vh, isAuto: false });
+            list.push({ id: "vjs:" + k, label: vLabel, height: vh, bitrate: vbw, isAuto: false });
             if (item && item.enabled) {
               enabledCount++;
               singleEnabledIdx = k;
@@ -894,7 +1119,7 @@
             var it = backend.items[m];
             var numH = parseInt(it.label, 10) || 0;
             var normLabel = /^\d+$/.test(it.label.trim()) ? (it.label.trim() + "p") : it.label.trim();
-            list.push({ id: "src:" + m, label: normLabel, height: numH, isAuto: false });
+            list.push({ id: "src:" + m, label: normLabel, height: numH, bitrate: 0, isAuto: false });
             if (curSrc && it.el.src && curSrc === it.el.src) {
               activeId = "src:" + m;
             }
@@ -914,11 +1139,15 @@
       try {
         if (!fromAdaptive) {
           manualQualityLocked = qualityId !== "auto";
+          manualQualityId = manualQualityLocked ? qualityId : "";
           adaptiveNoteText = "";
         }
+        removeArtificialQualityCaps(video, backend);
+        selectMaximumAudioQuality(video, backend);
         if (backend.kind === "hls") {
           var hls = backend.instance;
           if (qualityId === "auto") {
+            hls.autoLevelCapping = -1;
             hls.nextLevel = -1;
             hls.currentLevel = -1;
             return true;
@@ -928,6 +1157,38 @@
             hls.nextLevel = hlsIdx;
             hls.currentLevel = hlsIdx;
             return true;
+          }
+        } else if (backend.kind === "shaka") {
+          var shaka = backend.instance;
+          if (qualityId === "auto") {
+            shaka.configure({ abr: { enabled: true } });
+            return true;
+          }
+          var targetId = parseInt(qualityId.replace("shaka:", ""), 10);
+          var vTracks = shaka.getVariantTracks() || [];
+          var matched = vTracks.find(function (t) { return t.id === targetId; });
+          if (matched) {
+            shaka.configure({ abr: { enabled: false } });
+            shaka.selectVariantTrack(matched, false);
+            return true;
+          }
+        } else if (backend.kind === "dash") {
+          var dash = backend.instance;
+          if (qualityId === "auto") {
+            if (typeof dash.updateSettings === "function") {
+              dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
+            }
+            return true;
+          }
+          var dIdx = parseInt(qualityId.replace("dash:", ""), 10);
+          if (!isNaN(dIdx) && dIdx >= 0) {
+            if (typeof dash.updateSettings === "function") {
+              dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
+            }
+            if (typeof dash.setQualityFor === "function") {
+              dash.setQualityFor("video", dIdx, true);
+              return true;
+            }
           }
         } else if (backend.kind === "jw") {
           var jwIdx = parseInt(qualityId.replace("jw:", ""), 10);
@@ -972,13 +1233,54 @@
       return false;
     }
 
-    function stepAdaptiveQuality(video, direction) {
-      if (manualQualityLocked) return;
+    function preferInitialMaximumQuality(video) {
+      if (!video || manualQualityLocked || initialMaxQualityApplied.has(video)) return;
+      var info = extractRealQualities(video);
+      if (!info.backend) return;
+      initialMaxQualityApplied.add(video);
+      removeArtificialQualityCaps(video, info.backend);
+      selectMaximumAudioQuality(video, info.backend);
+      // Prefer highest sustainable rendition on initial start (never artificially cap low)
+      var ranked = info.qualities
+        .filter(function (q) { return !q.isAuto && q.height > 0; })
+        .sort(function (a, b) { return (a.height - b.height) || ((a.bitrate || 0) - (b.bitrate || 0)); });
+      if (ranked.length >= 2) {
+        var top = ranked[ranked.length - 1];
+        if (info.backend.kind === "hls" && info.backend.instance) {
+          var hls = info.backend.instance;
+          var topIdx = parseInt(top.id.replace("hls:", ""), 10);
+          if (!isNaN(topIdx) && hls.currentLevel < topIdx) {
+            hls.nextLevel = topIdx;
+          }
+        } else if (info.backend.kind !== "sources") {
+          applyQualitySelection(video, top.id, true);
+        }
+      }
+    }
+
+    function getBufferedAheadSeconds(video) {
+      try {
+        var ct = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        if (video.buffered && video.buffered.length > 0) {
+          for (var b = 0; b < video.buffered.length; b++) {
+            var bs = video.buffered.start(b);
+            var be = video.buffered.end(b);
+            if (ct >= bs - 0.5 && ct <= be + 0.5) {
+              return Math.max(0, be - ct);
+            }
+          }
+        }
+      } catch (_) {}
+      return 0;
+    }
+
+    function stepAdaptiveQuality(video, direction, isEmergency) {
+      if (manualQualityLocked && !isEmergency) return;
       var info = extractRealQualities(video);
       if (!info.backend || info.qualities.length < 2) return;
       var ranked = info.qualities
         .filter(function (q) { return !q.isAuto && q.height > 0; })
-        .sort(function (a, b) { return a.height - b.height; });
+        .sort(function (a, b) { return (a.height - b.height) || ((a.bitrate || 0) - (b.bitrate || 0)); });
       if (ranked.length < 2) return;
 
       var currentHeight = video.videoHeight || 0;
@@ -990,7 +1292,7 @@
         }
       }
       if (curPos === -1) {
-        curPos = ranked.length - 1;
+        curPos = direction > 0 ? 0 : (ranked.length - 1);
       }
       var nextPos = curPos + direction;
       if (nextPos < 0 || nextPos >= ranked.length) return;
@@ -1001,7 +1303,9 @@
           smoothPlaybackSinceAt = Date.now();
           adaptiveNoteText = "Adapted to " + target.label + " for smooth playback";
         } else {
-          adaptiveNoteText = "Restored " + target.label;
+          adaptiveNoteText = nextPos === ranked.length - 1
+            ? ("Maximum quality " + target.label)
+            : ("Upgraded to " + target.label);
           if (nextPos === ranked.length - 1) steppedDownByAdaptive = false;
         }
         emitVideoState(video, true);
@@ -1009,10 +1313,15 @@
     }
 
     function evaluateAdaptiveHealth(video) {
-      if (!video || video.paused || video.ended || manualQualityLocked) return;
+      if (!video || video.paused || video.ended) return;
       var now = Date.now();
       if (now - lastDropSampleAt < 4000) return;
       try {
+        var backend = detectPlayerBackend(video);
+        if (backend) {
+          removeArtificialQualityCaps(video, backend);
+          selectMaximumAudioQuality(video, backend);
+        }
         if (typeof video.getVideoPlaybackQuality === "function") {
           var q = video.getVideoPlaybackQuality();
           var dropped = Number(q.droppedVideoFrames) || 0;
@@ -1020,12 +1329,24 @@
           if (lastDropSampleAt > 0 && total > lastTotalFrames) {
             var dDropped = dropped - lastDroppedFrames;
             var dTotal = total - lastTotalFrames;
-            if (dTotal >= 24) {
+            if (dTotal >= 20) {
               var dropRatio = dDropped / dTotal;
-              if (dropRatio >= 0.12) {
-                stepAdaptiveQuality(video, -1);
-              } else if (steppedDownByAdaptive && dropRatio < 0.02 && (now - smoothPlaybackSinceAt) >= 18000) {
-                stepAdaptiveQuality(video, 1);
+              var bufAhead = getBufferedAheadSeconds(video);
+              if (manualQualityLocked) {
+                // Hold manual user selection unless severe stalls/drops threaten playback.
+                if (dropRatio >= 0.25 && recentStallTimestamps.length >= 2) {
+                  stepAdaptiveQuality(video, -1, true);
+                }
+              } else if (dropRatio >= 0.12) {
+                stepAdaptiveQuality(video, -1, false);
+              } else if (
+                dropRatio <= 0.025 &&
+                bufAhead >= 4.5 &&
+                recentStallTimestamps.length === 0 &&
+                (now - smoothPlaybackSinceAt) >= 4000
+              ) {
+                // Actively climb toward maximum sustainable quality (even from initial low start).
+                stepAdaptiveQuality(video, 1, false);
                 smoothPlaybackSinceAt = now;
               }
             }
@@ -1035,6 +1356,126 @@
           lastDropSampleAt = now;
         }
       } catch (_) {}
+    }
+
+    function resolveSeekRange(video) {
+      var duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : -1;
+      var seekStart = 0;
+      var seekEnd = duration;
+      var canSeek = false;
+      try {
+        if (video.seekable && video.seekable.length > 0) {
+          var sStart = video.seekable.start(0);
+          var sEnd = video.seekable.end(video.seekable.length - 1);
+          if (Number.isFinite(sStart) && Number.isFinite(sEnd) && (sEnd - sStart) > 1.0) {
+            seekStart = Math.max(0, sStart);
+            seekEnd = sEnd;
+            if (duration <= 0 && sEnd > 1.0 && sEnd < 86400) {
+              duration = sEnd;
+            }
+            canSeek = true;
+          }
+        }
+      } catch (_) {}
+      // Some HLS/MP4 players expose finite duration before seekable populates completely.
+      if (!canSeek && duration > 1.0 && video.readyState >= 1) {
+        seekStart = 0;
+        seekEnd = duration;
+        canSeek = true;
+      }
+      var isLive = duration <= 0 || video.duration === Infinity;
+      if (isLive && !(seekEnd > seekStart + 1.0 && seekEnd < 86400)) {
+        canSeek = false;
+      }
+      return {
+        duration: duration,
+        seekStart: seekStart,
+        seekEnd: seekEnd > seekStart ? seekEnd : Math.max(0, duration),
+        canSeek: canSeek && !isLive,
+        isLive: isLive
+      };
+    }
+
+    function performRealSeek(video, targetSec) {
+      if (!video || typeof targetSec !== "number" || !Number.isFinite(targetSec)) {
+        return { handled: false, currentTime: 0 };
+      }
+      var range = resolveSeekRange(video);
+      if (!range.canSeek || range.seekEnd <= range.seekStart) {
+        return { handled: false, currentTime: Number(video.currentTime) || 0 };
+      }
+      var clamped = Math.max(range.seekStart, Math.min(range.seekEnd, targetSec));
+      var win = pageWindow();
+      var invokedApi = false;
+
+      // 1. Try player-native seek APIs first so custom UI & ABR buffers stay in sync.
+      try {
+        if (typeof win.jwplayer === "function") {
+          var jw = win.jwplayer();
+          if (jw && typeof jw.seek === "function") {
+            jw.seek(clamped);
+            invokedApi = true;
+          }
+        }
+      } catch (_) {}
+
+      if (!invokedApi) {
+        try {
+          if (typeof win.videojs === "function" && win.videojs.getAllPlayers) {
+            var vjsPlayers = win.videojs.getAllPlayers();
+            for (var i = 0; i < vjsPlayers.length; i++) {
+              var vp = vjsPlayers[i];
+              if (vp && typeof vp.currentTime === "function") {
+                vp.currentTime(clamped);
+                invokedApi = true;
+                break;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (!invokedApi) {
+        try {
+          if (win.player && typeof win.player.seek === "function") {
+            win.player.seek(clamped);
+            invokedApi = true;
+          } else if (win.dp && typeof win.dp.seek === "function") {
+            win.dp.seek(clamped);
+            invokedApi = true;
+          } else if (win.art && typeof win.art.seek === "number") {
+            win.art.seek = clamped;
+            invokedApi = true;
+          } else if (win.dashPlayer && typeof win.dashPlayer.seek === "function") {
+            win.dashPlayer.seek(clamped);
+            invokedApi = true;
+          }
+        } catch (_) {}
+      }
+
+      // 2. Directly seek the underlying <video> element if player API wasn't used or didn't move it.
+      try {
+        var beforeTime = Number(video.currentTime) || 0;
+        if (!invokedApi || Math.abs(beforeTime - clamped) > 0.75) {
+          video.currentTime = clamped;
+        }
+      } catch (_) {
+        try {
+          if (typeof video.fastSeek === "function") {
+            video.fastSeek(clamped);
+          }
+        } catch (_) {}
+      }
+
+      // 3. Emit confirmed position when 'seeked' fires (never fake permanently if seek fails).
+      try {
+        var onSeeked = function () {
+          emitVideoState(video, true, true);
+        };
+        video.addEventListener("seeked", onSeeked, { once: true });
+      } catch (_) {}
+
+      return { handled: true, currentTime: Number(video.currentTime) || clamped };
     }
 
     function findPlaylistControl(dir) {
@@ -1066,32 +1507,27 @@
       return null;
     }
 
-    function emitVideoState(video, force) {
+    function emitVideoState(video, force, seekConfirmed) {
       try {
         var now = Date.now();
-        if (!force && now - lastVideoStateSentAt < 350) return;
+        if (!force && now - lastVideoStateSentAt < 320) return;
         lastVideoStateSentAt = now;
 
         if (!video) {
           browser.runtime.sendMessage({
             type: "video_state",
             pageUrl: window.location.href || "",
+            isTopFrame: window === window.top,
             hasVideo: false
           }).catch(function () {});
           return;
         }
 
-        var duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : -1;
+        var range = resolveSeekRange(video);
+        var duration = range.duration;
         var currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-        var isLive = duration <= 0;
-        var canSeek = false;
-        if (!isLive && video.seekable && video.seekable.length > 0) {
-          try {
-            var sStart = video.seekable.start(0);
-            var sEnd = video.seekable.end(video.seekable.length - 1);
-            canSeek = Number.isFinite(sEnd) && (sEnd - sStart) > 1;
-          } catch (_) {}
-        }
+        var isLive = range.isLive;
+        var canSeek = range.canSeek;
 
         var bufferedEnd = 0;
         if (video.buffered && video.buffered.length > 0) {
@@ -1115,6 +1551,7 @@
         browser.runtime.sendMessage({
           type: "video_state",
           pageUrl: window.location.href || "",
+          isTopFrame: window === window.top,
           title: document.title || "",
           hasVideo: true,
           paused: !!video.paused,
@@ -1130,7 +1567,8 @@
           activeQualityId: qInfo.activeQualityId,
           adaptiveNote: adaptiveNoteText,
           hasNext: hasNext,
-          hasPrevious: hasPrev
+          hasPrevious: hasPrev,
+          seekConfirmed: !!seekConfirmed
         }).catch(function () {});
       } catch (_) {}
     }
@@ -1269,11 +1707,17 @@
       neutralizePlayerClickOverlays(video);
       hidePlayerAdOverlays(video);
 
+      video.addEventListener("loadedmetadata", function () {
+        preferInitialMaximumQuality(video);
+        if (isDocumentFullscreen()) emitVideoState(video, true);
+      }, { passive: true });
+
       video.addEventListener("play", function () {
         activeVideoRef = video;
         videoPlayingCount = Math.max(1, videoPlayingCount + 1);
         smoothPlaybackSinceAt = Date.now();
         pauseCosmeticWorkForPlayback();
+        preferInitialMaximumQuality(video);
         trySafeSkipInVideoAd(video);
         emitVideoState(video, true);
       }, { passive: true });
@@ -1281,6 +1725,7 @@
       video.addEventListener("playing", function () {
         activeVideoRef = video;
         pauseCosmeticWorkForPlayback();
+        preferInitialMaximumQuality(video);
         trySafeSkipInVideoAd(video);
         emitVideoState(video, true);
       }, { passive: true });
@@ -1302,11 +1747,18 @@
         var now = Date.now();
         recentStallTimestamps = recentStallTimestamps.filter(function (ts) { return now - ts < 12000; });
         recentStallTimestamps.push(now);
-        if (recentStallTimestamps.length >= 2) {
+        if (!manualQualityLocked && recentStallTimestamps.length >= 2) {
           recentStallTimestamps = [];
-          stepAdaptiveQuality(video, -1);
+          stepAdaptiveQuality(video, -1, false);
+        } else if (manualQualityLocked && recentStallTimestamps.length >= 4) {
+          recentStallTimestamps = [];
+          stepAdaptiveQuality(video, -1, true);
         }
         emitVideoState(video, true);
+      }, { passive: true });
+
+      video.addEventListener("seeked", function () {
+        if (isDocumentFullscreen()) emitVideoState(video, true, true);
       }, { passive: true });
 
       video.addEventListener("timeupdate", function () {
@@ -1333,7 +1785,7 @@
 
     function bindAllVideos() {
       try {
-        var vids = document.querySelectorAll("video");
+        var vids = querySelectorAllDeep(document, "video", 4);
         for (var i = 0; i < vids.length; i++) {
           bindVideoElement(vids[i]);
         }
@@ -1346,6 +1798,7 @@
         var v = findActiveVideoElement();
         if (v) {
           bindVideoElement(v);
+          preferInitialMaximumQuality(v);
           emitVideoState(v, true);
         }
       } else {
@@ -1370,6 +1823,7 @@
         var video = findActiveVideoElement();
         if (!video) return;
         bindVideoElement(video);
+        var handled = true;
         try {
           switch (msg.command) {
             case "toggle_play":
@@ -1386,13 +1840,20 @@
               video.pause();
               break;
             case "seek_to":
-              if (typeof msg.value === "number" && Number.isFinite(msg.value) && Number.isFinite(video.duration) && video.duration > 0) {
-                video.currentTime = Math.max(0, Math.min(video.duration, msg.value));
+              if (typeof msg.value === "number" && Number.isFinite(msg.value)) {
+                var rTo = performRealSeek(video, msg.value);
+                handled = rTo.handled;
+              } else {
+                handled = false;
               }
               break;
             case "seek_by":
-              if (typeof msg.value === "number" && Number.isFinite(msg.value) && Number.isFinite(video.duration) && video.duration > 0) {
-                video.currentTime = Math.max(0, Math.min(video.duration, (video.currentTime || 0) + msg.value));
+              if (typeof msg.value === "number" && Number.isFinite(msg.value)) {
+                var baseNow = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+                var rBy = performRealSeek(video, baseNow + msg.value);
+                handled = rBy.handled;
+              } else {
+                handled = false;
               }
               break;
             case "set_rate":
@@ -1402,30 +1863,26 @@
               break;
             case "set_quality":
               if (msg.qualityId) {
-                applyQualitySelection(video, String(msg.qualityId), false);
+                handled = applyQualitySelection(video, String(msg.qualityId), false);
               }
               break;
             case "next_track": {
               var nextFn = findPlaylistControl("next");
               if (nextFn) nextFn();
+              else handled = false;
               break;
             }
             case "prev_track": {
               var prevFn = findPlaylistControl("prev");
               if (prevFn) prevFn();
+              else handled = false;
               break;
             }
             case "restore_time":
               if (typeof msg.value === "number" && msg.value > 0) {
                 var targetSec = msg.value;
                 var applyRestore = function () {
-                  try {
-                    if (Number.isFinite(video.duration) && video.duration > 0) {
-                      video.currentTime = Math.min(targetSec, video.duration);
-                    } else {
-                      video.currentTime = targetSec;
-                    }
-                  } catch (_) {}
+                  performRealSeek(video, targetSec);
                 };
                 if (video.readyState >= 1) {
                   applyRestore();
@@ -1436,8 +1893,16 @@
               break;
             case "request_state":
               break;
+            default:
+              handled = false;
           }
-          emitVideoState(video, true);
+          browser.runtime.sendMessage({
+            type: "video_command_ack",
+            command: msg.command || "",
+            handled: handled,
+            currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0
+          }).catch(function () {});
+          emitVideoState(video, true, false);
         } catch (_) {}
       });
     } catch (_) {}

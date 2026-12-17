@@ -39,6 +39,7 @@ import com.example.core.SiteTrackingPolicy
 import com.example.core.TabClusterState
 import com.example.core.TabGroup
 import com.example.core.TabGroupManager
+import com.example.core.UnblockNavigationPolicy
 import com.example.core.UrlUtils
 import com.example.crash.CrashHandler
 import com.example.data.BookmarkEntity
@@ -91,12 +92,18 @@ import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class DownloadStartedNotice(
+    val downloadId: Long,
+    val fileName: String,
+    val shownAtMs: Long = System.currentTimeMillis()
+)
+
 sealed interface ActivePanel {
     data object None : ActivePanel
     data class TabSwitcher(val focusGroupId: String? = null) : ActivePanel
     data object Bookmarks : ActivePanel
     data object History : ActivePanel
-    data object Downloads : ActivePanel
+    data class Downloads(val focusDownloadId: Long? = null) : ActivePanel
     data object Settings : ActivePanel
     data object Addons : ActivePanel
     data object QrScanner : ActivePanel
@@ -238,6 +245,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val downloadMetrics: StateFlow<Map<Long, DownloadLiveMetrics>> = DownloadManagerEngine.liveMetrics
 
+    private val _downloadStartedNotice = MutableStateFlow<DownloadStartedNotice?>(null)
+    val downloadStartedNotice: StateFlow<DownloadStartedNotice?> = _downloadStartedNotice.asStateFlow()
+    private var downloadNoticeDismissJob: Job? = null
+
     private var lastReleaseAsset: ReleaseAssetInfo? = null
     private var updateDownloadJob: Job? = null
     private var updateDownloadCancelFlag: AtomicBoolean? = null
@@ -272,16 +283,54 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val tab = activeTab() ?: return@launch
                 if (tab.isHomepage) return@launch
                 val msgUrl = json.optString("pageUrl", "")
+                val msgTabUrl = json.optString("tabUrl", "")
                 val msgHost = PopupBlockerPolicy.canonicalSiteHost(msgUrl)
+                val msgTabHost = PopupBlockerPolicy.canonicalSiteHost(msgTabUrl)
                 val tabHost = PopupBlockerPolicy.canonicalSiteHost(tab.url)
-                if (msgHost.isNotBlank() && tabHost.isNotBlank() && msgHost != tabHost) {
+                val hasVideo = json.optBoolean("hasVideo", false)
+                val matchesActiveTab = when {
+                    msgTabHost.isNotBlank() && tabHost.isNotBlank() -> msgTabHost == tabHost
+                    msgHost.isNotBlank() && tabHost.isNotBlank() -> msgHost == tabHost || (_fullscreenState.value.isFullscreen && hasVideo)
+                    else -> true
+                }
+                if (!matchesActiveTab) {
                     return@launch
                 }
                 _fullscreenVideoState.value = FullscreenVideoState.fromBridgeJson(
                     json = json,
                     tabId = tab.id,
                     fallbackTitle = tab.title,
-                    previous = _fullscreenVideoState.value
+                    previous = _fullscreenVideoState.value,
+                    activeTabUrl = tab.url
+                )
+            }
+        }
+        GeckoEngineManager.onVideoCommandAckListener = { command, handled, currentTimeSec ->
+            sessionManager.notifyVideoCommandAck(command, handled)
+            if (handled && (command == "seek_to" || command == "seek_by") &&
+                currentTimeSec.isFinite() && currentTimeSec >= 0.0
+            ) {
+                viewModelScope.launch {
+                    val cur = _fullscreenVideoState.value
+                    if (cur.hasActiveVideo) {
+                        val clamped = if (cur.durationSec > 0.0) {
+                            currentTimeSec.coerceIn(0.0, cur.durationSec)
+                        } else {
+                            currentTimeSec
+                        }
+                        _fullscreenVideoState.value = cur.copy(
+                            currentTimeSec = clamped,
+                            seekPendingUntilMs = 0L,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                }
+            }
+        }
+        GeckoEngineManager.onRememberedDohChangedListener = { map ->
+            viewModelScope.launch(Dispatchers.IO) {
+                settingsStore.saveRememberedDohProviders(
+                    UnblockNavigationPolicy.encodeRememberedProviderMap(map)
                 )
             }
         }
@@ -314,6 +363,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         DownloadManagerEngine.recoverInterruptedDownloads(repository)
         viewModelScope.launch(Dispatchers.IO) {
             PopupBlockerPolicy.loadRememberedRedirectDomains(settingsStore.getRememberedRedirectAdDomains())
+            GeckoEngineManager.loadRememberedDohProviders(
+                UnblockNavigationPolicy.decodeRememberedProviderMap(settingsStore.getRememberedDohProviders())
+            )
             lastUpdatePromptDismissedMs = settingsStore.getLastUpdatePromptDismissedMs()
             viewModelScope.launch { evaluateEntryUpdatePrompt() }
         }
@@ -345,6 +397,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     _settingsLoaded.value = true
                 }
                 GeckoEngineManager.applySettingsLive(latest)
+                // Warm up primary + backup DoH endpoints early without blocking homepage rendering.
+                GeckoEngineManager.warmUpSecureDnsAsync(latest)
                 _clusterState.value.tabs
                     .filter { !it.isHomepage && it.url.isNotBlank() }
                     .forEach { tab ->
@@ -1006,6 +1060,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun showDownloadStartedNotice(downloadId: Long, fileName: String) {
+        val notice = DownloadStartedNotice(
+            downloadId = downloadId,
+            fileName = fileName,
+            shownAtMs = System.currentTimeMillis()
+        )
+        _downloadStartedNotice.value = notice
+        downloadNoticeDismissJob?.cancel()
+        downloadNoticeDismissJob = viewModelScope.launch {
+            delay(4600L)
+            if (_downloadStartedNotice.value?.shownAtMs == notice.shownAtMs) {
+                _downloadStartedNotice.value = null
+            }
+        }
+    }
+
+    fun dismissDownloadStartedNotice() {
+        downloadNoticeDismissJob?.cancel()
+        _downloadStartedNotice.value = null
+    }
+
+    fun openDownloadsAt(downloadId: Long? = null) {
+        dismissDownloadStartedNotice()
+        _activePanel.value = ActivePanel.Downloads(focusDownloadId = downloadId)
+    }
+
     fun downloadDirectLink(url: String) {
         val referer = activeTab()?.takeIf { !it.isHomepage }?.url.orEmpty()
         DownloadManagerEngine.startUrlDownload(
@@ -1016,6 +1096,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 referer = referer,
                 userAgent = GeckoEngineManager.getDefaultMobileUserAgent()
             ),
+            onDownloadStarted = ::showDownloadStartedNotice,
             onStatusMessage = ::showToast
         )
     }
@@ -1048,6 +1129,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setActivePanel(panel: ActivePanel) {
         if (panel is ActivePanel.TabSwitcher) {
             captureActiveThumbnail()
+        }
+        if (panel is ActivePanel.Downloads) {
+            dismissDownloadStartedNotice()
         }
         _activePanel.value = panel
     }
@@ -1540,7 +1624,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!cur.showSeekBar) return
         val clamped = seconds.coerceIn(0.0, cur.durationSec.coerceAtLeast(0.0))
         sessionManager.mediaSeekTo(tabId, clamped)
-        _fullscreenVideoState.value = cur.copy(currentTimeSec = clamped)
+        _fullscreenVideoState.value = cur.copy(
+            currentTimeSec = clamped,
+            seekPendingUntilMs = System.currentTimeMillis() + 650L
+        )
     }
 
     fun seekFullscreenVideoBy(deltaSeconds: Double) {
@@ -1549,7 +1636,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!cur.showDoubleTapSeek) return
         val target = (cur.currentTimeSec + deltaSeconds).coerceIn(0.0, cur.durationSec.coerceAtLeast(0.0))
         sessionManager.mediaSeekBy(tabId, deltaSeconds, cur.currentTimeSec)
-        _fullscreenVideoState.value = cur.copy(currentTimeSec = target)
+        _fullscreenVideoState.value = cur.copy(
+            currentTimeSec = target,
+            seekPendingUntilMs = System.currentTimeMillis() + 650L
+        )
     }
 
     fun setFullscreenVideoRate(rate: Float) {
@@ -1868,6 +1958,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             scope = viewModelScope,
             response = response,
             referer = referer,
+            onDownloadStarted = ::showDownloadStartedNotice,
             onStatusMessage = ::showToast
         )
     }
@@ -1908,6 +1999,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         GeckoEngineManager.onAdBlockedListener = null
         GeckoEngineManager.onVideoStateListener = null
+        GeckoEngineManager.onVideoCommandAckListener = null
+        GeckoEngineManager.onRememberedDohChangedListener = null
         GeckoEngineManager.onPageScrollMetricsListener = null
         GeckoEngineManager.onRedirectStubDetectedListener = null
         sessionManager.closeAllSessions()

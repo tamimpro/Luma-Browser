@@ -163,7 +163,7 @@ class BrandAndOpeningTest {
     @Test
     fun `version bump and application id are exact`() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(9, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.8", BuildConfig.VERSION_NAME)
+        assertEquals(10, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.9", BuildConfig.VERSION_NAME)
     }
 }

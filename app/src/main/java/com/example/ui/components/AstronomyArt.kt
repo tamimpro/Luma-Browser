@@ -189,8 +189,24 @@ fun AstronomyEmptyState(
     subtitle: String = "",
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotion()
     val accent = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.outline
+    val orbitAngle = if (reducedMotion) {
+        0.6f
+    } else {
+        val transition = rememberInfiniteTransition(label = "emptyStateOrbit")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 7200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "emptyOrbitAngle"
+        )
+        value
+    }
 
     Column(
         modifier = modifier.padding(horizontal = 32.dp, vertical = 24.dp),
@@ -205,6 +221,19 @@ fun AstronomyEmptyState(
                 radius = r,
                 center = c,
                 style = Stroke(width = 1.5.dp.toPx())
+            )
+            // Subtle orbiting starlight accent along the outer ring
+            val satX = c.x + r * cos(orbitAngle)
+            val satY = c.y + r * sin(orbitAngle)
+            drawCircle(
+                color = LumaMotion.OrbitPink.copy(alpha = 0.34f),
+                radius = 4.dp.toPx(),
+                center = Offset(satX, satY)
+            )
+            drawCircle(
+                color = LumaMotion.StarlightWhite,
+                radius = 2.dp.toPx(),
+                center = Offset(satX, satY)
             )
             when (kind) {
                 EmptyIllustrationKind.BOOKMARKS -> {

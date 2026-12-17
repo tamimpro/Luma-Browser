@@ -62,7 +62,8 @@ data class DownloadLiveMetrics(
     val totalBytes: Long,
     val speedBytesPerSec: Long,
     val etaSeconds: Long,
-    val activeThreads: Int
+    val activeThreads: Int,
+    val connectionModeNote: String = ""
 )
 
 data class DownloadRequestMeta(
@@ -85,7 +86,7 @@ data class DownloadRequestMeta(
 object DownloadManagerEngine {
 
     private const val TAG = "DownloadManagerEngine"
-    const val DEFAULT_MIN_PARALLEL_BYTES = 2L * 1024L * 1024L
+    const val DEFAULT_MIN_PARALLEL_BYTES = 1L * 1024L * 1024L
     private const val STORAGE_HEADROOM_BYTES = 32L * 1024L * 1024L
     private const val SEGMENT_BUFFER_BYTES = 64 * 1024
     private const val SINGLE_STREAM_BUFFER_BYTES = 128 * 1024
@@ -277,37 +278,48 @@ object DownloadManagerEngine {
         context: Context,
         repository: BrowserRepository,
         request: DownloadRequestMeta,
+        onDownloadStarted: ((downloadId: Long, fileName: String) -> Unit)? = null,
         onStatusMessage: (String) -> Unit
     ): Job {
         val appContext = context.applicationContext
         return engineScope.launch {
+            val captured = GeckoEngineManager.lookupRequestHeadersForDownload(request.url)
+            val enrichedRequest = request.copy(
+                referer = request.referer.ifBlank { captured?.referer.orEmpty() },
+                userAgent = request.userAgent.ifBlank { captured?.userAgent.orEmpty() },
+                cookieHeader = request.cookieHeader.ifBlank { captured?.cookie.orEmpty() }
+            )
             val existingNames = repository.getExistingDownloadFileNames()
-            val urlName = SafeUtils.safeCall(TAG, null) { Uri.parse(request.url).lastPathSegment }
+            val urlName = SafeUtils.safeCall(TAG, null) { Uri.parse(enrichedRequest.url).lastPathSegment }
             val initialName = deduplicateFileName(
-                UrlUtils.sanitizeFileName(request.fileNameHint ?: urlName, request.mimeTypeHint),
+                UrlUtils.sanitizeFileName(enrichedRequest.fileNameHint ?: urlName, enrichedRequest.mimeTypeHint),
                 existingNames
             )
             val rowId = repository.insertDownload(
                 DownloadEntity(
                     fileName = initialName,
-                    url = request.url,
-                    mimeType = request.mimeTypeHint,
+                    url = enrichedRequest.url,
+                    mimeType = enrichedRequest.mimeTypeHint,
                     bytesDownloaded = 0L,
                     totalBytes = -1L,
                     status = DownloadStatus.DOWNLOADING.name,
-                    referer = request.referer
+                    referer = enrichedRequest.referer,
+                    connectionModeNote = "Checking multi-thread support..."
                 )
             )
             if (rowId <= 0L) {
                 onStatusMessage("Could not start download.")
                 return@launch
             }
-            onStatusMessage("Downloading $initialName")
+            onDownloadStarted?.invoke(rowId, initialName)
+            if (onDownloadStarted == null) {
+                onStatusMessage("Downloading $initialName")
+            }
             launchManagedDownload(
                 context = appContext,
                 repository = repository,
                 downloadId = rowId,
-                request = request.copy(fileNameHint = initialName),
+                request = enrichedRequest.copy(fileNameHint = initialName),
                 resumeFromDisk = false,
                 onStatusMessage = onStatusMessage
             )
@@ -316,10 +328,10 @@ object DownloadManagerEngine {
 
     /**
      * Handles GeckoView WebResponse downloads.
-     * If the file is >= 2 MB on a standard http/https URL, attempts a parallel Range probe first
-     * (so large files accelerate across 4-8 threads), seamlessly falling back to streaming the
-     * live Gecko response body (with 128 KB buffer and exact session cookies) if Range/direct
-     * access is unavailable or the file is small.
+     * Always probes HTTP/HTTPS downloads (even if the initial 200 response omitted Accept-Ranges or
+     * Content-Length) using captured session cookies/Referer/UA so large files (>= 1 MB) genuinely
+     * engage 4-8 parallel HTTP Range workers. Falls back cleanly to streaming the live Gecko response
+     * body with an honest fallback reason when Range or direct access is unavailable.
      */
     fun startResponseDownload(
         context: Context,
@@ -327,6 +339,7 @@ object DownloadManagerEngine {
         response: WebResponse,
         referer: String = "",
         userAgent: String = "",
+        onDownloadStarted: ((downloadId: Long, fileName: String) -> Unit)? = null,
         onStatusMessage: (String) -> Unit
     ) {
         val appContext = context.applicationContext
@@ -362,6 +375,12 @@ object DownloadManagerEngine {
         val baseSanitized = UrlUtils.sanitizeFileName(dispositionName ?: urlName, contentType)
 
         engineScope.launch {
+            val captured = GeckoEngineManager.lookupRequestHeadersForDownload(response.uri)
+            val effectiveReferer = referer.ifBlank { captured?.referer.orEmpty() }
+            val effectiveUa = userAgent.ifBlank { captured?.userAgent.orEmpty() }
+                .ifBlank { GeckoEngineManager.getDefaultMobileUserAgent() }
+            val effectiveCookie = captured?.cookie.orEmpty()
+
             val existingNames = repository.getExistingDownloadFileNames()
             val fileName = deduplicateFileName(baseSanitized, existingNames)
 
@@ -374,7 +393,7 @@ object DownloadManagerEngine {
                         mimeType = contentType,
                         totalBytes = contentLength,
                         status = DownloadStatus.FAILED.name,
-                        referer = referer,
+                        referer = effectiveReferer,
                         errorMessage = "Not enough storage space to download $fileName."
                     )
                 )
@@ -398,23 +417,31 @@ object DownloadManagerEngine {
                     status = DownloadStatus.DOWNLOADING.name,
                     etag = etag,
                     lastModified = lastModified,
-                    referer = referer,
-                    supportsRange = responseSupportsRange
+                    referer = effectiveReferer,
+                    supportsRange = responseSupportsRange,
+                    connectionModeNote = "Checking multi-thread support..."
                 )
             )
-            onStatusMessage("Downloading $fileName")
+            onDownloadStarted?.invoke(rowId, fileName)
+            if (onDownloadStarted == null) {
+                onStatusMessage("Downloading $fileName")
+            }
 
-            // For large files whose server advertises Range support, try direct multi-thread Range download first.
-            if (UrlUtils.isHttpOrHttps(response.uri) &&
-                contentLength >= DEFAULT_MIN_PARALLEL_BYTES &&
-                responseSupportsRange
-            ) {
+            // Probe HTTP/HTTPS downloads >= 1 MB OR unknown size even when Accept-Ranges was omitted on 200 OK.
+            var singleStreamReason = when {
+                !UrlUtils.isHttpOrHttps(response.uri) -> "Single connection (non-HTTP stream)"
+                contentLength in 1L until DEFAULT_MIN_PARALLEL_BYTES -> "Single connection (file under 1 MB)"
+                else -> "Single connection (authenticated session stream)"
+            }
+            val shouldProbeParallel = UrlUtils.isHttpOrHttps(response.uri) &&
+                (contentLength >= DEFAULT_MIN_PARALLEL_BYTES || contentLength <= 0L)
+            if (shouldProbeParallel) {
                 val quickProbe = SafeUtils.safeCall(TAG, null) {
                     probeUrl(
                         url = response.uri,
-                        referer = referer,
-                        userAgent = userAgent.ifBlank { GeckoEngineManager.getDefaultMobileUserAgent() },
-                        cookieHeader = ""
+                        referer = effectiveReferer,
+                        userAgent = effectiveUa,
+                        cookieHeader = effectiveCookie
                     )
                 }
                 if (quickProbe != null && quickProbe.supportsRange && quickProbe.totalBytes >= DEFAULT_MIN_PARALLEL_BYTES) {
@@ -427,15 +454,36 @@ object DownloadManagerEngine {
                             url = quickProbe.finalUrl,
                             fileNameHint = fileName,
                             mimeTypeHint = contentType,
-                            referer = referer,
-                            userAgent = userAgent.ifBlank { GeckoEngineManager.getDefaultMobileUserAgent() }
+                            referer = effectiveReferer,
+                            userAgent = effectiveUa,
+                            cookieHeader = effectiveCookie
                         ),
                         resumeFromDisk = false,
                         onStatusMessage = onStatusMessage
                     )
                     return@launch
+                } else {
+                    singleStreamReason = when {
+                        quickProbe == null -> "Single connection (direct probe unavailable)"
+                        quickProbe.totalBytes in 1L until DEFAULT_MIN_PARALLEL_BYTES -> "Single connection (file under 1 MB)"
+                        !quickProbe.supportsRange -> "Single connection (server does not support Range)"
+                        else -> "Single connection (unknown file length)"
+                    }
                 }
             }
+
+            repository.updateDownloadConnectionModeNote(rowId, singleStreamReason)
+            publishLiveMetrics(
+                DownloadLiveMetrics(
+                    downloadId = rowId,
+                    bytesDownloaded = 0L,
+                    totalBytes = contentLength,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    activeThreads = 1,
+                    connectionModeNote = singleStreamReason
+                )
+            )
 
             // Otherwise stream the authenticated GeckoView response body cleanly through our staging/verification pipeline.
             val pauseFlag = AtomicBoolean(false)
@@ -451,6 +499,7 @@ object DownloadManagerEngine {
                         totalBytes = contentLength,
                         input = bodyStream,
                         partFile = partFile,
+                        connectionModeNote = singleStreamReason,
                         pauseFlag = pauseFlag,
                         cancelFlag = cancelFlag
                     )
@@ -769,6 +818,13 @@ object DownloadManagerEngine {
 
             var completed = false
             if (segments.isNotEmpty() && probe.supportsRange && probe.totalBytes > 0L) {
+                val plannedThreads = segments.count { !it.isComplete }.coerceAtLeast(1)
+                val parallelNote = if (plannedThreads > 1) {
+                    "$plannedThreads threads active"
+                } else {
+                    "Single connection (file under ${request.minParallelBytes / (1024L * 1024L).coerceAtLeast(1L)} MB)"
+                }
+                repository.updateDownloadConnectionModeNote(downloadId, parallelNote)
                 try {
                     runParallelSegmentedDownload(
                         context = context,
@@ -786,6 +842,8 @@ object DownloadManagerEngine {
                     completed = !pauseFlag.get() && !cancelFlag.get()
                 } catch (restart: RestartRequiredException) {
                     SafeUtils.safeLog(TAG, "Server changed file or ignored Range, restarting cleanly: ${restart.message}")
+                    val fallbackNote = "Single connection (server ignored Range)"
+                    repository.updateDownloadConnectionModeNote(downloadId, fallbackNote)
                     if (partFile.exists()) partFile.delete()
                     deleteStateFile(context, downloadId)
                     runSingleConnectionDownload(
@@ -799,6 +857,7 @@ object DownloadManagerEngine {
                         fileName = resolvedFileName,
                         totalBytes = probe.totalBytes,
                         partFile = partFile,
+                        connectionModeNote = fallbackNote,
                         pauseFlag = pauseFlag,
                         cancelFlag = cancelFlag
                     )
@@ -809,6 +868,8 @@ object DownloadManagerEngine {
                     }
                     // Safe fallback to single connection when parallel range fails repeatedly
                     SafeUtils.safeLog(TAG, "Parallel download failed, falling back to single stream", segErr)
+                    val fallbackNote = "Single connection (fallback after segment error)"
+                    repository.updateDownloadConnectionModeNote(downloadId, fallbackNote)
                     if (partFile.exists()) partFile.delete()
                     deleteStateFile(context, downloadId)
                     runSingleConnectionDownload(
@@ -822,6 +883,7 @@ object DownloadManagerEngine {
                         fileName = resolvedFileName,
                         totalBytes = probe.totalBytes,
                         partFile = partFile,
+                        connectionModeNote = fallbackNote,
                         pauseFlag = pauseFlag,
                         cancelFlag = cancelFlag
                     )
@@ -829,6 +891,12 @@ object DownloadManagerEngine {
                 }
             } else {
                 // Single connection download (small file or server does not support Range)
+                val singleReason = when {
+                    !probe.supportsRange -> "Single connection (server does not support Range)"
+                    probe.totalBytes <= 0L -> "Single connection (unknown file length)"
+                    else -> "Single connection (small file)"
+                }
+                repository.updateDownloadConnectionModeNote(downloadId, singleReason)
                 runSingleConnectionDownload(
                     context = context,
                     repository = repository,
@@ -840,6 +908,7 @@ object DownloadManagerEngine {
                     fileName = resolvedFileName,
                     totalBytes = probe.totalBytes,
                     partFile = partFile,
+                    connectionModeNote = singleReason,
                     pauseFlag = pauseFlag,
                     cancelFlag = cancelFlag
                 )
@@ -997,6 +1066,7 @@ object DownloadManagerEngine {
                                         lastSpeed.set(smoothed)
                                         val remaining = (probe.totalBytes - nowBytes).coerceAtLeast(0L)
                                         val eta = if (smoothed > 0L) remaining / smoothed else -1L
+                                        val liveModeNote = if (activeThreads > 1) "$activeThreads threads active" else "Single connection"
                                         publishLiveMetrics(
                                             DownloadLiveMetrics(
                                                 downloadId = downloadId,
@@ -1004,7 +1074,8 @@ object DownloadManagerEngine {
                                                 totalBytes = probe.totalBytes,
                                                 speedBytesPerSec = smoothed,
                                                 etaSeconds = eta,
-                                                activeThreads = activeThreads
+                                                activeThreads = activeThreads,
+                                                connectionModeNote = liveModeNote
                                             )
                                         )
                                         saveStateFile(context, downloadId, persistedState)
@@ -1150,6 +1221,7 @@ object DownloadManagerEngine {
         fileName: String,
         totalBytes: Long,
         partFile: File,
+        connectionModeNote: String = "Single connection",
         pauseFlag: AtomicBoolean,
         cancelFlag: AtomicBoolean
     ) {
@@ -1176,6 +1248,7 @@ object DownloadManagerEngine {
                 totalBytes = effectiveTotal,
                 input = conn.inputStream,
                 partFile = partFile,
+                connectionModeNote = connectionModeNote,
                 pauseFlag = pauseFlag,
                 cancelFlag = cancelFlag
             )
@@ -1192,6 +1265,7 @@ object DownloadManagerEngine {
         totalBytes: Long,
         input: InputStream,
         partFile: File,
+        connectionModeNote: String = "Single connection",
         pauseFlag: AtomicBoolean,
         cancelFlag: AtomicBoolean
     ) {
@@ -1229,7 +1303,8 @@ object DownloadManagerEngine {
                                 totalBytes = totalBytes,
                                 speedBytesPerSec = smoothedSpeed,
                                 etaSeconds = eta,
-                                activeThreads = 1
+                                activeThreads = 1,
+                                connectionModeNote = connectionModeNote
                             )
                         )
                         repository.updateDownloadProgress(downloadId, copied, totalBytes, DownloadStatus.DOWNLOADING, "", "")
@@ -1338,6 +1413,26 @@ object DownloadManagerEngine {
         )
     }
 
+    internal fun shouldForwardCookieOnHop(initialUrl: String, targetUrl: String): Boolean {
+        val initHost = com.example.core.PopupBlockerPolicy.canonicalSiteHost(initialUrl)
+        val hopHost = com.example.core.PopupBlockerPolicy.canonicalSiteHost(targetUrl)
+        if (initHost.isBlank() || hopHost.isBlank()) return false
+        if (initHost == hopHost || hopHost.endsWith(".$initHost") || initHost.endsWith(".$hopHost")) {
+            return true
+        }
+        return registrableSiteKey(initHost) == registrableSiteKey(hopHost)
+    }
+
+    private fun registrableSiteKey(host: String): String {
+        val parts = host.split('.').filter { it.isNotBlank() }
+        if (parts.size <= 2) return host
+        val secondLevel = parts[parts.size - 2]
+        val tld = parts.last()
+        val isCompoundTld = tld.length == 2 && secondLevel in setOf("co", "com", "org", "net", "gov", "edu", "ac")
+        val takeCount = if (isCompoundTld && parts.size >= 3) 3 else 2
+        return parts.takeLast(takeCount).joinToString(".")
+    }
+
     private fun openFollowingRedirects(
         initialUrl: String,
         method: String,
@@ -1348,6 +1443,7 @@ object DownloadManagerEngine {
     ): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
+            val sendCookie = cookieHeader.isNotBlank() && shouldForwardCookieOnHop(initialUrl, currentUrl)
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 instanceFollowRedirects = false
@@ -1358,7 +1454,7 @@ object DownloadManagerEngine {
                 setRequestProperty("Accept-Encoding", "identity")
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
-                if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+                if (sendCookie) setRequestProperty("Cookie", cookieHeader)
                 extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             val code = conn.responseCode
