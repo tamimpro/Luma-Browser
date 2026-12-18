@@ -22,6 +22,10 @@ object DarkWebsitePolicy {
             LumaThemeMode.DYNAMIC -> isSystemDark
             LumaThemeMode.DEEP_SPACE,
             LumaThemeMode.NEBULA,
+            LumaThemeMode.GALAXY,
+            LumaThemeMode.PLANET_SURFACE,
+            LumaThemeMode.DEEP_SPACE_STATION,
+            LumaThemeMode.AURORA_SKY,
             LumaThemeMode.AMOLED_BLACK -> true
         }
     }
@@ -83,7 +87,11 @@ object DarkWebsitePolicy {
         if (isPrivateMode) return "#120A1E"
         return when (themeMode) {
             LumaThemeMode.AMOLED_BLACK -> "#000000"
-            LumaThemeMode.NEBULA -> "#0F0B20"
+            LumaThemeMode.NEBULA -> "#0F081E"
+            LumaThemeMode.GALAXY -> "#090B1A"
+            LumaThemeMode.PLANET_SURFACE -> "#120C14"
+            LumaThemeMode.DEEP_SPACE_STATION -> "#071019"
+            LumaThemeMode.AURORA_SKY -> "#061217"
             else -> "#0B0F1E"
         }
     }
@@ -97,7 +105,11 @@ object DarkWebsitePolicy {
         if (isPrivateMode) return 0xFF120A1E.toInt()
         return when (themeMode) {
             LumaThemeMode.AMOLED_BLACK -> 0xFF000000.toInt()
-            LumaThemeMode.NEBULA -> 0xFF0F0B20.toInt()
+            LumaThemeMode.NEBULA -> 0xFF0F081E.toInt()
+            LumaThemeMode.GALAXY -> 0xFF090B1A.toInt()
+            LumaThemeMode.PLANET_SURFACE -> 0xFF120C14.toInt()
+            LumaThemeMode.DEEP_SPACE_STATION -> 0xFF071019.toInt()
+            LumaThemeMode.AURORA_SKY -> 0xFF061217.toInt()
             else -> 0xFF0B0F1E.toInt()
         }
     }

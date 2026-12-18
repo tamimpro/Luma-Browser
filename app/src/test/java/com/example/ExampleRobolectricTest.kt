@@ -48,8 +48,8 @@ class ExampleRobolectricTest {
     @Test
     fun `default mobile user agent matches Firefox GeckoView without custom app tokens`() {
         val ua = GeckoEngineManager.getDefaultMobileUserAgent()
-        assertTrue("Unexpected UA: $ua", ua.contains("Mobile; rv:147.0"))
-        assertTrue("Unexpected UA: $ua", ua.contains("Gecko/147.0 Firefox/147.0"))
+        assertTrue("Unexpected UA: $ua", ua.contains("Mobile; rv:162.0"))
+        assertTrue("Unexpected UA: $ua", ua.contains("Gecko/162.0 Firefox/162.0"))
         assertFalse(ua.contains("LumaBrowser"))
         assertFalse(ua.contains("Headless"))
     }

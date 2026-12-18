@@ -538,18 +538,24 @@ fun FloatingAddressBar(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!addressBarState.isEditing) {
-                                val displaySource = if (tab == null || tab.isHomepage) {
+                                val committedUrl = if (tab == null || tab.isHomepage) {
                                     ""
                                 } else {
-                                    tab.url.ifBlank { addressBarState.displayUrl }
+                                    UrlUtils.stripUserinfo(tab.url)
                                 }
-                                val onLoadedPage = tab != null && !tab.isHomepage && displaySource.isNotBlank()
+                                val isPendingFromBlank = tab != null && !tab.isHomepage &&
+                                    committedUrl.isBlank() && !tab.pendingUrl.isNullOrBlank()
+                                val onLoadedPage = tab != null && !tab.isHomepage && committedUrl.isNotBlank()
                                 if (onLoadedPage) {
                                     val effectiveSecurity = when {
-                                        tab.securityState == PageSecurityState.SECURE -> PageSecurityState.SECURE
-                                        tab.securityState == PageSecurityState.INSECURE_WARNING -> PageSecurityState.INSECURE_WARNING
-                                        displaySource.startsWith("http://", ignoreCase = true) && !tab.isLoading -> PageSecurityState.INSECURE_WARNING
-                                        displaySource.startsWith("ftp://", ignoreCase = true) && !tab.isLoading -> PageSecurityState.INSECURE_WARNING
+                                        tab.securityState == PageSecurityState.SECURE && !tab.hasMixedContentWarning ->
+                                            PageSecurityState.SECURE
+                                        tab.securityState == PageSecurityState.INSECURE_WARNING || tab.hasMixedContentWarning ->
+                                            PageSecurityState.INSECURE_WARNING
+                                        committedUrl.startsWith("http://", ignoreCase = true) && !tab.isLoading ->
+                                            PageSecurityState.INSECURE_WARNING
+                                        committedUrl.startsWith("ftp://", ignoreCase = true) && !tab.isLoading ->
+                                            PageSecurityState.INSECURE_WARNING
                                         else -> PageSecurityState.LOADING_NEUTRAL
                                     }
                                     val securityIcon = when (effectiveSecurity) {
@@ -563,9 +569,9 @@ fun FloatingAddressBar(
                                         PageSecurityState.LOADING_NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                     val securityDesc = when (effectiveSecurity) {
-                                        PageSecurityState.SECURE -> "Secure connection and site info"
-                                        PageSecurityState.INSECURE_WARNING -> "Unencrypted connection warning and site info"
-                                        PageSecurityState.LOADING_NEUTRAL -> "Loading connection status and site info"
+                                        PageSecurityState.SECURE -> "Secure connection and certificate info"
+                                        PageSecurityState.INSECURE_WARNING -> "Unencrypted or warning connection info"
+                                        PageSecurityState.LOADING_NEUTRAL -> "Connection status and site info"
                                     }
                                     Box(
                                         modifier = Modifier
@@ -590,10 +596,25 @@ fun FloatingAddressBar(
                                                     text = tab.blockedTrackersCount.coerceAtMost(99).toString(),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Bold
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.testTag("toolbar_tracker_count")
                                                 )
                                             }
                                         }
+                                    }
+                                } else if (isPendingFromBlank) {
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 36.dp, minHeight = 44.dp)
+                                            .padding(horizontal = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Public,
+                                            contentDescription = "Loading page",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 } else {
                                     Icon(
@@ -605,7 +626,18 @@ fun FloatingAddressBar(
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
 
-                                if (!onLoadedPage) {
+                                if (isPendingFromBlank) {
+                                    Text(
+                                        text = "Loading…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("address_bar_loading_neutral")
+                                    )
+                                } else if (!onLoadedPage) {
                                     Text(
                                         text = "Search or enter address",
                                         style = MaterialTheme.typography.bodyMedium,
@@ -615,43 +647,58 @@ fun FloatingAddressBar(
                                         modifier = Modifier.weight(1f)
                                     )
                                 } else {
-                                    val formatted = remember(displaySource) {
-                                        UrlUtils.formatDisplayUrl(displaySource)
+                                    val split = remember(committedUrl) {
+                                        UrlUtils.splitHostForDisplay(committedUrl)
                                     }
                                     val hostColor = MaterialTheme.colorScheme.onSurface
+                                    val subColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                                     val pathColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                                     val schemeWarningColor = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                                    val annotatedUrl = remember(formatted, hostColor, pathColor, schemeWarningColor) {
-                                        buildAnnotatedString {
-                                            if (formatted.schemePrefix.isNotEmpty()) {
-                                                withStyle(SpanStyle(color = schemeWarningColor)) {
-                                                    append(formatted.schemePrefix)
-                                                }
-                                            }
-                                            withStyle(
-                                                SpanStyle(
-                                                    color = hostColor,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            ) {
-                                                append(formatted.hostPart)
-                                            }
-                                            if (formatted.restPart.isNotEmpty()) {
-                                                withStyle(SpanStyle(color = pathColor)) {
-                                                    append(formatted.restPart)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = annotatedUrl,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    Row(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .testTag("address_bar_display_url")
-                                    )
+                                            .testTag("address_bar_display_url"),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (split.schemePrefix.isNotEmpty()) {
+                                            Text(
+                                                text = split.schemePrefix,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = schemeWarningColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        if (split.subdomainPrefix.isNotEmpty()) {
+                                            Text(
+                                                text = split.subdomainPrefix,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = subColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                        }
+                                        Text(
+                                            text = split.registrableDomain.ifBlank { split.fullHost },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = hostColor,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.testTag("address_bar_registrable_domain")
+                                        )
+                                        if (split.pathAndQuery.isNotEmpty()) {
+                                            Text(
+                                                text = split.pathAndQuery,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = pathColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                        }
+                                    }
                                 }
 
                                 if (tab != null && !tab.isHomepage) {

@@ -16,6 +16,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.core.BrowserSettings
 import com.example.core.DohProvider
 import com.example.core.LumaThemeMode
+import com.example.core.PermissionDefaultMode
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
 import com.example.core.SearchEngine
@@ -61,6 +62,10 @@ class SettingsStore(context: Context) {
         val REMEMBERED_REDIRECT_AD_DOMAINS = stringSetPreferencesKey("remembered_redirect_ad_domains")
         val REMEMBERED_DOH_PROVIDERS = stringSetPreferencesKey("remembered_doh_providers")
         val FORCE_DARK_DISABLED_HOSTS = stringSetPreferencesKey("force_dark_disabled_hosts")
+        val PERM_DEFAULT_LOCATION = stringPreferencesKey("perm_default_location")
+        val PERM_DEFAULT_CAMERA = stringPreferencesKey("perm_default_camera")
+        val PERM_DEFAULT_MICROPHONE = stringPreferencesKey("perm_default_microphone")
+        val PERM_DEFAULT_NOTIFICATIONS = stringPreferencesKey("perm_default_notifications")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -86,7 +91,11 @@ class SettingsStore(context: Context) {
                 themeMode = LumaThemeMode.fromId(prefs[Keys.THEME_MODE]),
                 defaultTextZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
                 entryUpdatePromptsEnabled = prefs[Keys.ENTRY_UPDATE_PROMPTS_ENABLED] ?: true,
-                forceDarkDisabledHosts = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet()
+                forceDarkDisabledHosts = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet(),
+                locationPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_LOCATION]),
+                cameraPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_CAMERA]),
+                microphonePermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_MICROPHONE]),
+                notificationsPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_NOTIFICATIONS])
             )
         }
 
@@ -232,6 +241,20 @@ class SettingsStore(context: Context) {
             val current = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet()
             prefs[Keys.FORCE_DARK_DISABLED_HOSTS] = com.example.core.DarkWebsitePolicy
                 .withHostForceDarkDisabled(current, canonical, disabled)
+        }
+    }
+
+    suspend fun setPermissionDefault(
+        type: SitePermissionType,
+        mode: PermissionDefaultMode
+    ) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { prefs ->
+            when (type) {
+                SitePermissionType.LOCATION -> prefs[Keys.PERM_DEFAULT_LOCATION] = mode.id
+                SitePermissionType.CAMERA -> prefs[Keys.PERM_DEFAULT_CAMERA] = mode.id
+                SitePermissionType.MICROPHONE -> prefs[Keys.PERM_DEFAULT_MICROPHONE] = mode.id
+                SitePermissionType.NOTIFICATIONS -> prefs[Keys.PERM_DEFAULT_NOTIFICATIONS] = mode.id
+            }
         }
     }
 }

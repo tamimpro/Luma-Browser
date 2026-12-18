@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
@@ -78,6 +79,7 @@ import com.example.core.BrowserSettings
 import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
 import com.example.core.LumaThemeMode
+import com.example.core.PermissionDefaultMode
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SearchEngine
@@ -91,8 +93,14 @@ import com.example.ui.components.LumaMotion
 import com.example.ui.components.StarlightPulseDot
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberReducedMotion
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import com.example.ui.theme.LumaBrandNavy
 import com.example.ui.theme.LumaSpace
+import com.example.ui.theme.artworkDrawableRes
+import com.example.ui.theme.previewAccentColor
+import com.example.ui.theme.previewBackgroundColor
+import com.example.ui.theme.previewSecondaryColor
 import com.example.update.AppUpdateState
 import com.example.update.AppUpdater
 import kotlin.math.roundToInt
@@ -114,6 +122,7 @@ fun SettingsScreen(
     onToggleSitePermission: (host: String, typeName: String, granted: Boolean) -> Unit,
     onDeleteSitePermission: (host: String, typeName: String) -> Unit,
     onClearSitePermissions: () -> Unit,
+    onSetPermissionDefault: (SitePermissionType, PermissionDefaultMode) -> Unit = { _, _ -> },
     onUpsertSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onDeleteSiteControl: (host: String) -> Unit = {},
     onToggleSiteForceDark: (host: String, disabled: Boolean) -> Unit = { _, _ -> },
@@ -215,7 +224,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("HTTPS-Only Mode", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Upgrades HTTP connections to HTTPS and warns before falling back.",
+                                text = "Upgrades HTTP connections to HTTPS and blocks active mixed content on HTTPS pages.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -225,6 +234,140 @@ fun SettingsScreen(
                             checked = settings.httpsOnlyEnabled,
                             onCheckedChange = onSetHttpsOnly
                         )
+                    }
+                }
+            }
+
+            item {
+                SettingsSectionCard(
+                    title = "Site Permission Defaults",
+                    icon = Icons.Rounded.VerifiedUser
+                ) {
+                    Text(
+                        text = "Choose how websites request sensitive permissions by default. Individual per-site decisions override these defaults.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val configurablePermissions = remember {
+                        listOf(
+                            SitePermissionType.LOCATION,
+                            SitePermissionType.CAMERA,
+                            SitePermissionType.MICROPHONE,
+                            SitePermissionType.NOTIFICATIONS
+                        )
+                    }
+                    configurablePermissions.forEachIndexed { idx, permType ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                            )
+                        }
+                        val selectedMode = settings.permissionDefaultFor(permType)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = permType.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                PermissionDefaultMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = selectedMode == mode,
+                                        onClick = { onSetPermissionDefault(permType, mode) },
+                                        label = { Text(mode.label) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("perm_default_${permType.name.lowercase()}_${mode.id}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Remembered per-site decisions (${sitePermissions.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (sitePermissions.isNotEmpty()) {
+                            TextButton(
+                                onClick = onClearSitePermissions,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("clear_all_site_permissions_button")
+                            ) {
+                                Text("Clear all")
+                            }
+                        }
+                    }
+
+                    if (sitePermissions.isEmpty()) {
+                        Text(
+                            text = "No per-site decisions remembered yet. When you check \"Remember this decision\" on a permission prompt, it appears here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        sitePermissions.forEach { perm ->
+                            val typeLabel = runCatching {
+                                SitePermissionType.valueOf(perm.permissionType).label
+                            }.getOrDefault(perm.permissionType)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = perm.host,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$typeLabel • ${if (perm.granted) "Allowed" else "Blocked"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = perm.granted,
+                                    onCheckedChange = { granted ->
+                                        onToggleSitePermission(perm.host, perm.permissionType, granted)
+                                    }
+                                )
+                                IconButton(
+                                    onClick = { onDeleteSitePermission(perm.host, perm.permissionType) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("delete_site_perm_${perm.host}_${perm.permissionType}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Remove remembered permission"
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -491,7 +634,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Dns
                 ) {
                     Text(
-                        text = "DoH-only mode with IP bootstrap and Encrypted Client Hello (ECH) is active while DoH is enabled. If one DoH server fails, LumaBrowser retries an alternate DoH server instead of silently leaking to ISP DNS. Local network addresses (192.168.x.x, 10.x.x.x, localhost, .local) bypass DoH so local servers and FTP work directly. DoH and ECH protect DNS and SNI lookups, not your IP address.",
+                        text = "DoH-only mode with IP bootstrap is active while DoH is enabled. Encrypted Client Hello (ECH) is active when DoH is enabled and the site supports it. If DoH fails, LumaBrowser retries an alternate DoH server and never silently falls back to ISP DNS. Local network addresses (192.168.x.x, 10.x.x.x, localhost, .local) bypass DoH so local servers and FTP work directly. DoH and ECH protect DNS and SNI lookups, not your IP address.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -542,27 +685,38 @@ fun SettingsScreen(
                     title = "Theme & Text Size",
                     icon = Icons.Rounded.Palette
                 ) {
-                    LumaThemeMode.entries.forEach { mode ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectTheme(mode) }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.themeMode == mode,
-                                onClick = { onSelectTheme(mode) }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(mode.displayName, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Dark themes automatically load websites in dark mode (native dark mode first, then smart dark styling on light pages without inverting photos or videos). Light theme keeps websites light.",
+                        text = "Cosmic artwork themes",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val artworkThemes = remember {
+                        LumaThemeMode.entries.filter { it.hasArtwork }
+                    }
+                    val classicThemes = remember {
+                        LumaThemeMode.entries.filter { !it.hasArtwork }
+                    }
+                    ThemePreviewGrid(
+                        modes = artworkThemes,
+                        selectedMode = settings.themeMode,
+                        onSelectTheme = onSelectTheme
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Classic & system themes",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ThemePreviewGrid(
+                        modes = classicThemes,
+                        selectedMode = settings.themeMode,
+                        onSelectTheme = onSelectTheme
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Dark and artwork themes automatically load websites in dark mode (native dark mode first, then smart dark styling on light pages without inverting photos or videos). Lunar Light keeps websites light.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -910,6 +1064,171 @@ fun SettingsScreen(
                 ) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun ThemePreviewGrid(
+    modes: List<LumaThemeMode>,
+    selectedMode: LumaThemeMode,
+    onSelectTheme: (LumaThemeMode) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        modes.chunked(2).forEach { rowModes ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowModes.forEach { mode ->
+                    ThemePreviewCard(
+                        mode = mode,
+                        selected = selectedMode == mode,
+                        onClick = { onSelectTheme(mode) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (rowModes.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemePreviewCard(
+    mode: LumaThemeMode,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val artworkRes = mode.artworkDrawableRes()
+    val accent = mode.previewAccentColor()
+    val secondary = mode.previewSecondaryColor()
+    val bg = mode.previewBackgroundColor()
+    val isLightPreview = mode == LumaThemeMode.LUNAR_LIGHT
+    val titleColor = if (isLightPreview) Color(0xFF10172A) else Color(0xFFF4F6FD)
+    val subtitleColor = if (isLightPreview) Color(0xFF475569) else Color(0xFFD0D8EC)
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+        ),
+        colors = CardDefaults.cardColors(containerColor = bg),
+        modifier = modifier
+            .height(if (artworkRes != null) 132.dp else 94.dp)
+            .pressScale(interaction, 0.97f)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+            .testTag("theme_card_${mode.id}")
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (artworkRes != null) {
+                Image(
+                    painter = painterResource(id = artworkRes),
+                    contentDescription = mode.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.14f),
+                                    Color.Black.copy(alpha = 0.24f),
+                                    bg.copy(alpha = 0.90f)
+                                )
+                            )
+                        )
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    bg,
+                                    accent.copy(alpha = if (isLightPreview) 0.18f else 0.24f)
+                                )
+                            )
+                        )
+                )
+            }
+
+            // Accent swatch dots at top-start
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(secondary)
+                )
+            }
+
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected theme",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = mode.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = mode.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

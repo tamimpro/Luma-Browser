@@ -67,6 +67,11 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -108,8 +113,10 @@ import androidx.lifecycle.lifecycleScope
 import com.example.core.DisplayRefreshRateController
 import com.example.core.FullscreenEffect
 import com.example.core.FullscreenStateMachine
+import com.example.core.PageSecurityState
 import com.example.core.PopupBlockerPolicy
 import com.example.core.SafeUtils
+import com.example.core.UrlUtils
 import com.example.data.ShortcutEntity
 import com.example.engine.AndroidPermRequest
 import com.example.engine.DownloadNotificationHelper
@@ -868,14 +875,14 @@ private fun LumaBrowserRoot(
                         )
                     }
 
-                    // Keep Tab Switcher & Menu reachable in <= 2 taps even while bottom chrome is hidden on scroll
+                    // When toolbar collapses on scroll, keep a compact host + lock bar visible at all times
+                    // (1 tap or swipe up restores full toolbar) alongside Tab Switcher & Menu.
                     val showCollapsedUtility = !showBottomChrome &&
                         !fullscreenState.isFullscreen &&
                         !isInPipMode &&
                         activePanel == ActivePanel.None &&
                         activeTab != null &&
                         !activeTab.isHomepage
-                    // Compact non-blocking bottom-center handle to reveal URL bar on tap or upward swipe
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showCollapsedUtility,
                         enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
@@ -884,74 +891,144 @@ private fun LumaBrowserRoot(
                             slideOutVertically(LumaMotion.spec(reducedMotion, 140)) { it / 2 },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(bottom = 12.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-                            tonalElevation = 5.dp,
-                            shadowElevation = 5.dp,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(CircleShape)
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.78f),
-                                    CircleShape
-                                )
-                                .pointerInput(Unit) {
-                                    detectVerticalDragGestures { _, dragAmount ->
-                                        if (dragAmount < -8f) {
-                                            viewModel.onBottomEdgeRevealAddressBar()
+                        val tabForBar = activeTab
+                        val committedUrl = if (tabForBar != null) UrlUtils.stripUserinfo(tabForBar.url) else ""
+                        val hasCommitted = committedUrl.isNotBlank()
+                        val effectiveSec = when {
+                            !hasCommitted -> PageSecurityState.LOADING_NEUTRAL
+                            tabForBar?.securityState == PageSecurityState.SECURE && tabForBar.hasMixedContentWarning == false ->
+                                PageSecurityState.SECURE
+                            tabForBar?.securityState == PageSecurityState.INSECURE_WARNING || tabForBar?.hasMixedContentWarning == true ->
+                                PageSecurityState.INSECURE_WARNING
+                            committedUrl.startsWith("http://", ignoreCase = true) && tabForBar?.isLoading != true ->
+                                PageSecurityState.INSECURE_WARNING
+                            else -> PageSecurityState.LOADING_NEUTRAL
+                        }
+                        val compactSecIcon = when (effectiveSec) {
+                            PageSecurityState.SECURE -> Icons.Rounded.Lock
+                            PageSecurityState.INSECURE_WARNING -> Icons.Rounded.WarningAmber
+                            PageSecurityState.LOADING_NEUTRAL -> Icons.Rounded.Public
+                        }
+                        val compactSecTint = when (effectiveSec) {
+                            PageSecurityState.SECURE -> MaterialTheme.colorScheme.primary
+                            PageSecurityState.INSECURE_WARNING -> MaterialTheme.colorScheme.error
+                            PageSecurityState.LOADING_NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val splitHost = remember(committedUrl) {
+                            if (hasCommitted) UrlUtils.splitHostForDisplay(committedUrl) else null
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                tonalElevation = 6.dp,
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
+                                        CircleShape
+                                    )
+                                    .pointerInput(Unit) {
+                                        detectVerticalDragGestures { _, dragAmount ->
+                                            if (dragAmount < -8f) {
+                                                viewModel.onBottomEdgeRevealAddressBar()
+                                            }
                                         }
                                     }
-                                }
-                                .clickable { viewModel.onBottomEdgeRevealAddressBar() }
-                                .testTag("bottom_edge_reveal_bar")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clickable { viewModel.onBottomEdgeRevealAddressBar() }
+                                    .testTag("collapsed_host_lock_bar")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = "Show address bar",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = compactSecIcon,
+                                        contentDescription = when (effectiveSec) {
+                                            PageSecurityState.SECURE -> "Secure connection"
+                                            PageSecurityState.INSECURE_WARNING -> "Unencrypted connection warning"
+                                            PageSecurityState.LOADING_NEUTRAL -> "Loading connection"
+                                        },
+                                        tint = compactSecTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    if (!hasCommitted || splitHost == null) {
+                                        Text(
+                                            text = "Loading…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (splitHost.subdomainPrefix.isNotEmpty()) {
+                                                Text(
+                                                    text = splitHost.subdomainPrefix,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            }
+                                            Text(
+                                                text = splitHost.registrableDomain.ifBlank { splitHost.fullHost },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = "Restore full address bar",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
-                        }
-                    }
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showCollapsedUtility,
-                        enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
-                            scaleIn(initialScale = 0.88f, animationSpec = LumaMotion.spec(reducedMotion, 180)),
-                        exit = fadeOut(LumaMotion.spec(reducedMotion, 140)) +
-                            scaleOut(targetScale = 0.88f, animationSpec = LumaMotion.spec(reducedMotion, 140)),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .navigationBarsPadding()
-                            .padding(end = 12.dp, bottom = 12.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            tonalElevation = 6.dp,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
-                                CircleShape
-                            )
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TabCountPillButton(
-                                    count = tabCountInMode,
-                                    onClick = { viewModel.setActivePanel(ActivePanel.TabSwitcher()) }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                tonalElevation = 6.dp,
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
+                                    CircleShape
                                 )
-                                MenuChromeButton(onClick = { showMenuSheet = true })
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TabCountPillButton(
+                                        count = tabCountInMode,
+                                        onClick = { viewModel.setActivePanel(ActivePanel.TabSwitcher()) }
+                                    )
+                                    MenuChromeButton(onClick = { showMenuSheet = true })
+                                }
                             }
                         }
                     }
@@ -1387,6 +1464,9 @@ private fun LumaBrowserRoot(
                                 viewModel.setForceDarkDisabledForSite(host, disabled)
                             },
                             onSetTextZoom = { viewModel.setTextZoom(it) },
+                            onSetPermissionDefault = { type, mode ->
+                                viewModel.setPermissionDefault(type, mode)
+                            },
                             onToggleSitePermission = { host, type, granted ->
                                 viewModel.setRememberedSitePermission(host, type, granted)
                             },
@@ -1471,11 +1551,12 @@ private fun LumaBrowserRoot(
 
     // Sheets & Dialogs
     if (showShieldDialog) {
-        val currentRule = activeTab?.takeIf { !it.isHomepage }?.let { viewModel.siteRuleForUrl(it.url) }
+        val currentRule = activeTab?.takeIf { it.hasCommittedPage }?.let { viewModel.siteRuleForUrl(it.url) }
         SiteShieldDialog(
             tab = activeTab,
             settings = settings,
             siteRule = currentRule,
+            onCopyUrl = { text -> viewModel.copyToClipboard(text, "Copied") },
             onUpdateSiteControl = { host, cookies, tracking, desktop ->
                 viewModel.upsertSiteControl(host, cookies, tracking, desktop)
             },
@@ -1539,10 +1620,11 @@ private fun LumaBrowserRoot(
                 }
             },
             onCopyLink = {
-                if (activeTab != null && !activeTab.isHomepage) {
-                    viewModel.copyToClipboard(activeTab.url)
+                if (activeTab != null && activeTab.hasCommittedPage) {
+                    viewModel.copyToClipboard(UrlUtils.stripUserinfo(activeTab.url))
                 }
             },
+            onOpenShield = { showShieldDialog = true },
             hasUpdateBadge = updateState is AppUpdateState.Available || updateState is AppUpdateState.ReadyToInstall,
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
         )

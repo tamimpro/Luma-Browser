@@ -36,16 +36,30 @@ const DEFAULT_AD_DOMAINS = [
   "1xbet.com", "1win.pro", "1win.xyz", "melbet.com", "mostbet.com", "betwinner.com",
   "linebet.com", "pin-up.bet", "pin-up.casino", "parimatch.com", "glorycasino.com",
   "jeetbuzz.com", "baji999.live", "mcwcasino.com", "babu88.com", "krikya.com",
-  "nagad88.com", "crickex.com", "marvelbet.com"
+  "nagad88.com", "crickex.com", "marvelbet.com",
+  "adroll.com", "bidswitch.net", "indexww.com", "contextweb.com", "turn.com",
+  "rlcdn.com", "quantserve.com", "revjet.com", "outbrainimg.com", "taboolasyndication.com",
+  "adblade.com", "adcolony.com", "unityads.unity3d.com", "vungle.com", "applovin.com",
+  "chartboost.com", "inmobi.com", "smaato.net", "mobfox.com", "tapjoy.com",
+  "mopub.com", "admob.com", "ads.yahoo.com", "adtech.de", "adtechus.com",
+  "advertising.com", "zemanta.com", "dianomi.com", "nativo.com", "plista.com",
+  "ligatus.com", "adtrue.com", "yllix.com", "bidvertiser.com", "a-ads.com",
+  "coinzilla.com", "bitmedia.io", "trafficstars.com", "trafficfactory.biz",
+  "adspyglass.com", "plugrush.com", "ero-advertising.com", "dtscout.com",
+  "onclickalgo.com", "onclasrv.com", "acint.net", "ad-delivery.net",
+  "clksite.com", "clkrev.com", "go2cloud.org", "offerimage.com"
 ];
 
 const DEFAULT_PATH_MARKERS = [
-  "/afu.php", "/popunder", "/clickunder", "/adclick", "/ad_redirect",
-  "/offer/redirect", "/fake-player", "/download-now-ad", "/inpage-push",
-  "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
+  "/afu.php", "/popunder", "/pop-under", "/pop_under", "/clickunder", "/click-under", "/click_under",
+  "/adclick", "/ad_redirect", "/offer/redirect", "/fake-player", "/download-now-ad",
+  "/inpage-push", "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
   "/social-bar", "/socialbar", "/anchor-ad", "/sticky-ad", "/floating-ad",
-  "/corner-ad", "/slider-ad", "/vignette-ad", "/sw-check-permissions",
-  "/ntfc.php", "/pfe/current/", "/invoke.js", "/pagead/js/adsbygoogle",
+  "/corner-ad", "/slider-ad", "/vignette-ad", "/interstitial-ad", "/interstitial_ad",
+  "/banner-ad", "/banner_ad", "/ad-banner", "/ad_banner", "/ad-overlay", "/ad_overlay",
+  "/ad-slot", "/ad_slot", "/pause-ad", "/pause_ad", "/video-ad", "/video_ad",
+  "/sw-check-permissions", "/ntfc.php", "/pfe/current/", "/invoke.js",
+  "/popunder.js", "/pop.js", "/adframe", "/pagead/js/adsbygoogle",
   "/pagead/managed/js/adsense", "/tag/js/gpt.js", "/gpt/pubads_impl", "/apstag.js"
 ];
 
@@ -56,10 +70,14 @@ const DEFAULT_QUERY_KEYS = [
 
 const DEFAULT_VIDEO_AD_DOMAINS = [
   "imasdk.googleapis.com", "pubads.g.doubleclick.net", "securepubads.g.doubleclick.net",
-  "fwmrm.net", "springserve.com", "spotxchange.com", "spotx.tv", "innovid.com",
-  "flashtalking.com", "tremorhub.com", "connatix.com", "aniview.com", "vidazoo.com",
-  "vidoomy.com", "lkqd.net", "adap.tv", "vast.exoclick.com", "syndication.exosrv.com",
-  "adserver.juicyads.com", "ads.trafficjunky.net", "a.magsrv.com", "s.magsrv.com"
+  "ad.doubleclick.net", "s0.2mdn.net", "fwmrm.net", "v.fwmrm.net", "freewheel.tv",
+  "springserve.com", "vid.springserve.com", "spotxchange.com", "spotx.tv", "innovid.com",
+  "flashtalking.com", "tremorhub.com", "tremorvideo.com", "telaria.com", "stickyadstv.com",
+  "connatix.com", "aniview.com", "vidazoo.com", "vidoomy.com", "lkqd.net", "adap.tv",
+  "yumenetworks.com", "brightroll.com", "btrll.com", "vast.exoclick.com",
+  "syndication.exosrv.com", "syndication.realsrv.com", "a.realsrv.com", "a.exdynsrv.com",
+  "adserver.juicyads.com", "ads.trafficjunky.net", "a.magsrv.com", "s.magsrv.com",
+  "ad.vdo.ai", "hbopenbid.pubmatic.com", "prebid.adnxs.com", "fastlane.rubiconproject.com"
 ];
 
 const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com"];
@@ -79,8 +97,8 @@ const MEDIA_RANGE_QUERY_RE = /(?:^|[?&])(range|bytestart|byteend)=/i;
 // Real downloadable files on non-ad hosts must never be blocked.
 const DOWNLOAD_FILE_EXT_RE = /\.(apk|apks|xapk|zip|rar|7z|tar|gz|tgz|bz2|xz|pdf|epub|doc|docx|xls|xlsx|ppt|pptx|csv|iso|img|dmg|exe|msi|deb|rpm)(\?|#|$)/i;
 
-// Video ad tag patterns (IMA SDK, VAST/VMAP/VPAID, preroll/midroll).
-const VIDEO_AD_TAG_RE = /(\/(?:ima3\.js|vast(?:\.xml|\.php|\/|$)|vmap(?:\.xml|\/|$)|vpaid|preroll|midroll|postroll|adtag|gampad\/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)/i;
+// Video ad tag patterns (IMA SDK, VAST/VMAP/VPAID, preroll/midroll/pause-ad).
+const VIDEO_AD_TAG_RE = /(\/(?:ima3\.js|vast(?:\.xml|\.php|\/|_tag|$)|vmap(?:\.xml|\/|$)|vpaid|preroll|midroll|postroll|pause[-_]?ad|adtag|gampad\/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)/i;
 
 let adDomainSet = new Set(DEFAULT_AD_DOMAINS);
 let videoAdDomainSet = new Set(DEFAULT_VIDEO_AD_DOMAINS);
@@ -88,6 +106,7 @@ let pathMarkers = DEFAULT_PATH_MARKERS.slice();
 let queryKeys = DEFAULT_QUERY_KEYS.slice();
 let adBlockGlobalEnabled = true;
 let disabledSiteHosts = new Set();
+let rememberedAdDomainsBySite = new Map();
 let darkModeEnabled = true;
 let forceDarkDisabledHosts = new Set();
 let nativePort = null;
@@ -202,6 +221,30 @@ function isBlockedAdRequestUrl(url) {
   return false;
 }
 
+function getRememberedAdDomainsForSite(pageHost) {
+  if (!pageHost || rememberedAdDomainsBySite.size === 0) return [];
+  const canon = canonicalHost(pageHost);
+  const collected = new Set();
+  const direct = rememberedAdDomainsBySite.get(canon);
+  if (direct) direct.forEach((d) => collected.add(d));
+  let idx = canon.indexOf(".");
+  while (idx !== -1) {
+    const suffix = canon.slice(idx + 1);
+    const parentSet = rememberedAdDomainsBySite.get(suffix);
+    if (parentSet) parentSet.forEach((d) => collected.add(d));
+    idx = canon.indexOf(".", idx + 1);
+  }
+  return Array.from(collected);
+}
+
+function isRememberedAdHostForSite(pageHost, reqHost) {
+  if (!pageHost || !reqHost || rememberedAdDomainsBySite.size === 0) return false;
+  const remembered = getRememberedAdDomainsForSite(pageHost);
+  if (remembered.length === 0) return false;
+  const rememberedSet = new Set(remembered);
+  return hostMatchesSet(canonicalHost(reqHost), rememberedSet) || hostMatchesSet(reqHost, rememberedSet);
+}
+
 function applyPrivacyConfig(msg) {
   try {
     if (typeof msg.webRtcEnabled === "boolean" && browser.privacy && browser.privacy.network) {
@@ -221,19 +264,42 @@ function applyPrivacyConfig(msg) {
       adBlockGlobalEnabled = msg.adBlockEnabled;
     }
     if (Array.isArray(msg.adDomains) && msg.adDomains.length > 0) {
-      adDomainSet = new Set(msg.adDomains.map((d) => String(d).toLowerCase()));
+      adDomainSet = new Set(DEFAULT_AD_DOMAINS.concat(msg.adDomains.map((d) => String(d).toLowerCase())));
     }
     if (Array.isArray(msg.videoAdDomains) && msg.videoAdDomains.length > 0) {
-      videoAdDomainSet = new Set(msg.videoAdDomains.map((d) => String(d).toLowerCase()));
+      videoAdDomainSet = new Set(DEFAULT_VIDEO_AD_DOMAINS.concat(msg.videoAdDomains.map((d) => String(d).toLowerCase())));
     }
     if (Array.isArray(msg.pathMarkers) && msg.pathMarkers.length > 0) {
-      pathMarkers = msg.pathMarkers.map((m) => String(m).toLowerCase());
+      pathMarkers = Array.from(new Set(DEFAULT_PATH_MARKERS.concat(msg.pathMarkers.map((m) => String(m).toLowerCase()))));
     }
     if (Array.isArray(msg.queryKeys) && msg.queryKeys.length > 0) {
       queryKeys = msg.queryKeys.map((k) => String(k).toLowerCase());
     }
     if (Array.isArray(msg.disabledAdHosts)) {
       disabledSiteHosts = new Set(msg.disabledAdHosts.map((h) => canonicalHost(String(h))));
+    }
+    if (Array.isArray(msg.rememberedAdDomainsBySite)) {
+      const nextMap = new Map();
+      for (let i = 0; i < msg.rememberedAdDomainsBySite.length; i++) {
+        const entry = String(msg.rememberedAdDomainsBySite[i] || "");
+        const sep = entry.indexOf("|");
+        if (sep <= 0 || sep >= entry.length - 1) continue;
+        const site = canonicalHost(entry.slice(0, sep));
+        const adHost = canonicalHost(entry.slice(sep + 1));
+        if (!site || !adHost || site === adHost) continue;
+        if (GOOGLE_ALLOWLIST.has(adHost) || isYoutubeHost(adHost) || hostMatchesSet(adHost, CONSENT_CMP_DOMAINS)) continue;
+        let set = nextMap.get(site);
+        if (!set) {
+          set = new Set();
+          nextMap.set(site, set);
+        }
+        set.add(adHost);
+      }
+      rememberedAdDomainsBySite = nextMap;
+      sendToAllTabs({
+        action: "update_remembered_ad_domains",
+        entries: msg.rememberedAdDomainsBySite
+      });
     }
     const darkChanged =
       (typeof msg.darkModeEnabled === "boolean" && msg.darkModeEnabled !== darkModeEnabled) ||
@@ -326,7 +392,7 @@ try {
             if (!hitPath) return {};
           }
 
-          if (isBlockedAdRequestUrl(details.url)) {
+          if (isBlockedAdRequestUrl(details.url) || (!sameOrigin && isRememberedAdHostForSite(pageHost, reqHost))) {
             if (nativePort) {
               try {
                 nativePort.postMessage({
@@ -416,6 +482,8 @@ try {
         action: "fullscreen_state",
         active: !!msg.active
       });
+    } else if (msg.action === "clear_private_state") {
+      recentHeaderPostByHost.clear();
     }
   });
 
@@ -446,7 +514,8 @@ try {
           enabled: !isAdBlockDisabledForPage(host),
           adDomains: Array.from(adDomainSet),
           videoAdDomains: Array.from(videoAdDomainSet),
-          pathMarkers: pathMarkers
+          pathMarkers: pathMarkers,
+          rememberedAdDomains: getRememberedAdDomainsForSite(host)
         });
         return false;
       }

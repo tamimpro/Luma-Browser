@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,14 +56,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.core.AstronomySnapshot
 import com.example.core.LumaThemeMode
 import com.example.data.ShortcutEntity
@@ -153,103 +150,68 @@ fun HomepageScreen(
             contentPadding = PaddingValues(
                 start = LumaSpace.lg,
                 end = LumaSpace.lg,
-                top = LumaSpace.lg,
+                top = LumaSpace.sm,
                 bottom = bottomChromePadding + LumaSpace.xl
             ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             item {
+                val hasArtworkBackdrop = !isPrivate && themeMode.hasArtwork
+                val cardSurfaceColor = if (hasArtworkBackdrop) {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                }
                 Column(
                     modifier = Modifier
                         .widthIn(max = 580.dp)
                         .fillMaxWidth()
                 ) {
-                    // Clean, balanced LumaBrowser brand header (single bottom address bar & menu live below)
-                    AnimatedVisibility(
-                        visible = revealed,
-                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 240)) +
-                            slideInVertically(
-                                initialOffsetY = { -it / 5 },
-                                animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 260)
-                            )
-                    ) {
+                    if (isPrivate) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = LumaSpace.xs)
-                                .testTag("homepage_brand_header"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(bottom = LumaSpace.sm),
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_luma_logo),
-                                    contentDescription = "LumaBrowser",
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.48f),
+                                    RoundedCornerShape(50)
                                 )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = "LumaBrowser",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onBackground
-                                    )
-                                    Text(
-                                        text = if (isPrivate) "Private session" else "Fast • Private • Ad-free",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = isPrivate,
-                                enter = LumaMotion.pillEnter(reducedMotion),
-                                exit = LumaMotion.pillExit(reducedMotion)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.48f),
-                                        RoundedCornerShape(50)
-                                    )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        StarlightPulseDot(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            reducedMotion = reducedMotion,
-                                            size = 8.dp
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Icon(
-                                            imageVector = Icons.Rounded.VisibilityOff,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = "Private",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
+                                    StarlightPulseDot(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        reducedMotion = reducedMotion,
+                                        size = 8.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Private",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(LumaSpace.lg))
-
-                    // Shortcuts Header
+                    // Shortcuts Header (reclaims top vertical space cleanly with no redundant app title/tagline)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,7 +241,7 @@ fun HomepageScreen(
                     if (rows.isEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
+                            color = cardSurfaceColor,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
@@ -354,7 +316,7 @@ fun HomepageScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
+                            color = cardSurfaceColor,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
@@ -510,7 +472,7 @@ private fun ShortcutTile(
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f))
                 .border(
                     1.dp,
                     MaterialTheme.colorScheme.outline,

@@ -36,6 +36,7 @@
       "adserver.juicyads.com", "ads.trafficjunky.net", "a.magsrv.com", "s.magsrv.com"
     ]);
     var hiddenNodes = new WeakSet();
+    var siteRememberedAdDomains = new Set();
     var reportedCount = 0;
     var cosmeticObserver = null;
     var observerActive = false;
@@ -111,11 +112,13 @@
       if (!url || typeof url !== "string") return false;
       var host = extractHost(url);
       if (host) {
+        var canon = canonicalHost(host);
         if (host.indexOf("adservice.google.") === 0) return true;
-        if (adDomainSet.has(host)) return true;
+        if (adDomainSet.has(host) || siteRememberedAdDomains.has(host) || siteRememberedAdDomains.has(canon)) return true;
         var idx = host.indexOf(".");
         while (idx !== -1) {
-          if (adDomainSet.has(host.slice(idx + 1))) return true;
+          var suffix = host.slice(idx + 1);
+          if (adDomainSet.has(suffix) || siteRememberedAdDomains.has(suffix)) return true;
           idx = host.indexOf(".", idx + 1);
         }
       }
@@ -151,14 +154,47 @@
         if (rect.width <= 2 || rect.height <= 2) return true;
 
         var pos = style.position;
-        var coversMost = (rect.width >= vw * 0.72 && rect.height >= vh * 0.62);
+        var coversMost = (rect.width >= vw * 0.42 && rect.height >= vh * 0.42);
         if ((pos === "fixed" || pos === "absolute") && coversMost) {
           var z = parseInt(style.zIndex, 10);
           var text = (el.textContent || "").trim();
-          var hasVisibleMedia = !!el.querySelector("img, video, svg, picture");
-          if ((!isNaN(z) && z >= 999) || (!text && !hasVisibleMedia)) {
+          var hasVisibleMedia = !!el.querySelector("img, video, svg, picture, canvas, input, form");
+          var bg = (style.backgroundColor || "").replace(/\s+/g, "");
+          var isTransparentBg = bg === "transparent" || bg === "rgba(0,0,0,0)" || (!isNaN(opacity) && opacity < 0.12);
+          if (!hasVisibleMedia && text.length === 0 && (isTransparentBg || (!isNaN(z) && z >= 50))) {
             return true;
           }
+          if ((!isNaN(z) && z >= 999) && !hasVisibleMedia && text.length === 0) {
+            return true;
+          }
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function neutralizeFullPageTapTrap(el) {
+      if (!adBlockEnabled || !el || el.nodeType !== 1 || hiddenNodes.has(el)) return false;
+      if (isProtectedElement(el)) return false;
+      if (isRealPlayerControl(el)) return false;
+      try {
+        var style = window.getComputedStyle(el);
+        if (!style || style.display === "none" || style.pointerEvents === "none") return false;
+        if (style.position !== "fixed" && style.position !== "absolute") return false;
+        var rect = el.getBoundingClientRect();
+        var vw = window.innerWidth || 360;
+        var vh = window.innerHeight || 640;
+        if (rect.width < vw * 0.42 || rect.height < vh * 0.42) return false;
+        var text = (el.textContent || "").trim();
+        var hasRealUi = !!el.querySelector("video, audio, form, input:not([type='hidden']), textarea, select, button");
+        if (hasRealUi) return false;
+        var opacity = parseFloat(style.opacity);
+        var bg = (style.backgroundColor || "").replace(/\s+/g, "");
+        var isTransparent = (!isNaN(opacity) && opacity < 0.12) || bg === "transparent" || bg === "rgba(0,0,0,0)";
+        var href = el.tagName === "A" ? resolveAnchorHref(el) : "";
+        var hasAdDest = (href && isKnownAdUrl(href)) || containsAdLinkOrIframe(el);
+        if ((isTransparent && text.length === 0) || hasAdDest) {
+          collapseNodeAndEmptyWrapper(el);
+          return true;
         }
       } catch (_) {}
       return false;
@@ -376,9 +412,17 @@
           }
         }
 
+        var hitTapTrap = false;
+        if (!hitPlayerOverlay && neutralizeFullPageTapTrap(target)) {
+          hitTapTrap = true;
+        }
+
         var anchor = findAnchor(target);
         var button = findInteractiveButton(target);
-        var overlay = hitPlayerOverlay || isInvisibleOverlay(target) || (anchor ? isInvisibleOverlay(anchor) : false);
+        if (!hitTapTrap && anchor && neutralizeFullPageTapTrap(anchor)) {
+          hitTapTrap = true;
+        }
+        var overlay = hitPlayerOverlay || hitTapTrap || isInvisibleOverlay(target) || (anchor ? isInvisibleOverlay(anchor) : false);
 
         var rawHref = resolveAnchorHref(anchor);
         if (!rawHref && button) {
@@ -590,6 +634,15 @@
       var clsAndId = ((typeof el.className === "string" ? el.className : "") + " " + (el.id || ""));
       var matchesAdAttr = AD_ATTR_RE.test(clsAndId);
 
+      var isStandardIabBanner =
+        (rect.width >= 290 && rect.width <= 345 && rect.height >= 45 && rect.height <= 290) ||
+        (rect.width >= 460 && rect.width <= 985 && rect.height >= 55 && rect.height <= 265) ||
+        (rect.width >= 150 && rect.width <= 315 && rect.height >= 580 && rect.height <= 625);
+
+      if (isStandardIabBanner && (matchesAdAttr || containsAdLinkOrIframe(el))) {
+        return true;
+      }
+
       if (matchesAdAttr && (isFloating || hasHighZ || containsAdLinkOrIframe(el) || rect.height <= vh * 0.65)) {
         return true;
       }
@@ -682,6 +735,7 @@
         for (var i = 0; i < maxScan; i++) {
           var node = candidates[i];
           if (hiddenNodes.has(node)) continue;
+          if (neutralizeFullPageTapTrap(node)) continue;
           if (isAdBannerOrFakeNotification(node)) {
             collapseNodeAndEmptyWrapper(node);
           }
@@ -1579,9 +1633,9 @@
 
     var skippedAdSources = new Set();
     var adMutedRestoreMap = new WeakMap();
-    var PLAYER_AD_STATE_SELECTOR = ".vjs-ad-playing, .jw-flag-ads, .plyr--ad, .ima-ad-container, .ad-showing, [data-ad-playing='true']";
+    var PLAYER_AD_STATE_SELECTOR = ".vjs-ad-playing, .vjs-ad-loading, .jw-flag-ads, .jw-state-ad, .plyr--ad, .ima-ad-container, .ad-showing, .ad-interrupting, [data-ad-playing='true'], [data-ad-break='true']";
     var PLAYER_SKIP_BTN_SELECTOR = ".vjs-skip-ad-button, .jw-skip, .ima-skip-button, .videoAdUiSkipButton, [class*='skip-ad'], [class*='skipAd'], [id*='skip-ad']";
-    var PLAYER_AD_OVERLAY_SELECTOR = ".vjs-ad-overlay, .jw-ad-overlay, .ima-overlay, .player-ad-banner, .video-ad-overlay";
+    var PLAYER_AD_OVERLAY_SELECTOR = ".vjs-pause-ad, .jw-pause-ad, [class*='pause-ad'], [class*='pause_ad'], [id*='pause-ad'], .vjs-ad-overlay, .jw-ad-overlay, .ima-overlay, .player-ad-banner, .video-ad-overlay, .video-ads-overlay, [class*='video-ad-overlay'], [class*='preroll-overlay'], [class*='midroll-overlay'], [data-ad-break], .jw-plugin-googima, .vjs-ima-ad-container, .ad-overlay-container";
     var SUBTITLE_OR_CONTROL_RE = /(?:caption|subtitle|text-track|vjs-control|jw-controlbar|plyr__controls|shaka-controls|seek|progress|volume|fullscreen|play-control)/i;
 
     function findPlayerContainerForVideo(video) {
@@ -1732,6 +1786,7 @@
 
       video.addEventListener("pause", function () {
         videoPlayingCount = Math.max(0, videoPlayingCount - 1);
+        hidePlayerAdOverlays(video);
         emitVideoState(video, true);
         resumeCosmeticWorkIfIdle();
       }, { passive: true });
@@ -1817,6 +1872,25 @@
         if (msg.action === "fullscreen_state") {
           hostFullscreenActive = !!msg.active;
           handleFullscreenChange();
+          return;
+        }
+        if (msg.action === "update_remembered_ad_domains" && Array.isArray(msg.entries)) {
+          var pageCanon = canonicalHost(window.location.hostname || "");
+          var updated = new Set();
+          for (var i = 0; i < msg.entries.length; i++) {
+            var e = String(msg.entries[i] || "");
+            var sep = e.indexOf("|");
+            if (sep <= 0 || sep >= e.length - 1) continue;
+            var site = canonicalHost(e.slice(0, sep));
+            var adH = canonicalHost(e.slice(sep + 1));
+            if (pageCanon && (pageCanon === site || pageCanon.endsWith("." + site))) {
+              updated.add(adH);
+            }
+          }
+          siteRememberedAdDomains = updated;
+          if (adBlockEnabled && document.body && !isPlaybackSmoothMode()) {
+            scheduleAdScan();
+          }
           return;
         }
         if (msg.action !== "video_command") return;
@@ -2017,6 +2091,9 @@
         }
         if (cfg && Array.isArray(cfg.pathMarkers) && cfg.pathMarkers.length > 0) {
           pathMarkers = cfg.pathMarkers;
+        }
+        if (cfg && Array.isArray(cfg.rememberedAdDomains) && cfg.rememberedAdDomains.length > 0) {
+          siteRememberedAdDomains = new Set(cfg.rememberedAdDomains.map(function (d) { return canonicalHost(String(d)); }));
         }
         if (adBlockEnabled && document.body && !isPlaybackSmoothMode()) {
           scanDomForAds(document.body);

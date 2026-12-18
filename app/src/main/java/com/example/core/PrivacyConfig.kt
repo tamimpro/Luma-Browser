@@ -7,16 +7,27 @@ enum class PrivacyLevel(val id: String, val title: String, val summary: String) 
     BALANCED(
         id = "balanced",
         title = "Balanced (Recommended)",
-        summary = "Default Enhanced Tracking Protection, isolated cookies, query stripping, and DNS-over-HTTPS (with Encrypted Client Hello while DoH is active). Keeps timezone, language, and screen natural so Google Search and sign-ins work normally."
+        summary = "Blocks known trackers and ad networks, isolates cross-site cookies (dFPI), strips tracking query params, and uses DNS-over-HTTPS (with ECH when DoH is active and supported by the site). Fingerprinting randomization (RFP/FPP) is OFF in Balanced so browser fingerprint remains standard for site compatibility."
     ),
     STRICT(
         id = "strict",
         title = "Strict",
-        summary = "Strict tracking protection plus strong browser fingerprinting protection (limits canvas, screen, and device signals). Note: Google Search may ask for extra verification in Strict mode."
+        summary = "Strict tracking protection plus Gecko fingerprinting protection (reduces canvas, WebGL, font, and device fingerprinting). May break some web apps or trigger extra verification."
     );
 
     companion object {
         fun fromId(id: String?): PrivacyLevel = entries.firstOrNull { it.id == id } ?: BALANCED
+    }
+}
+
+enum class PermissionDefaultMode(val id: String, val label: String) {
+    ASK("ask", "Ask"),
+    ALLOW("allow", "Allow"),
+    BLOCK("block", "Block");
+
+    companion object {
+        fun fromId(id: String?): PermissionDefaultMode =
+            entries.firstOrNull { it.id == id } ?: ASK
     }
 }
 
@@ -50,21 +61,21 @@ enum class DohProvider(
         displayName = "Cloudflare",
         dohUri = "https://mozilla.cloudflare-dns.com/dns-query",
         bootstrapAddress = "1.1.1.1",
-        description = "Fast DoH-only resolver (IP bootstrap 1.1.1.1) with automatic switch to Quad9 if unreachable."
+        description = "Fast DoH-only resolver (IP bootstrap 1.1.1.1). Never silently falls back to ISP DNS."
     ),
     QUAD9(
         id = "quad9",
         displayName = "Quad9",
         dohUri = "https://dns.quad9.net/dns-query",
         bootstrapAddress = "9.9.9.9",
-        description = "Non-profit security-focused DoH-only resolver (IP bootstrap 9.9.9.9)."
+        description = "Non-profit security-focused DoH-only resolver (IP bootstrap 9.9.9.9). Never silently falls back to ISP DNS."
     ),
     NEXTDNS(
         id = "nextdns",
         displayName = "NextDNS",
         dohUri = "https://firefox.dns.nextdns.io/",
         bootstrapAddress = "45.90.28.0",
-        description = "Privacy-oriented DoH-only resolver (IP bootstrap 45.90.28.0)."
+        description = "Privacy-oriented DoH-only resolver (IP bootstrap 45.90.28.0). Never silently falls back to ISP DNS."
     ),
     CUSTOM(
         id = "custom",
@@ -78,7 +89,7 @@ enum class DohProvider(
         displayName = "Off",
         dohUri = "",
         bootstrapAddress = "",
-        description = "Use the system network DNS resolver."
+        description = "Use the system network DNS resolver (ECH via DoH is inactive while Off)."
     );
 
     fun alternateProvider(): DohProvider = when (this) {
@@ -94,12 +105,21 @@ enum class DohProvider(
     }
 }
 
-enum class LumaThemeMode(val id: String, val displayName: String) {
-    DEEP_SPACE("deep_space", "Deep Space"),
-    NEBULA("nebula", "Nebula"),
-    LUNAR_LIGHT("lunar_light", "Lunar Light"),
-    AMOLED_BLACK("amoled_black", "AMOLED Black"),
-    DYNAMIC("dynamic", "Dynamic Wallpaper");
+enum class LumaThemeMode(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val hasArtwork: Boolean = false
+) {
+    DEEP_SPACE("deep_space", "Deep Space", "Deep cosmic navy"),
+    NEBULA("nebula", "Nebula", "Glowing violet & rose star nursery", hasArtwork = true),
+    GALAXY("galaxy", "Galaxy", "Spiral galactic core & gold dust lanes", hasArtwork = true),
+    PLANET_SURFACE("planet_surface", "Planet Surface", "Ringed horizon over twilight terrain", hasArtwork = true),
+    DEEP_SPACE_STATION("deep_space_station", "Deep Space Station", "Orbital outpost above deep cosmos", hasArtwork = true),
+    AURORA_SKY("aurora_sky", "Aurora Sky", "Emerald & violet polar ribbons", hasArtwork = true),
+    LUNAR_LIGHT("lunar_light", "Lunar Light", "Clean daylight surfaces"),
+    AMOLED_BLACK("amoled_black", "AMOLED Black", "True pure black"),
+    DYNAMIC("dynamic", "Dynamic Wallpaper", "Matches system theme");
 
     companion object {
         fun fromId(id: String?): LumaThemeMode = entries.firstOrNull { it.id == id } ?: DEEP_SPACE
@@ -118,7 +138,11 @@ data class BrowserSettings(
     val themeMode: LumaThemeMode = LumaThemeMode.DEEP_SPACE,
     val defaultTextZoomPercent: Int = 100,
     val entryUpdatePromptsEnabled: Boolean = true,
-    val forceDarkDisabledHosts: Set<String> = emptySet()
+    val forceDarkDisabledHosts: Set<String> = emptySet(),
+    val locationPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
+    val cameraPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
+    val microphonePermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
+    val notificationsPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK
 ) {
     val effectiveDohUri: String
         get() = when (dohProvider) {
@@ -129,6 +153,16 @@ data class BrowserSettings(
 
     val isFingerprintingProtectionEnabled: Boolean
         get() = privacyLevel == PrivacyLevel.STRICT
+
+    val isEchActiveWhenSupported: Boolean
+        get() = dohProvider != DohProvider.OFF && effectiveDohUri.isNotBlank()
+
+    fun permissionDefaultFor(type: com.example.data.SitePermissionType): PermissionDefaultMode = when (type) {
+        com.example.data.SitePermissionType.LOCATION -> locationPermissionDefault
+        com.example.data.SitePermissionType.CAMERA -> cameraPermissionDefault
+        com.example.data.SitePermissionType.MICROPHONE -> microphonePermissionDefault
+        com.example.data.SitePermissionType.NOTIFICATIONS -> notificationsPermissionDefault
+    }
 }
 
 object GoogleDomainPolicy {

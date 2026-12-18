@@ -36,6 +36,8 @@ enum class PageSecurityState {
 data class BrowserTab(
     val id: String,
     val url: String = "",
+    val pendingUrl: String? = null,
+    val navigationId: Long = 0L,
     val title: String = "New Tab",
     val isPrivate: Boolean = false,
     val groupId: String? = null,
@@ -48,6 +50,8 @@ data class BrowserTab(
     val canGoForward: Boolean = false,
     val isSecure: Boolean = false,
     val securityState: PageSecurityState = PageSecurityState.LOADING_NEUTRAL,
+    val certificateInfo: PageCertificateInfo? = null,
+    val hasMixedContentWarning: Boolean = false,
     val blockedTrackersCount: Int = 0,
     val thumbnailPath: String? = null,
     val hasCrashed: Boolean = false,
@@ -58,7 +62,8 @@ data class BrowserTab(
     val createdAt: Long = System.currentTimeMillis(),
     val lastActiveAt: Long = createdAt
 ) {
-    val isHomepage: Boolean get() = url.isBlank()
+    val isHomepage: Boolean get() = url.isBlank() && pendingUrl.isNullOrBlank()
+    val hasCommittedPage: Boolean get() = url.isNotBlank()
     val isFtpPage: Boolean get() = LocalNetworkPolicy.isFtpUrl(url)
     val host: String get() = if (url.isBlank()) "Luma Home" else UrlUtils.extractHost(url)
 }

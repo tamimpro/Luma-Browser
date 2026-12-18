@@ -40,7 +40,7 @@ secretsGradlePlugin = "2.0.1"
 googleServices = "4.5.0"
 credentials = "1.5.0"
 googleid = "1.1.1"
-geckoview = "147.0.20260212191108"
+geckoview = "162.0.20261214154921"
 mlkitBarcode = "17.3.0"
 kotlinxSerializationJson = "1.8.0"
 

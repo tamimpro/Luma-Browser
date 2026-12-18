@@ -11,7 +11,9 @@ import com.example.core.DohProvider
 import com.example.core.ExternalAppDecision
 import com.example.core.GoogleDomainPolicy
 import com.example.core.LocalNetworkPolicy
+import com.example.core.NavigationSecurityPolicy
 import com.example.core.PageSecurityState
+import com.example.core.PermissionDefaultMode
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PopupDecision
 import com.example.core.RedirectResolver
@@ -47,7 +49,10 @@ interface SessionHostCallbacks {
     fun currentTab(tabId: String): BrowserTab?
     fun isActiveTab(tabId: String): Boolean
     fun onTabMetaUpdated(tabId: String, transform: (BrowserTab) -> BrowserTab)
+    fun onNavigationStarted(tabId: String, pendingUrl: String) = Unit
     fun onPageCommitted(tabId: String, url: String)
+    fun onNavigationStopped(tabId: String, success: Boolean) = Unit
+    fun onTrackerOrAdBlocked(tabId: String, dedupeKey: String) = Unit
     fun onOpenNewTabFromSession(sourceTabId: String, session: GeckoSession, isPrivate: Boolean, url: String)
     fun onGeckoFullscreen(tabId: String, entered: Boolean)
     fun onVideoAspectReported(tabId: String, width: Int, height: Int)
@@ -920,31 +925,6 @@ class TabSessionManager(
                     }
                     applyPolicyToSession(tabId, isPrivate, session, cleanUrl)
                     callbacks.onPageCommitted(tabId, cleanUrl)
-                    callbacks.onTabMetaUpdated(tabId) { current ->
-                        when {
-                            cleanUrl.startsWith("http://", ignoreCase = true) -> current.copy(
-                                isSecure = false,
-                                securityState = PageSecurityState.INSECURE_WARNING
-                            )
-                            cleanUrl.startsWith("https://", ignoreCase = true) -> {
-                                // Only show SECURE after onSecurityChange verifies TLS, or preserve SECURE on same-origin SPA hash/path changes.
-                                val sameOriginAlreadySecure = current.securityState == PageSecurityState.SECURE &&
-                                    UrlUtils.extractRawHost(previousCommitted.orEmpty()) == UrlUtils.extractRawHost(cleanUrl)
-                                current.copy(
-                                    isSecure = sameOriginAlreadySecure,
-                                    securityState = if (sameOriginAlreadySecure) {
-                                        PageSecurityState.SECURE
-                                    } else {
-                                        PageSecurityState.LOADING_NEUTRAL
-                                    }
-                                )
-                            }
-                            else -> current.copy(
-                                isSecure = false,
-                                securityState = PageSecurityState.LOADING_NEUTRAL
-                            )
-                        }
-                    }
                     if (!isPrivate &&
                         UrlUtils.isHttpOrHttps(cleanUrl) &&
                         !RedirectResolver.isKnownRedirectWrapperUrl(cleanUrl)
@@ -1122,15 +1102,22 @@ class TabSessionManager(
                     if (isRecoverable && UrlUtils.isHttpOrHttps(safeUri)) {
                         GeckoEngineManager.clearRememberedDohProvider(safeUri)
                     }
+                    val isSecurityError = error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
+                        error.code == WebRequestError.ERROR_SECURITY_SSL ||
+                        error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
+                        error.code == WebRequestError.ERROR_BAD_HSTS_CERT
                     if (safeUri.startsWith("http://") || safeUri.startsWith("https://")) {
                         callbacks.onPageCommitted(tabId, safeUri)
                     }
                     callbacks.onTabMetaUpdated(tabId) {
-                        val isSecurityFailure = error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
+                        val isSecurityFailure = isSecurityError ||
                             error.code == WebRequestError.ERROR_HTTPS_ONLY ||
                             safeUri.startsWith("http://", ignoreCase = true)
                         it.copy(
+                            pendingUrl = null,
                             isSecure = false,
+                            certificateInfo = null,
+                            hasMixedContentWarning = false,
                             securityState = if (isSecurityFailure) {
                                 PageSecurityState.INSECURE_WARNING
                             } else {
@@ -1142,16 +1129,18 @@ class TabSessionManager(
                     }
                     val isHttpsOnly = error.code == WebRequestError.ERROR_HTTPS_ONLY
                     val httpFallback = when {
+                        isSecurityError -> ""
                         safeUri.startsWith("https://") -> "luma-allow-http://" + safeUri.removePrefix("https://")
                         safeUri.startsWith("http://") -> "luma-allow-http://" + safeUri.removePrefix("http://")
                         else -> ""
                     }
-                    val wwwVariant = if (UrlUtils.isHttpOrHttps(safeUri)) {
+                    val wwwVariant = if (!isSecurityError && UrlUtils.isHttpOrHttps(safeUri)) {
                         UrlUtils.toggleWwwVariant(safeUri)
                     } else {
                         null
                     }
-                    val nativeDnsFallback = if (settings.dohProvider != DohProvider.OFF &&
+                    val nativeDnsFallback = if (!isSecurityError &&
+                        settings.dohProvider != DohProvider.OFF &&
                         isRecoverable &&
                         UrlUtils.isHttpOrHttps(safeUri)
                     ) {
@@ -1179,30 +1168,10 @@ class TabSessionManager(
             override fun onPageStart(session: GeckoSession, url: String) {
                 SafeUtils.safeRun("TabSessionManager") {
                     lastCapturedUrlByTab.remove(tabId)
-                    val previousCommitted = lastCommittedUrlByTab[tabId]
-                    val isDifferentDocument = previousCommitted == null ||
-                        previousCommitted.substringBefore('#') != url.substringBefore('#')
-                    if (url.startsWith("http://") || url.startsWith("https://")) {
-                        if (lastCommittedUrlByTab[tabId] != url) {
-                            lastCommittedUrlByTab[tabId] = url
-                            titleMatchedUrlByTab.remove(tabId)
-                        }
-                    }
                     applyPolicyToSession(tabId, isPrivate, session, url)
-                    if (url.startsWith("http://") || url.startsWith("https://")) {
-                        callbacks.onPageCommitted(tabId, url)
-                    }
-                    callbacks.onTabMetaUpdated(tabId) {
-                        it.copy(
-                            isLoading = true,
-                            progress = 14,
-                            hasCrashed = false,
-                            hasFirstPaint = if (isDifferentDocument) false else it.hasFirstPaint,
-                            isSecure = false,
-                            securityState = PageSecurityState.LOADING_NEUTRAL,
-                            blockedTrackersCount = 0
-                        )
-                    }
+                    // Never advance committed URL, host, lock icon, certificate, or tracker count
+                    // until Gecko actually commits navigation in onLocationChange.
+                    callbacks.onNavigationStarted(tabId, url)
                 }
             }
 
@@ -1247,9 +1216,7 @@ class TabSessionManager(
                             GeckoEngineManager.clearCookiesForHost(currentUrl)
                         }
                     }
-                    callbacks.onTabMetaUpdated(tabId) {
-                        it.copy(isLoading = false, progress = 100, hasFirstPaint = true)
-                    }
+                    callbacks.onNavigationStopped(tabId, success)
                     GeckoEngineManager.setTemporaryHttpsOnlyBypass(false)
                 }
             }
@@ -1259,18 +1226,38 @@ class TabSessionManager(
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
             ) {
                 SafeUtils.safeRun("TabSessionManager") {
-                    val tabUrl = callbacks.currentTab(tabId)?.url.orEmpty()
-                    val verifiedSecure = securityInfo.isSecure && tabUrl.startsWith("https://", ignoreCase = true)
-                    val nextState = when {
-                        verifiedSecure -> PageSecurityState.SECURE
-                        tabUrl.startsWith("http://", ignoreCase = true) -> PageSecurityState.INSECURE_WARNING
-                        !securityInfo.isSecure && tabUrl.startsWith("https://", ignoreCase = true) -> PageSecurityState.INSECURE_WARNING
-                        else -> PageSecurityState.LOADING_NEUTRAL
+                    val tab = callbacks.currentTab(tabId) ?: return@safeRun
+                    val committedUrl = tab.url
+                    if (committedUrl.isBlank()) return@safeRun
+                    val certHost = securityInfo.host?.takeIf { it.isNotBlank() }
+                        ?: UrlUtils.extractRawHost(committedUrl)
+                    val certInfo = securityInfo.certificate?.let { x509 ->
+                        NavigationSecurityPolicy.extractCertificateInfo(x509, certHost)
                     }
+                    val mixedActiveLoaded = securityInfo.mixedModeActive ==
+                        GeckoSession.ProgressDelegate.SecurityInformation.CONTENT_LOADED
+                    val updatedSec = NavigationSecurityPolicy.onSecurityChanged(
+                        current = com.example.core.CommittedNavigationState(
+                            committedUrl = committedUrl,
+                            committedHost = UrlUtils.extractRawHost(committedUrl),
+                            pendingUrl = tab.pendingUrl,
+                            securityState = tab.securityState,
+                            certificateInfo = tab.certificateInfo,
+                            hasMixedContentWarning = tab.hasMixedContentWarning,
+                            navigationId = tab.navigationId,
+                            isLoading = tab.isLoading
+                        ),
+                        reportedHost = securityInfo.host,
+                        isSecure = securityInfo.isSecure,
+                        hasMixedActiveContent = mixedActiveLoaded,
+                        certificateInfo = certInfo
+                    )
                     callbacks.onTabMetaUpdated(tabId) {
                         it.copy(
-                            isSecure = verifiedSecure,
-                            securityState = nextState
+                            isSecure = updatedSec.isSecure,
+                            securityState = updatedSec.securityState,
+                            certificateInfo = updatedSec.certificateInfo,
+                            hasMixedContentWarning = updatedSec.hasMixedContentWarning
                         )
                     }
                 }
@@ -1364,9 +1351,8 @@ class TabSessionManager(
                 event: ContentBlocking.BlockEvent
             ) {
                 SafeUtils.safeRun("TabSessionManager") {
-                    callbacks.onTabMetaUpdated(tabId) {
-                        it.copy(blockedTrackersCount = it.blockedTrackersCount + 1)
-                    }
+                    val key = "gecko:${event.uri}:${event.antiTrackingCategory}"
+                    callbacks.onTrackerOrAdBlocked(tabId, key)
                 }
             }
         }
@@ -1488,19 +1474,34 @@ class TabSessionManager(
                     }.joinToString(" and ")
 
                     scope.launch {
-                        val savedPrimary = lookupPermissionDecision(host, primaryType, isPrivate)
-                        val savedSecondary = if (wantsVideo && wantsAudio) {
+                        val settings = callbacks.currentSettings()
+                        val savedCamera = if (wantsVideo) {
+                            lookupPermissionDecision(host, SitePermissionType.CAMERA, isPrivate)
+                        } else null
+                        val savedMic = if (wantsAudio) {
                             lookupPermissionDecision(host, SitePermissionType.MICROPHONE, isPrivate)
-                        } else {
-                            savedPrimary
+                        } else null
+
+                        fun effectiveDecision(saved: Boolean?, type: SitePermissionType): PermissionDefaultMode {
+                            return when (saved) {
+                                true -> PermissionDefaultMode.ALLOW
+                                false -> PermissionDefaultMode.BLOCK
+                                null -> settings.permissionDefaultFor(type)
+                            }
                         }
-                        if (savedPrimary != null && savedSecondary != null) {
+
+                        val camMode = if (wantsVideo) effectiveDecision(savedCamera, SitePermissionType.CAMERA) else null
+                        val micMode = if (wantsAudio) effectiveDecision(savedMic, SitePermissionType.MICROPHONE) else null
+
+                        if (camMode == PermissionDefaultMode.BLOCK || micMode == PermissionDefaultMode.BLOCK) {
+                            SafeUtils.safeRun("TabSessionManager") { callback.reject() }
+                            return@launch
+                        }
+                        if ((camMode == null || camMode == PermissionDefaultMode.ALLOW) &&
+                            (micMode == null || micMode == PermissionDefaultMode.ALLOW)
+                        ) {
                             SafeUtils.safeRun("TabSessionManager") {
-                                if (savedPrimary && savedSecondary) {
-                                    callback.grant(video?.firstOrNull(), audio?.firstOrNull())
-                                } else {
-                                    callback.reject()
-                                }
+                                callback.grant(video?.firstOrNull(), audio?.firstOrNull())
                             }
                             return@launch
                         }
@@ -1944,6 +1945,17 @@ class TabSessionManager(
                 SafeUtils.safeRun("TabSessionManager") { onResolved(saved) }
                 return@launch
             }
+            when (callbacks.currentSettings().permissionDefaultFor(type)) {
+                PermissionDefaultMode.ALLOW -> {
+                    SafeUtils.safeRun("TabSessionManager") { onResolved(true) }
+                    return@launch
+                }
+                PermissionDefaultMode.BLOCK -> {
+                    SafeUtils.safeRun("TabSessionManager") { onResolved(false) }
+                    return@launch
+                }
+                PermissionDefaultMode.ASK -> Unit
+            }
             callbacks.onShowSitePermission(
                 SitePermissionRequest(
                     title = title,
@@ -1960,6 +1972,14 @@ class TabSessionManager(
         }
     }
 
+    private fun escapeHtml(text: String): String {
+        return text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+    }
+
     private fun buildErrorDataUri(
         url: String,
         error: WebRequestError,
@@ -1971,43 +1991,52 @@ class TabSessionManager(
         activeDohName: String
     ): String {
         val host = UrlUtils.extractHost(url).ifBlank { url }
-        val safeHost = host.replace("<", "&lt;").replace(">", "&gt;")
-        val safeUrl = url.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val safeHost = escapeHtml(host)
+        val safeUrl = escapeHtml(url)
         val retryHref = if (UrlUtils.isHttpOrHttps(url)) {
             "luma-retry://" + android.net.Uri.encode(url)
         } else {
             safeUrl
         }
+        val isCertOrSecurityError = error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
+            error.code == WebRequestError.ERROR_SECURITY_SSL ||
+            error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
+            error.code == WebRequestError.ERROR_BAD_HSTS_CERT
+        val certReport = if (isCertOrSecurityError) {
+            NavigationSecurityPolicy.classifyCertificateError(
+                errorCode = error.code,
+                url = url,
+                certificate = error.certificate
+            )
+        } else {
+            null
+        }
         val (heading, explanation) = when {
+            certReport != null -> {
+                certReport.title to certReport.detail
+            }
             error.code == WebRequestError.ERROR_OFFLINE -> {
                 "You are offline" to
                     "Your device has no active internet connection. Check Wi-Fi or mobile data and try again."
             }
             error.code == WebRequestError.ERROR_UNKNOWN_HOST -> {
                 val dnsNote = if (dohEnabled) {
-                    "LumaBrowser tried encrypted DNS ($activeDohName and backup DoH) with ECH, but $safeHost still could not be resolved. Check the address for typos. DoH and ECH bypass DNS and SNI blocking, but they do not hide your IP address like a VPN."
+                    "Encrypted DNS (DoH: $activeDohName and backup DoH) failed to resolve $safeHost. LumaBrowser did NOT silently fall back to your ISP's DNS. Check the address for typos or retry later."
                 } else {
                     "LumaBrowser could not resolve $safeHost using your DNS settings. Check the address for typos or enable DNS-over-HTTPS in Settings."
                 }
-                "Website could not be found" to dnsNote
+                "Encrypted DNS lookup failed" to dnsNote
             }
             error.code == WebRequestError.ERROR_HTTPS_ONLY -> {
                 "Encrypted connection unavailable" to
                     "HTTPS-Only Mode paused loading $safeHost because it did not respond over an encrypted HTTPS connection."
-            }
-            error.code == WebRequestError.ERROR_SECURITY_SSL ||
-                error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
-                error.code == WebRequestError.ERROR_BAD_HSTS_CERT ||
-                error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> {
-                "Security certificate check failed" to
-                    "The encrypted identity of $safeHost could not be verified safely, so the page was not opened."
             }
             error.code == WebRequestError.ERROR_NET_TIMEOUT ||
                 error.code == WebRequestError.ERROR_CONNECTION_REFUSED ||
                 error.code == WebRequestError.ERROR_NET_RESET ||
                 error.code == WebRequestError.ERROR_NET_INTERRUPT -> {
                 val ipNote = if (dohEnabled) {
-                    "$safeHost failed to connect even after trying encrypted DNS ($activeDohName) and ECH. DoH and ECH bypass DNS and SNI blocking, but they do not hide your IP address like a VPN. If your network blocks this site by IP address, it will still fail to connect."
+                    "$safeHost failed to connect using encrypted DNS ($activeDohName). LumaBrowser did NOT silently fall back to your ISP's DNS. DoH and ECH (when supported by the site) do not hide your IP address like a VPN."
                 } else {
                     "$safeHost took too long to respond or closed the connection unexpectedly."
                 }
@@ -2019,31 +2048,50 @@ class TabSessionManager(
             }
         }
 
-        val retryButton = if (UrlUtils.isHttpOrHttps(url)) {
+        val certDetailsHtml = if (certReport?.certificateInfo != null) {
+            val info = certReport.certificateInfo
+            """
+            <div class="certbox">
+              <div><strong>Issuer:</strong> ${escapeHtml(info.issuer)}</div>
+              <div><strong>Valid from:</strong> ${escapeHtml(info.notBeforeUtc)}</div>
+              <div><strong>Valid until:</strong> ${escapeHtml(info.notAfterUtc)}</div>
+              <div><strong>SHA-256:</strong> <code>${escapeHtml(info.sha256Fingerprint)}</code></div>
+            </div>
+            """.trimIndent()
+        } else {
+            ""
+        }
+
+        val hardBlockNotice = if (certReport != null) {
+            "<p class=\"hardblock\">Connection blocked for your security. Certificate errors cannot be bypassed in LumaBrowser.</p>"
+        } else {
+            ""
+        }
+
+        val retryButton = if (!isCertOrSecurityError && UrlUtils.isHttpOrHttps(url)) {
             "<a href=\"$retryHref\" class=\"btn primary\">Try again</a>"
         } else {
             ""
         }
-        val wwwButton = if (!wwwVariantUrl.isNullOrBlank()) {
-            val safeVariant = wwwVariantUrl.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-            val variantHost = UrlUtils.extractHost(wwwVariantUrl).ifBlank { wwwVariantUrl }
-                .replace("<", "&lt;").replace(">", "&gt;")
+        val wwwButton = if (!isCertOrSecurityError && !wwwVariantUrl.isNullOrBlank()) {
+            val safeVariant = escapeHtml(wwwVariantUrl)
+            val variantHost = escapeHtml(UrlUtils.extractHost(wwwVariantUrl).ifBlank { wwwVariantUrl })
             "<a href=\"$safeVariant\" class=\"btn secondary\">Try $variantHost</a>"
         } else {
             ""
         }
-        val fallbackButton = if (isHttpsOnly && httpFallbackUrl.isNotBlank()) {
+        val fallbackButton = if (!isCertOrSecurityError && isHttpsOnly && httpFallbackUrl.isNotBlank()) {
             "<a href=\"$httpFallbackUrl\" class=\"btn secondary\">Continue over HTTP once</a>"
         } else {
             ""
         }
-        val nativeDnsButton = if (!nativeDnsFallbackUrl.isNullOrBlank()) {
-            "<a href=\"$nativeDnsFallbackUrl\" class=\"btn secondary\">Try device DNS once</a>"
+        val nativeDnsButton = if (!isCertOrSecurityError && !nativeDnsFallbackUrl.isNullOrBlank()) {
+            "<a href=\"$nativeDnsFallbackUrl\" class=\"btn secondary\">Use device DNS once</a>"
         } else {
             ""
         }
-        val nativeDnsNotice = if (!nativeDnsFallbackUrl.isNullOrBlank()) {
-            "<p class=\"hint\">Last resort: trying device DNS bypasses DoH for $safeHost only.</p>"
+        val nativeDnsNotice = if (!isCertOrSecurityError && !nativeDnsFallbackUrl.isNullOrBlank()) {
+            "<p class=\"hint\">Explicit user choice only: using device DNS bypasses DoH for $safeHost once. LumaBrowser never falls back silently.</p>"
         } else {
             ""
         }
@@ -2053,9 +2101,12 @@ class TabSessionManager(
             <style>
             body{background:#070B16;color:#EDF1FC;font-family:sans-serif;padding:28px 20px;margin:0;}
             .card{max-width:480px;margin:36px auto;background:#0F1526;border-radius:18px;padding:24px;border:1px solid #24304E;}
-            h2{margin:0 0 10px;color:#7C9BFF;font-size:20px;}
+            h2{margin:0 0 10px;color:${if (isCertOrSecurityError) "#FF7A90" else "#7C9BFF"};font-size:20px;}
             .url{color:#8F9DC2;font-size:13px;word-break:break-word;margin:0 0 12px;}
             p{color:#D4DCF2;line-height:1.55;margin:0 0 16px;font-size:15px;}
+            .hardblock{color:#FFB4C0;font-size:13px;font-weight:600;margin:8px 0 0;}
+            .certbox{background:#141C32;border:1px solid #27355A;border-radius:12px;padding:12px;margin:0 0 14px;font-size:12px;line-height:1.5;word-break:break-word;color:#CBD6F2;}
+            .certbox code{font-family:monospace;font-size:11px;color:#93B4FF;}
             .hint{color:#8F9DC2;font-size:12px;margin:12px 0 0;}
             .actions{display:flex;flex-wrap:wrap;gap:10px;}
             .btn{display:inline-block;padding:11px 18px;border-radius:12px;text-decoration:none;font-weight:600;font-size:14px;}
@@ -2063,9 +2114,11 @@ class TabSessionManager(
             .secondary{background:#172038;color:#EDF1FC;border:1px solid #24304E;}
             </style></head>
             <body><div class="card">
-            <h2>$heading</h2>
+            <h2>${escapeHtml(heading)}</h2>
             <p class="url">$safeHost</p>
-            <p>$explanation</p>
+            <p>${escapeHtml(explanation)}</p>
+            $certDetailsHtml
+            $hardBlockNotice
             <div class="actions">$retryButton$wwwButton$fallbackButton$nativeDnsButton</div>
             $nativeDnsNotice
             </div></body></html>

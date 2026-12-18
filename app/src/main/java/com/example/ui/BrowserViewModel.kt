@@ -31,8 +31,11 @@ import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
 import com.example.core.LocalNetworkPolicy
 import com.example.core.LumaThemeMode
+import com.example.core.CommittedNavigationState
+import com.example.core.NavigationSecurityPolicy
 import com.example.core.PageSecurityState
 import com.example.core.ParsedFtpUrl
+import com.example.core.PermissionDefaultMode
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
@@ -42,6 +45,8 @@ import com.example.core.SiteTrackingPolicy
 import com.example.core.TabClusterState
 import com.example.core.TabGroup
 import com.example.core.TabGroupManager
+import com.example.core.TabTrackerCountState
+import com.example.core.TabTrackerCounter
 import com.example.core.UnblockNavigationPolicy
 import com.example.core.UrlUtils
 import com.example.crash.CrashHandler
@@ -262,8 +267,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val ftpStatesByTab: StateFlow<Map<String, FtpTabUiState>> = _ftpStatesByTab.asStateFlow()
     // Held in RAM only — NEVER written to URL bar, Room history, DataStore, or logs.
     private val ftpCredentialsByOrigin = mutableMapOf<String, Pair<FtpCredentials, Boolean>>()
+    private val privateFtpOrigins = mutableSetOf<String>()
     private val ftpHistoryBackStackByTab = mutableMapOf<String, ArrayDeque<String>>()
     private val ftpLoadJobsByTab = mutableMapOf<String, Job>()
+    // Single source of truth for per-tab blocked tracker/ad counts (monotonic per navigation).
+    private val trackerCountersByTab = mutableMapOf<String, TabTrackerCountState>()
 
     private var lastReleaseAsset: ReleaseAssetInfo? = null
     private var updateDownloadJob: Job? = null
@@ -280,17 +288,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
 
     init {
-        GeckoEngineManager.onAdBlockedListener = { pageUrl, _, _ ->
+        GeckoEngineManager.onAdBlockedListener = { pageUrl, blockedUrl, kind ->
             viewModelScope.launch {
                 val pageHost = PopupBlockerPolicy.canonicalSiteHost(pageUrl)
                 val targetTab = _clusterState.value.tabs.firstOrNull {
-                    !it.isHomepage && pageHost.isNotBlank() &&
+                    it.hasCommittedPage && pageHost.isNotBlank() &&
                         PopupBlockerPolicy.canonicalSiteHost(it.url) == pageHost
-                } ?: activeTab()?.takeIf { !it.isHomepage }
+                } ?: activeTab()?.takeIf { it.hasCommittedPage }
                 if (targetTab != null) {
-                    updateTab(targetTab.id) {
-                        it.copy(blockedTrackersCount = it.blockedTrackersCount + 1)
-                    }
+                    val dedupeKey = "ext:$kind:${blockedUrl.ifBlank { pageUrl }}"
+                    onTrackerOrAdBlocked(targetTab.id, dedupeKey)
                 }
             }
         }
@@ -379,6 +386,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         DownloadManagerEngine.recoverInterruptedDownloads(repository)
         viewModelScope.launch(Dispatchers.IO) {
             PopupBlockerPolicy.loadRememberedRedirectDomains(settingsStore.getRememberedRedirectAdDomains())
+            GeckoEngineManager.syncRememberedAdDomains()
             GeckoEngineManager.loadRememberedDohProviders(
                 UnblockNavigationPolicy.decodeRememberedProviderMap(settingsStore.getRememberedDohProviders())
             )
@@ -534,20 +542,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
-        _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, prepared)
+        // Dismiss address bar editing without advancing committed host or lock before Gecko commits.
+        _addressBar.value = if (tab.url.isNotBlank()) {
+            AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, tab.url)
+        } else {
+            AddressBarFocusPolicy.onHomepageShown()
+        }
         resetAddressBarScroll()
         updateTab(tab.id) {
             it.copy(
-                url = prepared,
-                title = UrlUtils.extractHost(prepared).ifBlank { prepared },
+                pendingUrl = prepared,
                 isLoading = true,
                 progress = 10,
-                isSecure = false,
-                securityState = PageSecurityState.LOADING_NEUTRAL,
                 hasCrashed = false
             )
         }
-        loadUrlWhenSettingsReady(tab.copy(url = prepared), prepared, setActive = true)
+        loadUrlWhenSettingsReady(tab.copy(pendingUrl = prepared), prepared, setActive = true)
         persistNormalTabs()
     }
 
@@ -686,12 +696,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             cur.parsedUrl
         }
         val originKey = ftpOriginKey(effectiveUrl)
+        val isPrivateTab = currentTab(tabId)?.isPrivate == true
         val creds = if (username.isBlank()) {
             ftpCredentialsByOrigin.remove(originKey)
+            privateFtpOrigins.remove(originKey)
             null
         } else {
             FtpCredentials(username, password).also {
                 ftpCredentialsByOrigin[originKey] = it to useFtps
+                if (isPrivateTab) {
+                    privateFtpOrigins.add(originKey)
+                }
             }
         }
         val redacted = effectiveUrl.toRedactedUrl()
@@ -845,6 +860,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateTab(tab.id) {
             it.copy(
                 url = "",
+                pendingUrl = null,
                 title = if (it.isPrivate) "Private Tab" else "New Tab",
                 isLoading = false,
                 progress = 0,
@@ -852,6 +868,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 canGoForward = false,
                 isSecure = false,
                 securityState = PageSecurityState.LOADING_NEUTRAL,
+                certificateInfo = null,
+                hasMixedContentWarning = false,
                 hasFirstPaint = false,
                 blockedTrackersCount = 0,
                 isPopupTab = false,
@@ -859,6 +877,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 hasPopupUserHistory = false
             )
         }
+        trackerCountersByTab.remove(tab.id)
         _blockedPopupsByTab.value = _blockedPopupsByTab.value - tab.id
         if (_externalAppNotice.value?.tabId == tab.id) {
             _externalAppNotice.value = null
@@ -1106,13 +1125,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         clearFtpStateForTab(tabId)
         sessionManager.closeSession(tabId)
+        trackerCountersByTab.remove(tabId)
         _blockedPopupsByTab.value = _blockedPopupsByTab.value - tabId
         if (_externalAppNotice.value?.tabId == tabId) {
             _externalAppNotice.value = null
         }
         var next = TabGroupManager.closeTab(_clusterState.value, tabId)
         if (next.tabs.none { it.isPrivate }) {
-            sessionManager.clearPrivatePermissions()
+            cleanupAllPrivateSessionState()
         }
         if (next.tabs.isEmpty()) {
             val fresh = BrowserTab(id = UUID.randomUUID().toString())
@@ -1138,13 +1158,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         persistNormalTabs()
     }
 
+    private fun cleanupAllPrivateSessionState() {
+        sessionManager.clearPrivatePermissions()
+        GeckoEngineManager.clearPrivateBrowsingData()
+        privateFtpOrigins.forEach { origin -> ftpCredentialsByOrigin.remove(origin) }
+        privateFtpOrigins.clear()
+    }
+
     fun closeOtherTabs(keepTabId: String) {
         val keep = _clusterState.value.tabs.firstOrNull { it.id == keepTabId } ?: return
         val toClose = _clusterState.value.tabs.filter {
             it.id != keepTabId && it.isPrivate == keep.isPrivate && !it.isPinned
         }
-        toClose.forEach { sessionManager.closeSession(it.id) }
+        toClose.forEach {
+            clearFtpStateForTab(it.id)
+            sessionManager.closeSession(it.id)
+            trackerCountersByTab.remove(it.id)
+        }
         val next = TabGroupManager.closeOtherTabs(_clusterState.value, keepTabId)
+        if (next.tabs.none { it.isPrivate }) {
+            cleanupAllPrivateSessionState()
+        }
         val remainingIds = next.tabs.map { it.id }.toSet()
         _blockedPopupsByTab.value = _blockedPopupsByTab.value.filterKeys { it in remainingIds }
         _clusterState.value = next
@@ -1187,8 +1221,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // Address bar focus & editing actions
     fun onTapAddressBar() {
-        val tabUrl = activeTab()?.takeIf { !it.isHomepage }?.url.orEmpty()
-        _addressBar.value = AddressBarFocusPolicy.onTapAddressBar(_addressBar.value, activeTabUrl = tabUrl)
+        val rawUrl = activeTab()?.takeIf { it.hasCommittedPage }?.url.orEmpty()
+        val safeUrl = UrlUtils.stripUserinfo(rawUrl)
+        _addressBar.value = AddressBarFocusPolicy.onTapAddressBar(_addressBar.value, activeTabUrl = safeUrl)
     }
 
     fun onAddressSelectionApplied() {
@@ -1610,6 +1645,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!enabled) {
             _entryUpdatePromptRelease.value = null
         }
+    }
+
+    fun setPermissionDefault(type: SitePermissionType, mode: PermissionDefaultMode) {
+        _settings.value = when (type) {
+            SitePermissionType.LOCATION -> _settings.value.copy(locationPermissionDefault = mode)
+            SitePermissionType.CAMERA -> _settings.value.copy(cameraPermissionDefault = mode)
+            SitePermissionType.MICROPHONE -> _settings.value.copy(microphonePermissionDefault = mode)
+            SitePermissionType.NOTIFICATIONS -> _settings.value.copy(notificationsPermissionDefault = mode)
+        }
+        viewModelScope.launch { settingsStore.setPermissionDefault(type, mode) }
     }
 
     fun allowPopupsForSite(rawHostOrUrl: String) {
@@ -2106,6 +2151,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateTab(tabId, transform)
     }
 
+    override fun onNavigationStarted(tabId: String, pendingUrl: String) {
+        updateTab(tabId) { current ->
+            val nextSec = NavigationSecurityPolicy.onNavigationStarted(
+                current = CommittedNavigationState(
+                    committedUrl = current.url,
+                    committedHost = UrlUtils.extractRawHost(current.url),
+                    pendingUrl = current.pendingUrl,
+                    securityState = current.securityState,
+                    certificateInfo = current.certificateInfo,
+                    hasMixedContentWarning = current.hasMixedContentWarning,
+                    navigationId = current.navigationId,
+                    isLoading = current.isLoading
+                ),
+                requestedUrl = pendingUrl
+            )
+            current.copy(
+                pendingUrl = nextSec.pendingUrl,
+                isLoading = true,
+                progress = current.progress.coerceAtLeast(14),
+                hasCrashed = false
+            )
+        }
+    }
+
     override fun onPageCommitted(tabId: String, url: String) {
         val active = isActiveTab(tabId)
         val wasTab = currentTab(tabId)
@@ -2125,10 +2194,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        val committedPreview = NavigationSecurityPolicy.onNavigationCommitted(
+            current = CommittedNavigationState(
+                committedUrl = wasTab?.url.orEmpty(),
+                committedHost = UrlUtils.extractRawHost(wasTab?.url.orEmpty()),
+                pendingUrl = wasTab?.pendingUrl,
+                securityState = wasTab?.securityState ?: PageSecurityState.LOADING_NEUTRAL,
+                certificateInfo = wasTab?.certificateInfo,
+                hasMixedContentWarning = wasTab?.hasMixedContentWarning ?: false,
+                navigationId = wasTab?.navigationId ?: 0L,
+                isLoading = wasTab?.isLoading ?: false
+            ),
+            committedUrl = url
+        )
+        val nextTrackerState = TabTrackerCounter.onDocumentCommitted(
+            current = trackerCountersByTab[tabId] ?: TabTrackerCountState(),
+            navigationId = committedPreview.navigationId,
+            committedUrl = url
+        )
+        trackerCountersByTab[tabId] = nextTrackerState
         updateTab(tabId) {
             val urlChanged = it.url != url
+            val committed = NavigationSecurityPolicy.onNavigationCommitted(
+                current = CommittedNavigationState(
+                    committedUrl = it.url,
+                    committedHost = UrlUtils.extractRawHost(it.url),
+                    pendingUrl = it.pendingUrl,
+                    securityState = it.securityState,
+                    certificateInfo = it.certificateInfo,
+                    hasMixedContentWarning = it.hasMixedContentWarning,
+                    navigationId = it.navigationId,
+                    isLoading = it.isLoading
+                ),
+                committedUrl = url
+            )
             it.copy(
-                url = url,
+                url = committed.committedUrl,
+                pendingUrl = null,
+                navigationId = committed.navigationId,
+                isSecure = committed.isSecure,
+                securityState = committed.securityState,
+                certificateInfo = committed.certificateInfo,
+                hasMixedContentWarning = committed.hasMixedContentWarning,
+                blockedTrackersCount = nextTrackerState.count,
+                hasFirstPaint = if (urlChanged) false else it.hasFirstPaint,
                 title = if (urlChanged || it.title == "New Tab" || it.title == "Private Tab" || it.title.isBlank()) {
                     UrlUtils.extractHost(url).ifBlank { url }
                 } else {
@@ -2139,12 +2248,62 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (active) {
             suggestionJob?.cancel()
             _suggestions.value = emptyList()
-            _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(_addressBar.value, url)
+            _addressBar.value = AddressBarFocusPolicy.onNavigationCommitted(
+                _addressBar.value,
+                UrlUtils.stripUserinfo(url)
+            )
             if (wasTab == null || wasTab.url != url) {
                 resetAddressBarScroll()
             }
         }
         persistNormalTabs()
+    }
+
+    override fun onNavigationStopped(tabId: String, success: Boolean) {
+        updateTab(tabId) { current ->
+            val state = CommittedNavigationState(
+                committedUrl = current.url,
+                committedHost = UrlUtils.extractRawHost(current.url),
+                pendingUrl = current.pendingUrl,
+                securityState = current.securityState,
+                certificateInfo = current.certificateInfo,
+                hasMixedContentWarning = current.hasMixedContentWarning,
+                navigationId = current.navigationId,
+                isLoading = current.isLoading
+            )
+            val settled = if (success) {
+                NavigationSecurityPolicy.onNavigationFinished(state)
+            } else {
+                NavigationSecurityPolicy.onNavigationAbortedOrFailed(state)
+            }
+            current.copy(
+                pendingUrl = settled.pendingUrl,
+                isLoading = false,
+                progress = 100,
+                hasFirstPaint = if (current.url.isNotBlank()) true else current.hasFirstPaint
+            )
+        }
+    }
+
+    override fun onTrackerOrAdBlocked(tabId: String, dedupeKey: String) {
+        val tab = currentTab(tabId) ?: return
+        if (!tab.hasCommittedPage) return
+        val existing = trackerCountersByTab[tabId] ?: TabTrackerCounter.onDocumentCommitted(
+            current = TabTrackerCountState(),
+            navigationId = tab.navigationId,
+            committedUrl = tab.url
+        )
+        val updated = TabTrackerCounter.recordBlocked(
+            current = existing,
+            navigationId = tab.navigationId,
+            dedupeKey = dedupeKey
+        )
+        trackerCountersByTab[tabId] = updated
+        if (tab.blockedTrackersCount != updated.count) {
+            updateTab(tabId) {
+                it.copy(blockedTrackersCount = maxOf(it.blockedTrackersCount, updated.count))
+            }
+        }
     }
 
     override fun onOpenNewTabFromSession(
@@ -2280,6 +2439,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onRememberRedirectAdDomain(sourceHost: String, redirectHost: String) {
+        GeckoEngineManager.syncRememberedAdDomains()
         viewModelScope.launch(Dispatchers.IO) {
             settingsStore.saveRememberedRedirectAdDomains(
                 PopupBlockerPolicy.exportRememberedRedirectDomains()

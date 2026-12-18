@@ -68,12 +68,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -82,6 +84,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -156,10 +159,11 @@ fun BrowserMenuSheet(
     onPinToHomeScreen: () -> Unit,
     onShare: () -> Unit,
     onCopyLink: () -> Unit,
+    onOpenShield: () -> Unit = {},
     hasUpdateBadge: Boolean = false,
     onOpenSettings: () -> Unit
 ) {
-    val onWebPage = tab != null && !tab.isHomepage
+    val onWebPage = tab != null && tab.hasCommittedPage
     val isFtpPage = tab?.isFtpPage == true
     val reducedMotion = rememberReducedMotion()
     var revealed by remember { mutableStateOf(reducedMotion) }
@@ -251,6 +255,51 @@ fun BrowserMenuSheet(
                             label = "Scan QR",
                             onClick = { onDismiss(); onOpenQr() }
                         )
+                    }
+
+                    if (!isFtpPage) {
+                        Spacer(modifier = Modifier.height(LumaSpace.sm))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onOpenShield()
+                                }
+                                .testTag("menu_shield_row")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shield,
+                                    contentDescription = "Site security and trackers",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Site Security & Certificate",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${tab.blockedTrackersCount} trackers & ads blocked on this page",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("menu_tracker_count")
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(
@@ -563,18 +612,21 @@ fun SiteShieldDialog(
     tab: BrowserTab?,
     settings: BrowserSettings,
     siteRule: SiteControlRule? = null,
+    onCopyUrl: (String) -> Unit = {},
     onUpdateSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onToggleSiteForceDark: (host: String, disabled: Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val onPage = tab != null && !tab.isHomepage
+    val onPage = tab != null && tab.hasCommittedPage
     val isFtp = tab?.isFtpPage == true
     val isFtps = isFtp && tab?.url?.lowercase()?.startsWith("ftps://") == true
     val securityState = tab?.securityState ?: PageSecurityState.LOADING_NEUTRAL
-    val isSecureConnection = onPage && securityState == PageSecurityState.SECURE
-    val isInsecureWarning = onPage && securityState == PageSecurityState.INSECURE_WARNING
-    val host = if (onPage) tab.host else "LumaBrowser Home"
+    val hasMixedWarning = onPage && tab.hasMixedContentWarning
+    val isSecureConnection = onPage && securityState == PageSecurityState.SECURE && !hasMixedWarning
+    val isInsecureWarning = onPage && (securityState == PageSecurityState.INSECURE_WARNING || hasMixedWarning)
+    val safeFullUrl = if (onPage) UrlUtils.stripUserinfo(tab.url) else ""
+    val host = if (onPage) tab.host else "Start page"
     val controlHost = if (onPage && !isFtp) GoogleDomainPolicy.canonicalControlHost(tab.url) else ""
     val darkSiteHost = if (onPage && !isFtp) DarkWebsitePolicy.canonicalHostKey(tab.url) else ""
     val isDarkTheme = DarkWebsitePolicy.isDarkThemeActive(
@@ -592,13 +644,14 @@ fun SiteShieldDialog(
     val cookiesAllowed = siteRule?.cookiesAllowed ?: true
     val policy = siteRule?.trackingPolicy ?: SiteTrackingPolicy.GLOBAL_DEFAULT
     val desktop = siteRule?.desktopMode ?: (tab?.desktopMode == true)
+    val certInfo = tab?.certificateInfo
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
                 imageVector = when {
-                    !onPage || isSecureConnection -> Icons.Rounded.Shield
+                    !onPage || isSecureConnection -> Icons.Rounded.Lock
                     isInsecureWarning -> Icons.Rounded.LockOpen
                     else -> Icons.Rounded.Shield
                 },
@@ -613,13 +666,16 @@ fun SiteShieldDialog(
         title = {
             Text(
                 text = host,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("cert_sheet_host")
             )
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .testTag("site_shield_dialog_content"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -637,30 +693,167 @@ fun SiteShieldDialog(
                     Text(
                         text = when {
                             !onPage -> "Local start page"
+                            hasMixedWarning -> "Mixed content detected — connection not fully secure"
                             isFtps && isSecureConnection -> "Encrypted FTPS connection (TLS)"
                             isFtp -> "Plain FTP connection (unencrypted)"
                             isSecureConnection -> "Encrypted HTTPS connection"
                             isInsecureWarning -> "Connection is not encrypted"
-                            else -> "Checking connection security..."
+                            else -> "Checking connection security…"
                         },
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
+
+                // Full URL display + one-tap Copy so user can inspect & verify the exact address
+                if (onPage && safeFullUrl.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = safeFullUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cert_sheet_full_url")
+                            )
+                            IconButton(
+                                onClick = { onCopyUrl(safeFullUrl) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("cert_sheet_copy_url")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy full URL",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Certificate Details section bound to the committed page
+                if (onPage && !isFtp) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .testTag("certificate_details_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Certificate details",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (certInfo != null) {
+                                CertDetailRow("Host", certInfo.host)
+                                CertDetailRow("Issuer", certInfo.issuer)
+                                CertDetailRow("Valid from", certInfo.notBeforeUtc)
+                                CertDetailRow("Valid until", certInfo.notAfterUtc)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "SHA-256 fingerprint",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = certInfo.sha256Fingerprint,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("cert_sheet_fingerprint")
+                                        )
+                                        IconButton(
+                                            onClick = { onCopyUrl(certInfo.sha256Fingerprint) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ContentCopy,
+                                                contentDescription = "Copy SHA-256 fingerprint",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (isSecureConnection) {
+                                Text(
+                                    text = "TLS verified by GeckoView for $host. Certificate chain metadata was not exposed for this response.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (isInsecureWarning) {
+                                Text(
+                                    text = "No trusted TLS certificate. Certificate errors are hard-blocked and cannot be bypassed.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            } else {
+                                Text(
+                                    text = "Waiting for committed TLS handshake…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                 ShieldStatRow("Global privacy", settings.privacyLevel.title)
+                ShieldStatRow(
+                    "Fingerprinting protection",
+                    if (settings.privacyLevel == com.example.core.PrivacyLevel.STRICT) {
+                        "Active (Strict)"
+                    } else {
+                        "Off in Balanced"
+                    }
+                )
                 if (!isFtp) {
                     ShieldStatRow(
                         "Site tracking shield",
                         when {
                             isYt -> "Strict (YouTube Ad-Free)"
-                            effectiveTpEnabled -> "Strict blocking"
-                            else -> "Allowed (Google-friendly)"
+                            effectiveTpEnabled -> "Blocking trackers & ads"
+                            else -> "Allowed for site"
                         }
                     )
-                    ShieldStatRow("Ads & trackers blocked (tab)", "${tab?.blockedTrackersCount ?: 0}")
+                    ShieldStatRow(
+                        "Trackers & ads blocked",
+                        "${tab?.blockedTrackersCount ?: 0}",
+                        valueTag = "shield_tracker_count"
+                    )
                 }
                 ShieldStatRow("HTTPS-Only mode", if (settings.httpsOnlyEnabled) "On" else "Off")
                 ShieldStatRow("DNS-over-HTTPS", settings.dohProvider.displayName)
+                ShieldStatRow(
+                    "ECH (Encrypted Client Hello)",
+                    if (settings.isEchActiveWhenSupported) "When supported" else "Requires DoH"
+                )
                 ShieldStatRow("WebRTC", if (settings.webRtcEnabled) "Enabled" else "Blocked")
 
                 if (onPage && !isFtp && controlHost.isNotBlank()) {
@@ -814,7 +1007,7 @@ fun SiteShieldDialog(
 }
 
 @Composable
-private fun ShieldStatRow(label: String, value: String) {
+private fun ShieldStatRow(label: String, value: String, valueTag: String? = null) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -828,6 +1021,23 @@ private fun ShieldStatRow(label: String, value: String) {
         Text(
             text = value,
             style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = if (valueTag != null) Modifier.testTag(valueTag) else Modifier
+        )
+    }
+}
+
+@Composable
+private fun CertDetailRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface
         )
     }
@@ -1232,12 +1442,13 @@ fun SitePermissionDialog(
     request: SitePermissionRequest,
     onDismiss: () -> Unit
 ) {
-    var rememberChoice by remember(request) { mutableStateOf(true) }
+    // Never precheck "Remember this decision" — user must opt in explicitly.
+    var rememberChoice by remember(request) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { onDismiss(); request.onDecision(false, false) },
         title = { Text(request.title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("${request.host} wants to ${request.permissionLabel}.")
                 Row(
                     modifier = Modifier
@@ -1245,35 +1456,52 @@ fun SitePermissionDialog(
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { rememberChoice = !rememberChoice }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 4.dp)
+                        .testTag("permission_remember_row"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
                         checked = rememberChoice,
-                        onCheckedChange = { rememberChoice = it }
+                        onCheckedChange = { rememberChoice = it },
+                        modifier = Modifier.testTag("permission_remember_checkbox")
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (request.isPrivate) {
                             "Remember for this private session"
                         } else {
-                            "Remember decision for this site"
+                            "Remember this decision"
                         },
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
+                // Equal-weight Block and Allow buttons — no visual bias or dark pattern.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onDismiss(); request.onDecision(false, rememberChoice) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("permission_block_button")
+                    ) {
+                        Text("Block")
+                    }
+                    OutlinedButton(
+                        onClick = { onDismiss(); request.onDecision(true, rememberChoice) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("permission_allow_button")
+                    ) {
+                        Text("Allow")
+                    }
+                }
             }
         },
-        confirmButton = {
-            Button(onClick = { onDismiss(); request.onDecision(true, rememberChoice) }) {
-                Text("Allow")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { onDismiss(); request.onDecision(false, rememberChoice) }) {
-                Text("Block")
-            }
-        }
+        confirmButton = {}
     )
 }
 

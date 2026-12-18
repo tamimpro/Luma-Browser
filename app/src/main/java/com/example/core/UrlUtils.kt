@@ -155,33 +155,166 @@ object UrlUtils {
         return "$scheme://$toggledHost$portPart$rest"
     }
 
+    /**
+     * Strips any userinfo (`user[:pass]@`) segment from the authority of a URL so
+     * phishing/spoof URLs like `https://trusted.example@evil.example/` never display
+     * `trusted.example` as the host.
+     */
+    fun stripUserinfo(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        val schemeSep = trimmed.indexOf("://")
+        if (schemeSep <= 0) return trimmed
+        val scheme = trimmed.substring(0, schemeSep)
+        val afterScheme = trimmed.substring(schemeSep + 3)
+        val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val authority = if (authorityEnd < 0) afterScheme else afterScheme.substring(0, authorityEnd)
+        val rest = if (authorityEnd < 0) "" else afterScheme.substring(authorityEnd)
+        val atIdx = authority.lastIndexOf('@')
+        if (atIdx < 0) return trimmed
+        val cleanAuthority = authority.substring(atIdx + 1)
+        return if (cleanAuthority.isBlank()) trimmed else "$scheme://$cleanAuthority$rest"
+    }
+
     fun extractHost(url: String): String {
         if (url.isBlank()) return ""
-        val safeUrl = if (LocalNetworkPolicy.isFtpUrl(url)) LocalNetworkPolicy.redactFtpUrl(url) else url
+        val safeUrl = stripUserinfo(
+            if (LocalNetworkPolicy.isFtpUrl(url)) LocalNetworkPolicy.redactFtpUrl(url) else url
+        )
         return try {
             val uri = URI(safeUrl)
-            val host = uri.host ?: return safeUrl.take(40)
-            host.removePrefix("www.").removePrefix("m.")
-        } catch (_: Throwable) {
-            safeUrl.removePrefix("https://")
-                .removePrefix("http://")
-                .removePrefix("ftps://")
-                .removePrefix("ftp://")
-                .substringBefore('/')
-                .substringBefore('?')
-                .substringAfterLast('@')
+            val host = uri.host ?: return fallbackExtractHost(safeUrl)
+            host.trimStart('[').trimEnd(']').lowercase(Locale.US)
                 .removePrefix("www.")
-                .take(40)
+                .removePrefix("m.")
+        } catch (_: Throwable) {
+            fallbackExtractHost(safeUrl)
         }
     }
 
+    private fun fallbackExtractHost(safeUrl: String): String {
+        val withoutScheme = safeUrl
+            .substringAfter("://", safeUrl)
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('@')
+        val hostOnly = if (withoutScheme.startsWith("[")) {
+            withoutScheme.substringBefore(']').trimStart('[')
+        } else {
+            withoutScheme.substringBefore(':')
+        }
+        return hostOnly.lowercase(Locale.US)
+            .removePrefix("www.")
+            .removePrefix("m.")
+    }
+
     fun extractRawHost(url: String): String {
-        val safeUrl = if (LocalNetworkPolicy.isFtpUrl(url)) LocalNetworkPolicy.redactFtpUrl(url) else url
+        if (url.isBlank()) return ""
+        val safeUrl = stripUserinfo(
+            if (LocalNetworkPolicy.isFtpUrl(url)) LocalNetworkPolicy.redactFtpUrl(url) else url
+        )
         return try {
-            URI(safeUrl).host?.trimStart('[')?.trimEnd(']')?.lowercase(Locale.US).orEmpty()
+            URI(safeUrl).host?.trimStart('[')?.trimEnd(']')?.lowercase(Locale.US)
+                ?: LocalNetworkPolicy.extractRawHost(safeUrl)
         } catch (_: Throwable) {
             LocalNetworkPolicy.extractRawHost(safeUrl)
         }
+    }
+
+    /**
+     * Extracts the registrable domain (eTLD+1) for a URL or host, always stripping any userinfo@.
+     * Returns IP literals and localhost verbatim.
+     */
+    fun extractRegistrableDomain(urlOrHost: String): String {
+        val host = extractRawHost(urlOrHost).trimEnd('.')
+        if (host.isBlank()) return ""
+        if (host == "localhost" || ipv4Regex.matches(host) || host.contains(':')) return host
+        val labels = host.split('.').filter { it.isNotBlank() }
+        if (labels.size <= 2) return host
+        val secondLast = labels[labels.size - 2]
+        val last = labels.last()
+        val isMultiPartPublicSuffix = last.length == 2 && secondLast in multiPartSecondLevelTlds
+        return if (isMultiPartPublicSuffix && labels.size >= 3) {
+            labels.takeLast(3).joinToString(".")
+        } else {
+            labels.takeLast(2).joinToString(".")
+        }
+    }
+
+    data class SplitDisplayHost(
+        val schemePrefix: String = "",
+        val subdomainPrefix: String,
+        val registrableDomain: String,
+        val portSuffix: String,
+        val pathAndQuery: String = ""
+    ) {
+        val fullHost: String
+            get() = buildString {
+                append(subdomainPrefix)
+                append(registrableDomain)
+            }
+
+        val fullHostWithPort: String
+            get() = buildString {
+                append(subdomainPrefix)
+                append(registrableDomain)
+                append(portSuffix)
+            }
+    }
+
+    /**
+     * Splits a URL's real host (with userinfo stripped) into scheme + subdomain prefix + registrable domain + port + path,
+     * so UI renderers can keep the full registrable domain always visible and never truncated away.
+     */
+    fun splitHostForDisplay(url: String): SplitDisplayHost {
+        val formatted = formatDisplayUrl(url)
+        val rawAuthority = formatted.hostPart
+        if (rawAuthority.isBlank()) {
+            return SplitDisplayHost(
+                schemePrefix = formatted.schemePrefix,
+                subdomainPrefix = "",
+                registrableDomain = "",
+                portSuffix = "",
+                pathAndQuery = formatted.restPart
+            )
+        }
+
+        val (hostNoPort, portSuffix) = if (rawAuthority.startsWith("[")) {
+            val closeBracket = rawAuthority.indexOf(']')
+            if (closeBracket > 0 && closeBracket < rawAuthority.lastIndex && rawAuthority[closeBracket + 1] == ':') {
+                rawAuthority.substring(0, closeBracket + 1) to rawAuthority.substring(closeBracket + 1)
+            } else {
+                rawAuthority to ""
+            }
+        } else {
+            val colon = rawAuthority.lastIndexOf(':')
+            if (colon > 0 && rawAuthority.substring(colon + 1).all { it.isDigit() }) {
+                rawAuthority.substring(0, colon) to rawAuthority.substring(colon)
+            } else {
+                rawAuthority to ""
+            }
+        }
+
+        val cleanHost = hostNoPort.lowercase(Locale.US).trimEnd('.')
+        val registrable = extractRegistrableDomain(cleanHost)
+        if (registrable.isBlank() || cleanHost == registrable || !cleanHost.endsWith(".$registrable")) {
+            return SplitDisplayHost(
+                schemePrefix = formatted.schemePrefix,
+                subdomainPrefix = "",
+                registrableDomain = cleanHost,
+                portSuffix = portSuffix,
+                pathAndQuery = formatted.restPart
+            )
+        }
+        val sub = cleanHost.removeSuffix(registrable) // includes trailing '.'
+        return SplitDisplayHost(
+            schemePrefix = formatted.schemePrefix,
+            subdomainPrefix = sub,
+            registrableDomain = registrable,
+            portSuffix = portSuffix,
+            pathAndQuery = formatted.restPart
+        )
     }
 
     data class FormattedDisplayUrl(
@@ -193,11 +326,13 @@ object UrlUtils {
     fun formatDisplayUrl(url: String): FormattedDisplayUrl {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return FormattedDisplayUrl("", "", "")
-        val safe = if (LocalNetworkPolicy.isFtpUrl(trimmed)) {
-            LocalNetworkPolicy.redactFtpUrl(trimmed)
-        } else {
-            trimmed
-        }
+        val safe = stripUserinfo(
+            if (LocalNetworkPolicy.isFtpUrl(trimmed)) {
+                LocalNetworkPolicy.redactFtpUrl(trimmed)
+            } else {
+                trimmed
+            }
+        )
         val lower = safe.lowercase(Locale.US)
         val (schemePrefix, remainder) = when {
             lower.startsWith("https://") -> "" to safe.substring(8)
@@ -207,12 +342,14 @@ object UrlUtils {
             else -> return FormattedDisplayUrl("", safe, "")
         }
         val splitIdx = remainder.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val rawAuthority = if (splitIdx < 0) remainder else remainder.substring(0, splitIdx)
+        val cleanAuthority = rawAuthority.substringAfterLast('@')
         return if (splitIdx < 0) {
-            FormattedDisplayUrl(schemePrefix, remainder, "")
+            FormattedDisplayUrl(schemePrefix, cleanAuthority, "")
         } else {
             FormattedDisplayUrl(
                 schemePrefix = schemePrefix,
-                hostPart = remainder.substring(0, splitIdx),
+                hostPart = cleanAuthority,
                 restPart = remainder.substring(splitIdx)
             )
         }

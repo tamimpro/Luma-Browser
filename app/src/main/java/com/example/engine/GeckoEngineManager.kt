@@ -272,6 +272,19 @@ object GeckoEngineManager {
         pushPrivacyToExtension(lastAppliedSettings)
     }
 
+    fun syncRememberedAdDomains() {
+        pushPrivacyToExtension(lastAppliedSettings)
+    }
+
+    fun clearPrivateBrowsingData() {
+        clearRequestHeadersCache()
+        SafeUtils.safeRun(TAG) {
+            helperPort?.postMessage(
+                JSONObject().put("type", "clear_private_state")
+            )
+        }
+    }
+
     fun activeDohProvider(settings: BrowserSettings): DohProvider {
         if (settings.dohProvider == DohProvider.OFF) return DohProvider.OFF
         return activeDohOverride ?: settings.dohProvider
@@ -408,7 +421,7 @@ object GeckoEngineManager {
     }
 
     fun getDefaultMobileUserAgent(): String {
-        return SafeUtils.safeCall(TAG, "Mozilla/5.0 (Android 14; Mobile; rv:147.0) Gecko/147.0 Firefox/147.0") {
+        return SafeUtils.safeCall(TAG, "Mozilla/5.0 (Android 14; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0") {
             GeckoSession.getDefaultUserAgent()
         }
     }
@@ -653,6 +666,10 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.fallback_to_origin_when_all_failed", false, branch)
+            GeckoPreferenceController.setGeckoPref("security.mixed_content.block_active_content", true, branch)
+            GeckoPreferenceController.setGeckoPref("security.mixed_content.upgrade_display_content", true, branch)
+            GeckoPreferenceController.setGeckoPref("dom.security.https_only_mode", settings.httpsOnlyEnabled, branch)
+            GeckoPreferenceController.setGeckoPref("dom.security.https_only_mode_pbm", settings.httpsOnlyEnabled, branch)
             applyDarkModePrefs(settings)
             GeckoPreferenceController.setGeckoPref("dom.disable_open_during_load", settings.blockPopupsEnabled, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_maximum", 3, branch)
@@ -1052,6 +1069,10 @@ object GeckoEngineManager {
                 .put("pathMarkers", JSONArray(PopupBlockerPolicy.fakeDownloadOrPopunderPathMarkers))
                 .put("queryKeys", JSONArray(PopupBlockerPolicy.popupAdQueryKeys.toList()))
                 .put("disabledAdHosts", JSONArray(disabledAdHosts.toList()))
+                .put(
+                    "rememberedAdDomainsBySite",
+                    JSONArray(PopupBlockerPolicy.exportRememberedRedirectDomains().toList())
+                )
                 .put("darkModeEnabled", isDarkWebsiteThemeActive(settings))
                 .put("forceDarkDisabledHosts", JSONArray(settings.forceDarkDisabledHosts.toList()))
             helperPort?.postMessage(msg)
@@ -1188,6 +1209,10 @@ object GeckoEngineManager {
             appendLine("  network.dns.echconfig.enabled: true")
             appendLine("  network.dns.http3_echconfig.enabled: true")
             appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed: false")
+            appendLine("  security.mixed_content.block_active_content: true")
+            appendLine("  security.mixed_content.upgrade_display_content: true")
+            appendLine("  dom.security.https_only_mode: ${settings.httpsOnlyEnabled}")
+            appendLine("  dom.security.https_only_mode_pbm: ${settings.httpsOnlyEnabled}")
             appendLine("  network.http.referer.XOriginTrimmingPolicy: 2")
             appendLine("  privacy.query_stripping.enabled: true")
             appendLine("  privacy.query_stripping.enabled.pbmode: true")

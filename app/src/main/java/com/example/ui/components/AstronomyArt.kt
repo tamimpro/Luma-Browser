@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,6 +9,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,9 +31,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.LumaThemeMode
+import com.example.ui.theme.artworkDrawableRes
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -83,24 +89,62 @@ fun StarfieldBackdrop(
     val isLight = !isPrivateMode && themeMode == LumaThemeMode.LUNAR_LIGHT
     val primary = MaterialTheme.colorScheme.primary
     val bg = MaterialTheme.colorScheme.background
+    val artworkRes = if (isPrivateMode) null else themeMode.artworkDrawableRes()
 
-    Box(modifier = modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(color = bg)
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        primary.copy(alpha = if (isLight) 0.06f else 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.5f, size.height * 0.12f),
-                    radius = size.maxDimension * 0.65f
-                )
-            )
-            if (!isLight && themeMode != LumaThemeMode.AMOLED_BLACK) {
+    Box(modifier = modifier.fillMaxSize().background(bg)) {
+        Crossfade(
+            targetState = artworkRes,
+            animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 320),
+            label = "themeArtworkBackdrop",
+            modifier = Modifier.fillMaxSize()
+        ) { resId ->
+            if (resId != null) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        painter = painterResource(id = resId),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Balanced dark cosmic readability scrim so UI typography and tiles stay crisp over artwork
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        bg.copy(alpha = 0.56f),
+                                        bg.copy(alpha = 0.28f),
+                                        bg.copy(alpha = 0.44f),
+                                        bg.copy(alpha = 0.78f)
+                                    )
+                                )
+                            )
+                    )
+                }
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(color = bg)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                primary.copy(alpha = if (isLight) 0.06f else 0.08f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.12f),
+                            radius = size.maxDimension * 0.65f
+                        )
+                    )
+                }
+            }
+        }
+
+        if (!isLight && themeMode != LumaThemeMode.AMOLED_BLACK) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val starOpacityScale = if (artworkRes != null) 0.55f else 1f
                 stars.forEach { star ->
                     val wave = if (reducedMotion) 0.5f else (sin(pulse + star.phaseOffset) + 1f) * 0.5f
-                    val alpha = 0.09f + 0.16f * wave
+                    val alpha = (0.09f + 0.16f * wave) * starOpacityScale
                     val color = if (star.isAccent) primary else Color.White
                     drawCircle(
                         color = color.copy(alpha = alpha),

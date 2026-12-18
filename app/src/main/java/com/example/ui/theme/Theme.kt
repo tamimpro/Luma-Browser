@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.LumaThemeMode
 import com.example.ui.components.LumaMotion
 import com.example.ui.components.rememberReducedMotion
@@ -36,6 +38,52 @@ val LumaShapes = Shapes(
     large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
+
+@DrawableRes
+fun LumaThemeMode.artworkDrawableRes(): Int? = when (this) {
+    LumaThemeMode.NEBULA -> R.drawable.img_theme_nebula
+    LumaThemeMode.GALAXY -> R.drawable.img_theme_galaxy
+    LumaThemeMode.PLANET_SURFACE -> R.drawable.img_theme_planet_surface
+    LumaThemeMode.DEEP_SPACE_STATION -> R.drawable.img_theme_deep_space_station
+    LumaThemeMode.AURORA_SKY -> R.drawable.img_theme_aurora_sky
+    else -> null
+}
+
+fun LumaThemeMode.previewAccentColor(): Color = when (this) {
+    LumaThemeMode.DEEP_SPACE -> DeepSpacePrimary
+    LumaThemeMode.NEBULA -> NebulaPrimary
+    LumaThemeMode.GALAXY -> GalaxyPrimary
+    LumaThemeMode.PLANET_SURFACE -> PlanetSurfacePrimary
+    LumaThemeMode.DEEP_SPACE_STATION -> StationPrimary
+    LumaThemeMode.AURORA_SKY -> AuroraPrimary
+    LumaThemeMode.LUNAR_LIGHT -> LunarPrimary
+    LumaThemeMode.AMOLED_BLACK -> DeepSpacePrimary
+    LumaThemeMode.DYNAMIC -> DeepSpaceSecondary
+}
+
+fun LumaThemeMode.previewSecondaryColor(): Color = when (this) {
+    LumaThemeMode.DEEP_SPACE -> DeepSpaceSecondary
+    LumaThemeMode.NEBULA -> NebulaSecondary
+    LumaThemeMode.GALAXY -> GalaxySecondary
+    LumaThemeMode.PLANET_SURFACE -> PlanetSurfaceSecondary
+    LumaThemeMode.DEEP_SPACE_STATION -> StationSecondary
+    LumaThemeMode.AURORA_SKY -> AuroraSecondary
+    LumaThemeMode.LUNAR_LIGHT -> LunarSecondary
+    LumaThemeMode.AMOLED_BLACK -> DeepSpaceSecondary
+    LumaThemeMode.DYNAMIC -> NebulaPrimary
+}
+
+fun LumaThemeMode.previewBackgroundColor(): Color = when (this) {
+    LumaThemeMode.DEEP_SPACE -> DeepSpaceBg
+    LumaThemeMode.NEBULA -> NebulaBg
+    LumaThemeMode.GALAXY -> GalaxyBg
+    LumaThemeMode.PLANET_SURFACE -> PlanetSurfaceBg
+    LumaThemeMode.DEEP_SPACE_STATION -> StationBg
+    LumaThemeMode.AURORA_SKY -> AuroraBg
+    LumaThemeMode.LUNAR_LIGHT -> LunarBg
+    LumaThemeMode.AMOLED_BLACK -> AmoledBg
+    LumaThemeMode.DYNAMIC -> DeepSpaceSurface
+}
 
 private val DeepSpaceColorScheme = darkColorScheme(
     primary = DeepSpacePrimary,
@@ -58,21 +106,97 @@ private val DeepSpaceColorScheme = darkColorScheme(
 
 private val NebulaColorScheme = darkColorScheme(
     primary = NebulaPrimary,
-    onPrimary = Color(0xFF200C40),
-    primaryContainer = Color(0xFF2F2052),
-    onPrimaryContainer = DeepSpaceOnSurface,
+    onPrimary = Color(0xFF210A3E),
+    primaryContainer = Color(0xFF331F59),
+    onPrimaryContainer = NebulaOnSurface,
     secondary = NebulaSecondary,
-    onSecondary = Color(0xFF111638),
-    secondaryContainer = Color(0xFF201B40),
-    onSecondaryContainer = DeepSpaceOnSurface,
+    onSecondary = Color(0xFF330C22),
+    secondaryContainer = Color(0xFF261A46),
+    onSecondaryContainer = NebulaOnSurface,
     tertiary = NebulaTertiary,
     background = NebulaBg,
-    onBackground = DeepSpaceOnSurface,
+    onBackground = NebulaOnSurface,
     surface = NebulaSurface,
-    onSurface = DeepSpaceOnSurface,
+    onSurface = NebulaOnSurface,
     surfaceVariant = NebulaSurfaceHigh,
-    onSurfaceVariant = Color(0xFFA79DC9),
-    outline = Color(0xFF332859)
+    onSurfaceVariant = NebulaOnSurfaceVar,
+    outline = NebulaOutline
+)
+
+private val GalaxyColorScheme = darkColorScheme(
+    primary = GalaxyPrimary,
+    onPrimary = Color(0xFF2B1C04),
+    primaryContainer = Color(0xFF2A2630),
+    onPrimaryContainer = GalaxyOnSurface,
+    secondary = GalaxySecondary,
+    onSecondary = Color(0xFF091D3D),
+    secondaryContainer = Color(0xFF182644),
+    onSecondaryContainer = GalaxyOnSurface,
+    tertiary = GalaxyTertiary,
+    background = GalaxyBg,
+    onBackground = GalaxyOnSurface,
+    surface = GalaxySurface,
+    onSurface = GalaxyOnSurface,
+    surfaceVariant = GalaxySurfaceHigh,
+    onSurfaceVariant = GalaxyOnSurfaceVar,
+    outline = GalaxyOutline
+)
+
+private val PlanetSurfaceColorScheme = darkColorScheme(
+    primary = PlanetSurfacePrimary,
+    onPrimary = Color(0xFF291807),
+    primaryContainer = Color(0xFF332920),
+    onPrimaryContainer = PlanetSurfaceOnSurface,
+    secondary = PlanetSurfaceSecondary,
+    onSecondary = Color(0xFF0C1E2B),
+    secondaryContainer = Color(0xFF1D2736),
+    onSecondaryContainer = PlanetSurfaceOnSurface,
+    tertiary = PlanetSurfaceTertiary,
+    background = PlanetSurfaceBg,
+    onBackground = PlanetSurfaceOnSurface,
+    surface = PlanetSurfaceSurface,
+    onSurface = PlanetSurfaceOnSurface,
+    surfaceVariant = PlanetSurfaceSurfaceHigh,
+    onSurfaceVariant = PlanetSurfaceOnSurfaceVar,
+    outline = PlanetSurfaceOutline
+)
+
+private val StationColorScheme = darkColorScheme(
+    primary = StationPrimary,
+    onPrimary = Color(0xFF04222B),
+    primaryContainer = Color(0xFF123442),
+    onPrimaryContainer = StationOnSurface,
+    secondary = StationSecondary,
+    onSecondary = Color(0xFF081D38),
+    secondaryContainer = Color(0xFF14273D),
+    onSecondaryContainer = StationOnSurface,
+    tertiary = StationTertiary,
+    background = StationBg,
+    onBackground = StationOnSurface,
+    surface = StationSurface,
+    onSurface = StationOnSurface,
+    surfaceVariant = StationSurfaceHigh,
+    onSurfaceVariant = StationOnSurfaceVar,
+    outline = StationOutline
+)
+
+private val AuroraColorScheme = darkColorScheme(
+    primary = AuroraPrimary,
+    onPrimary = Color(0xFF04261B),
+    primaryContainer = Color(0xFF12382E),
+    onPrimaryContainer = AuroraOnSurface,
+    secondary = AuroraSecondary,
+    onSecondary = Color(0xFF1E0F3D),
+    secondaryContainer = Color(0xFF1E223A),
+    onSecondaryContainer = AuroraOnSurface,
+    tertiary = AuroraTertiary,
+    background = AuroraBg,
+    onBackground = AuroraOnSurface,
+    surface = AuroraSurface,
+    onSurface = AuroraOnSurface,
+    surfaceVariant = AuroraSurfaceHigh,
+    onSurfaceVariant = AuroraOnSurfaceVar,
+    outline = AuroraOutline
 )
 
 private val LunarLightColorScheme = lightColorScheme(
@@ -175,6 +299,10 @@ fun LumaBrowserTheme(
         }
         themeMode == LumaThemeMode.LUNAR_LIGHT -> LunarLightColorScheme
         themeMode == LumaThemeMode.NEBULA -> NebulaColorScheme
+        themeMode == LumaThemeMode.GALAXY -> GalaxyColorScheme
+        themeMode == LumaThemeMode.PLANET_SURFACE -> PlanetSurfaceColorScheme
+        themeMode == LumaThemeMode.DEEP_SPACE_STATION -> StationColorScheme
+        themeMode == LumaThemeMode.AURORA_SKY -> AuroraColorScheme
         themeMode == LumaThemeMode.AMOLED_BLACK -> AmoledColorScheme
         else -> DeepSpaceColorScheme
     }

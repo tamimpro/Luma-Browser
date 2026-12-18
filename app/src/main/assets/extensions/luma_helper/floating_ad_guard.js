@@ -13,6 +13,8 @@
 
   let enabled = true;
   let hostFullscreenActive = false;
+  let isScrollingNow = false;
+  let rememberedAdDomains = [];
   let adDomains = [
     "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
     "amazon-adsystem.com", "media.net", "criteo.com", "criteo.net", "gumgum.com", "seedtag.com",
@@ -122,7 +124,24 @@
     "[class*='slider-ad']",
     "[id*='slider-ad']",
     "[class*='slide-in-ad']",
-    "[id*='slide-in-ad']"
+    "[id*='slide-in-ad']",
+    "[class*='interstitial-ad']",
+    "[id*='interstitial-ad']",
+    "[class*='popunder']",
+    "[id*='popunder']",
+    "ins.adsbygoogle",
+    "[data-ad-slot]",
+    "[data-ad-client]",
+    "[id^='div-gpt-ad']",
+    ".vjs-pause-ad",
+    ".jw-pause-ad",
+    "[class*='pause-ad']",
+    "[class*='pause_ad']",
+    "[id*='taboola-']",
+    "[class*='trc_related_container']",
+    ".OUTBRAIN",
+    "[class*='mgid-widget']",
+    "[id*='M_ScriptRoot']"
   ].join(",\n") + ` {
     display: none !important;
     visibility: hidden !important;
@@ -169,8 +188,19 @@
   let scrollSettleTimer = null;
   let removedFloatingCount = 0;
 
+  function isVideoActivelyPlaying() {
+    try {
+      const vids = document.getElementsByTagName("video");
+      for (let i = 0; i < vids.length && i < 6; i++) {
+        const v = vids[i];
+        if (v && !v.paused && !v.ended && v.readyState >= 2) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function isFullscreenPaused() {
-    if (hostFullscreenActive) return true;
+    if (hostFullscreenActive || isScrollingNow || isVideoActivelyPlaying()) return true;
     try {
       if (document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement) {
         return true;
@@ -225,7 +255,7 @@
     if (!url || typeof url !== "string") return false;
     const host = extractHost(url);
     if (host && hostMatchesList(host, CMP_DOMAINS)) return false;
-    if (host && (host.startsWith("adservice.google.") || hostMatchesList(host, adDomains))) {
+    if (host && (host.startsWith("adservice.google.") || hostMatchesList(host, adDomains) || hostMatchesList(host, rememberedAdDomains))) {
       return true;
     }
     const lower = url.toLowerCase();
@@ -532,11 +562,13 @@
         const ancText = (ancestor.textContent || "").trim();
         if (visibleChildCount === 0 && (ancText.length === 0 || AD_ATTR_RE.test(ancSig))) {
           const acs = getComputedStyle(ancestor);
-          if (acs.position === "fixed" || acs.position === "sticky" || AD_ATTR_RE.test(ancSig)) {
+          if (acs.position === "fixed" || acs.position === "sticky" || AD_ATTR_RE.test(ancSig) || ancText.length === 0) {
             ancestor.setAttribute(HIDDEN_ATTR, "1");
             ancestor.style.setProperty("display", "none", "important");
             ancestor.style.setProperty("height", "0px", "important");
             ancestor.style.setProperty("min-height", "0px", "important");
+            ancestor.style.setProperty("margin", "0px", "important");
+            ancestor.style.setProperty("padding", "0px", "important");
             ancestor.style.setProperty("pointer-events", "none", "important");
             ancestor = ancestor.parentElement;
             continue;
@@ -669,6 +701,28 @@
     // Rule 2: Closed Shadow DOM / opaque direct-body fixed floating ad host
     if (isEmptyClosedShadowOrOpaqueAdHost(el, cs, rect, vh, attrSig)) {
       collapseAdElement(el, "shadow_host_floating", true);
+      return;
+    }
+
+    // Rule 2B: Invisible full-page tap/click overlay trap covering >= 40% viewport
+    if ((pos === "fixed" || pos === "absolute") && rect.width >= vw * 0.4 && rect.height >= vh * 0.4) {
+      const opacityVal = parseFloat(cs.opacity || "1");
+      const bgNorm = (cs.backgroundColor || "").replace(/\s+/g, "");
+      const transparentTrap = (!isNaN(opacityVal) && opacityVal < 0.08) || bgNorm === "transparent" || bgNorm === "rgba(0,0,0,0)";
+      const hasVisibleContent = textSnippet.length > 0 || !!(el.querySelector && el.querySelector("img, video, svg, picture, canvas, button, input, form"));
+      if (transparentTrap && !hasVisibleContent && (zIndex >= 50 || isDirectChildOfBodyOrHtml || linkInfo.hasAdDomain)) {
+        collapseAdElement(el, "invisible_tap_overlay", true);
+        return;
+      }
+    }
+
+    // Rule 2C: Standard IAB inline banner ad slots (300x250, 320x50, 320x100, 728x90, 970x250, 160x600, 300x600, 336x280, 468x60)
+    const isIabBannerSize =
+      (rect.width >= 290 && rect.width <= 345 && rect.height >= 45 && rect.height <= 290) ||
+      (rect.width >= 460 && rect.width <= 985 && rect.height >= 55 && rect.height <= 265) ||
+      (rect.width >= 150 && rect.width <= 315 && rect.height >= 580 && rect.height <= 625);
+    if (isIabBannerSize && (linkInfo.hasAdDomain || matchesAdAttr)) {
+      collapseAdElement(el, "iab_banner_slot", false);
       return;
     }
 
@@ -887,20 +941,41 @@
         if (Array.isArray(cfg.pathMarkers) && cfg.pathMarkers.length > 0) {
           pathMarkers = cfg.pathMarkers;
         }
+        if (Array.isArray(cfg.rememberedAdDomains) && cfg.rememberedAdDomains.length > 0) {
+          rememberedAdDomains = cfg.rememberedAdDomains.map((d) => canonicalHost(String(d)));
+        }
         injectStyleIntoRoot(document);
         scanRootTargeted(document);
       }).catch(() => {});
     }
   } catch (_) {}
 
-  // 3. Respect host fullscreen state notifications so video playback stays silky smooth.
+  // 3. Respect host fullscreen state and live remembered ad domain updates.
   try {
     if (typeof browser !== "undefined" && browser.runtime && browser.runtime.onMessage) {
       browser.runtime.onMessage.addListener((msg) => {
-        if (msg && msg.action === "fullscreen_state") {
+        if (!msg) return;
+        if (msg.action === "fullscreen_state") {
           hostFullscreenActive = !!msg.active;
           if (!hostFullscreenActive && enabled) {
             setTimeout(() => scanRootTargeted(document), 180);
+          }
+        } else if (msg.action === "update_remembered_ad_domains" && Array.isArray(msg.entries)) {
+          const pageCanon = canonicalHost(location.hostname || "");
+          const list = [];
+          for (let i = 0; i < msg.entries.length; i++) {
+            const e = String(msg.entries[i] || "");
+            const sep = e.indexOf("|");
+            if (sep <= 0 || sep >= e.length - 1) continue;
+            const site = canonicalHost(e.slice(0, sep));
+            const adH = canonicalHost(e.slice(sep + 1));
+            if (pageCanon && (pageCanon === site || pageCanon.endsWith("." + site))) {
+              list.push(adH);
+            }
+          }
+          rememberedAdDomains = list;
+          if (enabled && !isFullscreenPaused()) {
+            setTimeout(() => scanRootTargeted(document), 80);
           }
         }
       });
@@ -929,11 +1004,13 @@
 
   // 5. Passive post-scroll settle sweep catches scroll-triggered sticky/slide-in ads without scrolling jank.
   window.addEventListener("scroll", () => {
-    if (!enabled || isFullscreenPaused()) return;
+    if (!enabled || hostFullscreenActive) return;
+    isScrollingNow = true;
     if (scrollSettleTimer) clearTimeout(scrollSettleTimer);
     scrollSettleTimer = setTimeout(() => {
       scrollSettleTimer = null;
+      isScrollingNow = false;
       scanRootTargeted(document);
-    }, 120);
+    }, 180);
   }, { passive: true });
 })();
