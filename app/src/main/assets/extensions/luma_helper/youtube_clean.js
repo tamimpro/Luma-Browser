@@ -32,7 +32,7 @@
         "ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, " +
         "ytm-companion-ad-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay " +
         "{ display: none !important; }" +
-        // Cosmetic YouTube Premium header logo (desktop & mobile) — pure CSS, preserves
+        // Cosmetic YouTube Premium header logo (desktop & mobile) - pure CSS, preserves
         // exact element dimensions, hitbox, href, country code, and home-tap behavior.
         ":root { --luma-yt-premium-logo: " + PREMIUM_SVG_LIGHT + "; }" +
         "html[dark], ytd-app[dark], body[dark], html.dark-theme, ytm-app[dark], " +
@@ -60,7 +60,7 @@
         "ytd-masthead #logo-icon .yt-icon-shape { " +
         "opacity: 0 !important; pointer-events: none !important; " +
         "}" +
-        // Mobile header logo — never forces display on ytm-home-logo so search/watch hide works
+        // Mobile header logo - never forces display on ytm-home-logo so search/watch hide works
         "ytm-home-logo a, ytm-home-logo button, ytm-home-logo .mobile-topbar-header-endpoint { " +
         "background-image: var(--luma-yt-premium-logo) !important; " +
         "background-repeat: no-repeat !important; " +
@@ -224,14 +224,15 @@
       "ytm-bottom-sheet-renderer",
       ".ytm-menu-popup-renderer",
       "tp-yt-paper-dialog",
-      "ytm-player-settings-dialog",
-      "ytm-engagement-panel-section-list-renderer[visibility='ENGAGEMENT_PANEL_VISIBILITY_EXPANDED']",
-      "[role='dialog']"
+      "ytm-player-settings-dialog"
     ];
 
     function isElementVisible(el) {
       if (!el) return false;
       try {
+        if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") {
+          return false;
+        }
         var style = window.getComputedStyle(el);
         if (!style) return false;
         if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") <= 0.02) {
@@ -254,8 +255,23 @@
       return null;
     }
 
-    function reportOverlayState() {
-      var open = !!findOpenOverlay();
+    function isFullscreenToggleClick(target) {
+      if (!target || typeof target.closest !== "function") return false;
+      var btn = target.closest(
+        ".ytp-fullscreen-button, button.fullscreen-icon, [aria-label*='Exit full screen' i], [aria-label*='Exit fullscreen' i]"
+      );
+      if (btn) return true;
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        var anyFsBtn = target.closest(
+          "button[aria-label*='Full screen' i], button[aria-label*='Fullscreen' i], .player-control-fullscreen-button"
+        );
+        if (anyFsBtn) return true;
+      }
+      return false;
+    }
+
+    function reportOverlayState(forceOpen) {
+      var open = typeof forceOpen === "boolean" ? forceOpen : !!findOpenOverlay();
       safeSend({
         type: "fullscreen_overlay_state",
         pageUrl: window.location.href || "",
@@ -267,7 +283,7 @@
     function closeOpenOverlaySafely() {
       var overlay = findOpenOverlay();
       if (!overlay) {
-        reportOverlayState();
+        reportOverlayState(false);
         return false;
       }
       try {
@@ -291,9 +307,26 @@
       return true;
     }
 
-    doc.addEventListener("click", function () {
+    doc.addEventListener("click", function (e) {
+      if (isFullscreenToggleClick(e.target)) {
+        // Explicit user tap on YouTube's fullscreen button: clear stale overlay flag and signal exit intent.
+        safeSend({
+          type: "fullscreen_exit_intent",
+          pageUrl: window.location.href || ""
+        });
+        reportOverlayState(false);
+        return;
+      }
       reportOverlayState();
     }, true);
+
+    function handleYoutubeFullscreenChange() {
+      if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+        reportOverlayState(false);
+      }
+    }
+    doc.addEventListener("fullscreenchange", handleYoutubeFullscreenChange, { passive: true });
+    doc.addEventListener("webkitfullscreenchange", handleYoutubeFullscreenChange, { passive: true });
 
     // Event-driven video discovery & Spotify-style single-session crossfade.
     function findMainVideo() {

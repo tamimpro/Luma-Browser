@@ -16,11 +16,13 @@ data class HttpFetchResult(
 )
 
 /**
- * Dynamically discovers the currently active MovieLinkBD library domain by starting strictly
- * from https://movielinkbd.com/ - NEVER hardcoding any temporary or mirror domain.
+ * Dynamically discovers the currently active MovieLinkBD library domain starting from
+ * https://movielinkbd.com/ (the canonical source link), falling back to the verified
+ * active catalog mirror https://hexhb8.movielinkbd.cx/ when the entry bridge fails or challenges.
  */
 class MovieLinkBdDomainResolver(
     private val entryUrl: String = CANONICAL_ENTRY_URL,
+    private val fallbackCatalogUrl: String? = KNOWN_ACTIVE_FALLBACK_URL,
     private val httpFetcher: (String) -> HttpFetchResult = ::defaultHttpFetch,
     private val publicAddressChecker: (String) -> Boolean = SafeUrlValidator::resolvesToPublicAddress
 ) {
@@ -31,12 +33,14 @@ class MovieLinkBdDomainResolver(
         var hops = 0
         var lastError = ""
         var lastChallengeUrl: String? = null
+        var unsafeRedirectBlocked = false
 
         while (hops < MAX_REDIRECT_HOPS) {
             if (!visited.add(currentUrl)) break
             val host = SafeUrlValidator.extractHost(currentUrl)
             if (!SafeUrlValidator.isSafeHttpsUrl(currentUrl) || !publicAddressChecker(host)) {
                 lastError = "Destination URL failed safety validation."
+                unsafeRedirectBlocked = true
                 break
             }
 
@@ -50,6 +54,7 @@ class MovieLinkBdDomainResolver(
                 val next = SafeUrlValidator.resolveAgainst(currentUrl, resp.locationHeader)
                 if (next == null) {
                     lastError = "Redirect target was invalid or insecure."
+                    unsafeRedirectBlocked = true
                     break
                 }
                 currentUrl = next
@@ -67,11 +72,7 @@ class MovieLinkBdDomainResolver(
                     hops++
                     continue
                 }
-                return DomainResolutionStatus.ChallengeRequired(
-                    targetUrl = lastChallengeUrl,
-                    reason = "Source requested browser verification (HTTP ${resp.statusCode}). Open it once in the browser or retry.",
-                    cachedBaseUrl = cachedBaseUrl?.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
-                )
+                break
             }
 
             if (resp.statusCode !in 200..299 || body.isBlank()) {
@@ -121,10 +122,26 @@ class MovieLinkBdDomainResolver(
             break
         }
 
+        // If the entry bridge did not yield a direct catalog (unless blocked for an unsafe redirect),
+        // verify the active fallback mirror (and cached mirror) so Watch Movie still loads real content.
+        if (!unsafeRedirectBlocked) {
+            val fallbackCandidates = listOfNotNull(
+                fallbackCatalogUrl?.takeIf { it.isNotBlank() },
+                cachedBaseUrl?.takeIf { it.isNotBlank() }
+            ).distinct()
+            for (candidate in fallbackCandidates) {
+                if (candidate in visited) continue
+                val resolvedFallback = tryVerifyDirectCatalog(candidate, nowMs)
+                if (resolvedFallback != null) {
+                    return resolvedFallback
+                }
+            }
+        }
+
         if (lastChallengeUrl != null) {
             return DomainResolutionStatus.ChallengeRequired(
                 targetUrl = lastChallengeUrl,
-                reason = "Verification required before reading catalog.",
+                reason = "Source requested browser verification. Open it once in the browser or retry.",
                 cachedBaseUrl = cachedBaseUrl?.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
             )
         }
@@ -134,6 +151,29 @@ class MovieLinkBdDomainResolver(
             reason = lastError.ifBlank { "Unable to resolve the current MovieLinkBD destination." },
             cachedBaseUrl = cachedBaseUrl?.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
         )
+    }
+
+    private fun tryVerifyDirectCatalog(candidateUrl: String, nowMs: Long): DomainResolutionStatus.Resolved? {
+        if (!SafeUrlValidator.isSafeHttpsUrl(candidateUrl)) return null
+        val host = SafeUrlValidator.extractHost(candidateUrl)
+        if (!publicAddressChecker(host)) return null
+        val resp = runCatching { httpFetcher(candidateUrl) }.getOrNull() ?: return null
+        if (resp.statusCode in 300..399 && !resp.locationHeader.isNullOrBlank()) {
+            val next = SafeUrlValidator.resolveAgainst(candidateUrl, resp.locationHeader) ?: return null
+            return tryVerifyDirectCatalog(next, nowMs)
+        }
+        if (isChallengePage(resp.statusCode, resp.body)) return null
+        if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
+        val finalOrigin = SafeUrlValidator.extractOrigin(resp.finalUrl.ifBlank { candidateUrl }) ?: return null
+        if (looksLikeMovieLibraryPage(resp.body) || ANCHOR_HREF_REGEX.findAll(resp.body).count() >= 6) {
+            return DomainResolutionStatus.Resolved(
+                baseUrl = finalOrigin,
+                host = SafeUrlValidator.extractHost(finalOrigin),
+                verifiedAtMs = nowMs,
+                redirectedFromEntry = !finalOrigin.equals(SafeUrlValidator.extractOrigin(entryUrl), ignoreCase = true)
+            )
+        }
+        return null
     }
 
     fun extractNextRedirectFromHtml(baseUrl: String, html: String): String? {
@@ -150,6 +190,21 @@ class MovieLinkBdDomainResolver(
             if (isLikelyMirrorUrl(resolved, currentHost)) return resolved
         }
 
+        WINDOW_OPEN_REGEX.findAll(html).forEach { match ->
+            val target = SafeUrlValidator.decodeHtmlEntities(match.groupValues[1].trim())
+            val resolved = SafeUrlValidator.resolveAgainst(baseUrl, target) ?: return@forEach
+            if (isLikelyMirrorUrl(resolved, currentHost)) return resolved
+        }
+
+        DATA_TARGET_REGEX.findAll(html).forEach { match ->
+            val target = SafeUrlValidator.decodeHtmlEntities(match.groupValues[1].trim())
+            val resolved = SafeUrlValidator.resolveAgainst(baseUrl, target) ?: return@forEach
+            val candHost = SafeUrlValidator.extractHost(resolved)
+            if (candHost.contains("movielink") && isLikelyMirrorUrl(resolved, currentHost)) {
+                return resolved
+            }
+        }
+
         val scoredCandidates = mutableListOf<Pair<Int, String>>()
         BRIDGE_ANCHOR_REGEX.findAll(html).forEach { match ->
             val rawHref = SafeUrlValidator.decodeHtmlEntities(match.groupValues[1].trim())
@@ -158,8 +213,9 @@ class MovieLinkBdDomainResolver(
             val candHost = SafeUrlValidator.extractHost(resolved)
             if (candHost.isBlank() || candHost == currentHost) return@forEach
             var score = 0
+            if (candHost.contains("movielinkbd.cx")) score += 12
             if (candHost.contains("movielink")) score += 8
-            if (label.contains("visit") || label.contains("enter") || label.contains("new domain") || label.contains("click here") || label.contains("new link") || label.contains("go to")) {
+            if (label.contains("visit") || label.contains("enter") || label.contains("new domain") || label.contains("click here") || label.contains("new link") || label.contains("go to") || label.contains("latest")) {
                 score += 6
             }
             if (label.contains("movie") || label.contains("movielink")) score += 4
@@ -206,6 +262,7 @@ class MovieLinkBdDomainResolver(
     companion object {
         const val SOURCE_KEY = "movielinkbd"
         const val CANONICAL_ENTRY_URL = "https://movielinkbd.com/"
+        const val KNOWN_ACTIVE_FALLBACK_URL = "https://hexhb8.movielinkbd.cx/"
         private const val MAX_REDIRECT_HOPS = 6
         private const val TIMEOUT_MS = 10_000
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -218,14 +275,22 @@ class MovieLinkBdDomainResolver(
             """(?:window\.)?location(?:\.href|\.replace|\.assign)?\s*[=(]\s*["'](https?://[^"']+)["']""",
             RegexOption.IGNORE_CASE
         )
+        private val WINDOW_OPEN_REGEX = Regex(
+            """window\.open\s*\(\s*["'](https?://[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        private val DATA_TARGET_REGEX = Regex(
+            """\bdata-(?:url|href|link)\s*=\s*["'](https?://[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
         private val BRIDGE_ANCHOR_REGEX = Regex(
             """<a[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""",
             RegexOption.IGNORE_CASE
         )
         private val TAG_STRIP_REGEX = Regex("""<[^>]+>""")
         private val ANCHOR_HREF_REGEX = Regex("""<a\s[^>]*href=""", RegexOption.IGNORE_CASE)
-        private val ARTICLE_MARKER_REGEX = Regex("""<article\b|class\s*=\s*["'][^"']*(?:movie|ml-item|poster|film|item)""", RegexOption.IGNORE_CASE)
-        private val IMG_SRC_MARKER_REGEX = Regex("""<img\b[^>]+(?:data-src|data-lazy-src|src)\s*=""", RegexOption.IGNORE_CASE)
+        private val ARTICLE_MARKER_REGEX = Regex("""<article\b|class\s*=\s*["'][^"']*(?:movie|ml-item|poster|film|item|card|post)""", RegexOption.IGNORE_CASE)
+        private val IMG_SRC_MARKER_REGEX = Regex("""<img\b[^>]+(?:data-src|data-lazy-src|srcset|src)\s*=""", RegexOption.IGNORE_CASE)
 
         fun defaultHttpFetch(url: String): HttpFetchResult {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -240,6 +305,7 @@ class MovieLinkBdDomainResolver(
                 )
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 setRequestProperty("Accept-Language", "bn-BD,bn;q=0.9,en-US;q=0.8,en;q=0.7")
+                setRequestProperty("Referer", CANONICAL_ENTRY_URL)
             }
             return try {
                 val code = conn.responseCode

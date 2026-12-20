@@ -564,7 +564,8 @@ try {
         msg.type === "page_scroll_metrics" ||
         msg.type === "redirect_stub_detected" ||
         msg.type === "crossfade_state" ||
-        msg.type === "fullscreen_overlay_state"
+        msg.type === "fullscreen_overlay_state" ||
+        msg.type === "fullscreen_exit_intent"
       ) {
         if (nativePort) nativePort.postMessage(msg);
         return false;

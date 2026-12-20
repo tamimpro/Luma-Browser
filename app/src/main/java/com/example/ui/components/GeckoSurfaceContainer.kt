@@ -270,6 +270,16 @@ fun GeckoSurfaceContainer(
                             }
                         }
                     }
+                    kotlinx.coroutines.delay(280L)
+                    if (!isFullscreen) {
+                        SafeUtils.safeRun("GeckoSurfaceReflow") {
+                            gv.post {
+                                gv.requestApplyInsets()
+                                gv.requestLayout()
+                                gv.invalidate()
+                            }
+                        }
+                    }
                 }
                 wasFullscreen = isFullscreen
             }

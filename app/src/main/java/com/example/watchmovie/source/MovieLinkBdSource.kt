@@ -76,20 +76,44 @@ class MovieLinkBdSource(
                 }
             }
 
-            val homeHtml = fetchHtmlSafe(baseUrl)
-                ?: run {
-                    val retryRes = resolveDomain(forceRefresh = true)
-                    val retryBase = (retryRes as? DomainResolutionStatus.Resolved)?.baseUrl
-                        ?: return@withContext Result.failure(
-                            WatchSourceException("Could not load catalog from $baseUrl.", retryRes)
-                        )
-                    fetchHtmlSafe(retryBase)
-                        ?: return@withContext Result.failure(
-                            WatchSourceException("Source returned an empty catalog from $retryBase.", retryRes)
-                        )
-                }
+            var activeBaseUrl = baseUrl
+            var homeHtml = fetchHtmlSafe(activeBaseUrl)
+            var homeItems = if (homeHtml != null) MovieLinkBdHtmlParser.parseListingItems(homeHtml, activeBaseUrl) else emptyList()
 
-            val homeItems = MovieLinkBdHtmlParser.parseListingItems(homeHtml, baseUrl)
+            if (homeItems.isEmpty()) {
+                val fallbackUrl = MovieLinkBdDomainResolver.KNOWN_ACTIVE_FALLBACK_URL
+                if (!activeBaseUrl.equals(fallbackUrl, ignoreCase = true)) {
+                    val fbHtml = fetchHtmlSafe(fallbackUrl)
+                    val fbItems = if (fbHtml != null) MovieLinkBdHtmlParser.parseListingItems(fbHtml, fallbackUrl) else emptyList()
+                    if (fbItems.isNotEmpty()) {
+                        activeBaseUrl = fallbackUrl
+                        homeHtml = fbHtml
+                        homeItems = fbItems
+                        val verifiedOrigin = SafeUrlValidator.extractOrigin(fallbackUrl) ?: fallbackUrl
+                        lastResolution = DomainResolutionStatus.Resolved(
+                            baseUrl = verifiedOrigin,
+                            host = SafeUrlValidator.extractHost(verifiedOrigin),
+                            verifiedAtMs = System.currentTimeMillis(),
+                            redirectedFromEntry = true
+                        )
+                        repository.saveCachedDomain(sourceKey, verifiedOrigin, System.currentTimeMillis())
+                    }
+                }
+            }
+
+            if (homeHtml == null) {
+                val retryRes = resolveDomain(forceRefresh = true)
+                val retryBase = (retryRes as? DomainResolutionStatus.Resolved)?.baseUrl
+                    ?: return@withContext Result.failure(
+                        WatchSourceException("Could not load catalog from $baseUrl.", retryRes)
+                    )
+                homeHtml = fetchHtmlSafe(retryBase)
+                    ?: return@withContext Result.failure(
+                        WatchSourceException("Source returned an empty catalog from $retryBase.", retryRes)
+                    )
+                activeBaseUrl = retryBase
+                homeItems = MovieLinkBdHtmlParser.parseListingItems(homeHtml, activeBaseUrl)
+            }
 
             val priorityCategories = listOf(
                 WatchCategory.POPULAR_BANGLA_MOVIES,
@@ -104,7 +128,7 @@ class MovieLinkBdSource(
             val extraByCategory = coroutineScope {
                 priorityCategories.map { cat ->
                     async {
-                        cat to loadCategoryInternal(baseUrl, cat, page = 1)
+                        cat to loadCategoryInternal(activeBaseUrl, cat, page = 1)
                     }
                 }.awaitAll().toMap()
             }
@@ -117,8 +141,8 @@ class MovieLinkBdSource(
                 ?: mergedItems.firstOrNull()
 
             val snapshot = WatchCatalogSnapshot(
-                sourceBaseUrl = baseUrl,
-                sourceHost = SafeUrlValidator.extractHost(baseUrl),
+                sourceBaseUrl = activeBaseUrl,
+                sourceHost = SafeUrlValidator.extractHost(activeBaseUrl),
                 heroItem = hero,
                 categories = categorized,
                 allItems = mergedItems,
@@ -153,12 +177,24 @@ class MovieLinkBdSource(
             val baseUrl = ensureActiveBaseUrl()
                 ?: return@withContext Result.failure(WatchSourceException("Source unavailable.", lastResolution))
             val encoded = URLEncoder.encode(clean, Charsets.UTF_8.name())
-            val searchPath = if (page > 1) "page/$page/?s=$encoded" else "?s=$encoded"
-            val url = SafeUrlValidator.resolveAgainst(baseUrl, searchPath)
-                ?: return@withContext Result.failure(WatchSourceException("Invalid search URL.", lastResolution))
-            val html = fetchHtmlSafe(url)
-                ?: return@withContext Result.failure(WatchSourceException("Search request failed.", lastResolution))
-            Result.success(MovieLinkBdHtmlParser.parseListingItems(html, baseUrl))
+            val searchCandidates = if (page > 1) {
+                listOf("page/$page/?s=$encoded", "search/$encoded/page/$page/")
+            } else {
+                listOf("?s=$encoded", "search/$encoded/")
+            }
+            var lastSucceededEmpty = false
+            for (path in searchCandidates) {
+                val url = SafeUrlValidator.resolveAgainst(baseUrl, path) ?: continue
+                val html = fetchHtmlSafe(url) ?: continue
+                lastSucceededEmpty = true
+                val parsed = MovieLinkBdHtmlParser.parseListingItems(html, baseUrl)
+                if (parsed.isNotEmpty()) return@withContext Result.success(parsed)
+            }
+            if (lastSucceededEmpty) {
+                Result.success(emptyList())
+            } else {
+                Result.failure(WatchSourceException("Search request failed.", lastResolution))
+            }
         }
 
     override suspend fun fetchDetail(item: WatchMediaItem): Result<WatchMediaDetail> =

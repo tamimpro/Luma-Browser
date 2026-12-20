@@ -77,6 +77,71 @@ object FullscreenStateMachine {
         }
     }
 
+    /**
+     * Prevents a browser-applied fullscreen landscape lock (or mid-exit stale config) from ever
+     * poisoning the saved pre-fullscreen orientation snapshot on repeated enter/exit cycles.
+     */
+    fun sanitizePreFullscreenSnapshot(
+        rawSnapshot: PreFullscreenOrientationSnapshot?,
+        browserLockedForFullscreen: Boolean,
+        lastUserSnapshot: PreFullscreenOrientationSnapshot?
+    ): PreFullscreenOrientationSnapshot {
+        if (browserLockedForFullscreen) {
+            return lastUserSnapshot ?: PreFullscreenOrientationSnapshot(
+                orientation = FullscreenOrientation.PORTRAIT,
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                isInMultiWindow = rawSnapshot?.isInMultiWindow ?: false
+            )
+        }
+        val base = rawSnapshot ?: return PreFullscreenOrientationSnapshot(
+            orientation = FullscreenOrientation.PORTRAIT,
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            isInMultiWindow = false
+        )
+        // SCREEN_ORIENTATION_SENSOR_LANDSCAPE is applied only by the browser fullscreen player;
+        // if encountered before entering fullscreen, treat user preference as UNSPECIFIED.
+        val safeRequested = if (base.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            base.requestedOrientation
+        }
+        val safeOrientation = if (base.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            lastUserSnapshot?.orientation ?: FullscreenOrientation.PORTRAIT
+        } else {
+            base.orientation
+        }
+        return base.copy(
+            orientation = safeOrientation,
+            requestedOrientation = safeRequested
+        )
+    }
+
+    /**
+     * Decides when a temporary portrait hold after exiting fullscreen should be released back to
+     * the user's pre-fullscreen requestedOrientation (typically UNSPECIFIED so rotation works).
+     */
+    fun shouldReleasePortraitHold(
+        isFullscreenNow: Boolean,
+        isInMultiWindow: Boolean,
+        autoRotateEnabled: Boolean,
+        configIsPortrait: Boolean,
+        sensorDegrees: Int?,
+        elapsedSinceExitMs: Long,
+        minSettleMs: Long = 350L,
+        maxHoldMs: Long = 1800L
+    ): Boolean {
+        if (isFullscreenNow || isInMultiWindow) return false
+        if (elapsedSinceExitMs < minSettleMs) return false
+        // With system rotation lock ON (auto-rotate OFF), UNSPECIFIED obeys the portrait lock.
+        if (!autoRotateEnabled && configIsPortrait) return true
+        // Upright portrait sensor angle releases immediately after settle.
+        if (sensorDegrees != null && sensorDegrees >= 0 && (sensorDegrees in 0..40 || sensorDegrees in 320..359)) {
+            return true
+        }
+        // Bounded fallback (e.g. flat on a desk / ORIENTATION_UNKNOWN / broken sensor) so no lock lingers.
+        return elapsedSinceExitMs >= maxHoldMs
+    }
+
     fun onGeckoFullScreenChanged(
         current: FullscreenState,
         tabId: String,
@@ -93,10 +158,10 @@ object FullscreenStateMachine {
             val snapshot = if (current.isFullscreen && current.preFullscreenSnapshot != null) {
                 current.preFullscreenSnapshot
             } else {
-                currentSnapshot ?: PreFullscreenOrientationSnapshot(
-                    orientation = FullscreenOrientation.PORTRAIT,
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
-                    isInMultiWindow = false
+                sanitizePreFullscreenSnapshot(
+                    rawSnapshot = currentSnapshot,
+                    browserLockedForFullscreen = false,
+                    lastUserSnapshot = null
                 )
             }
             val aspect = current.storedAspectByTab[tabId]
@@ -214,10 +279,15 @@ object FullscreenStateMachine {
         }
         val snapshot = current.preFullscreenSnapshot
         val targetOrientation = snapshot?.orientation ?: FullscreenOrientation.PORTRAIT
-        val restoredReq = snapshot?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val rawRestoredReq = snapshot?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val restoredReq = if (rawRestoredReq == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            rawRestoredReq
+        }
         val skipLock = isInMultiWindowNow || snapshot?.isInMultiWindow == true
         // If user had sensor/unspecified orientation and was in portrait before fullscreen,
-        // hold portrait cleanly on exit until upright so tilting in hand does not snap back to landscape.
+        // snap to portrait immediately on exit and then release back to UNSPECIFIED after reflow.
         val holdUntilUpright = !skipLock &&
             !isExplicitOrientationLock(restoredReq) &&
             targetOrientation == FullscreenOrientation.PORTRAIT

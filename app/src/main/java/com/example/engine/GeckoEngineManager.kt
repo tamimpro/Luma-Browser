@@ -147,6 +147,9 @@ object GeckoEngineManager {
     @Volatile
     var onFullscreenOverlayStateListener: ((pageUrl: String, isOpen: Boolean) -> Unit)? = null
 
+    @Volatile
+    var onFullscreenExitIntentListener: ((pageUrl: String) -> Unit)? = null
+
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
 
     internal fun recordUserTapContext(context: UserTapContext) {
@@ -1131,6 +1134,11 @@ object GeckoEngineManager {
                                                             onFullscreenOverlayStateListener?.invoke(
                                                                 obj.optString("pageUrl", ""),
                                                                 obj.optBoolean("isOpen", false)
+                                                            )
+                                                        }
+                                                        "fullscreen_exit_intent" -> {
+                                                            onFullscreenExitIntentListener?.invoke(
+                                                                obj.optString("pageUrl", "")
                                                             )
                                                         }
                                                     }

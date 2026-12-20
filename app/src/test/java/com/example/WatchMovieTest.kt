@@ -377,7 +377,81 @@ class WatchMovieTest {
     }
 
     @Test
-    fun staticGuardrails_noHardcodedTempDomainOrEmDashAndConfigPreserved() {
+    fun resolver_discoversAndFallsBackToRequestedMovieLinkBdMirror() {
+        val bridgeResolver = MovieLinkBdDomainResolver(
+            entryUrl = "https://movielinkbd.com/",
+            httpFetcher = { url ->
+                when (url) {
+                    "https://movielinkbd.com/" -> HttpFetchResult(
+                        200, url, null, "text/html",
+                        """<html><body><a href="https://hexhb8.movielinkbd.cx/">Latest MovieLinkBD Link</a></body></html>"""
+                    )
+                    "https://hexhb8.movielinkbd.cx/" -> HttpFetchResult(
+                        200, url, null, "text/html", libraryHtmlSample
+                    )
+                    else -> error("Unexpected url $url")
+                }
+            },
+            publicAddressChecker = { !SafeUrlValidator.isDisallowedHost(it) }
+        )
+        val bridgeRes = bridgeResolver.resolve()
+        assertEquals("https://hexhb8.movielinkbd.cx/", (bridgeRes as DomainResolutionStatus.Resolved).baseUrl)
+
+        val fallbackResolver = MovieLinkBdDomainResolver(
+            entryUrl = "https://movielinkbd.com/",
+            fallbackCatalogUrl = MovieLinkBdDomainResolver.KNOWN_ACTIVE_FALLBACK_URL,
+            httpFetcher = { url ->
+                when (url) {
+                    "https://movielinkbd.com/" -> HttpFetchResult(
+                        403, url, null, "text/html",
+                        "<html><title>Just a moment...</title><div class=\"cf-chl-opt\">Cloudflare</div></html>"
+                    )
+                    MovieLinkBdDomainResolver.KNOWN_ACTIVE_FALLBACK_URL -> HttpFetchResult(
+                        200, url, null, "text/html", libraryHtmlSample
+                    )
+                    else -> error("Unexpected url $url")
+                }
+            },
+            publicAddressChecker = { !SafeUrlValidator.isDisallowedHost(it) }
+        )
+        val fallbackRes = fallbackResolver.resolve()
+        assertTrue(fallbackRes is DomainResolutionStatus.Resolved)
+        assertEquals(
+            MovieLinkBdDomainResolver.KNOWN_ACTIVE_FALLBACK_URL,
+            (fallbackRes as DomainResolutionStatus.Resolved).baseUrl
+        )
+    }
+
+    @Test
+    fun htmlParser_extractsSrcsetPosterAndIframeAndDataUrlServers() {
+        val html = """
+            <div class="movie-card">
+              <a href="/dhaka-express-2025/">
+                <img srcset="https://cdn.example.net/small.jpg 300w, https://cdn.example.net/large.jpg 800w" alt="Dhaka Express">
+                <h3>Dhaka Express 2025 Bangla 1080p</h3>
+              </a>
+            </div>
+        """.trimIndent()
+        val items = MovieLinkBdHtmlParser.parseListingItems(html, "https://hexhb8.movielinkbd.cx/")
+        assertEquals(1, items.size)
+        assertEquals("https://cdn.example.net/large.jpg", items.first().posterUrl)
+
+        val detailHtml = """
+            <html><body>
+              <h1>Dhaka Express 2025</h1>
+              <iframe data-src="https://player.example.org/embed/1234"></iframe>
+              <button data-url="https://cdn.example.net/dhaka-express-1080p.m3u8">Play 1080p HLS</button>
+            </body></html>
+        """.trimIndent()
+        val detail = MovieLinkBdHtmlParser.parseDetailPage(detailHtml, items.first(), "https://hexhb8.movielinkbd.cx/")
+        assertEquals(1, detail.directPlayableStreams.size)
+        assertEquals("https://cdn.example.net/dhaka-express-1080p.m3u8", detail.directPlayableStreams.first().url)
+        assertEquals(1, detail.externalHostLinks.size)
+        assertEquals("https://player.example.org/embed/1234", detail.externalHostLinks.first().url)
+    }
+
+    @Test
+    fun staticGuardrails_noKyvzsmOrEmDashAndConfigPreserved() {
         val projectRoot = generateSequence(File(".").absoluteFile) { it.parentFile }
             .firstOrNull { File(it, "app/build.gradle.kts").exists() }
             ?: error("Could not locate project root")
@@ -389,7 +463,6 @@ class WatchMovieTest {
         for (file in kotlinFiles) {
             val content = file.readText()
             assertFalse("Hardcoded kyvzsm found in ${file.name}", content.contains("kyvzsm", ignoreCase = true))
-            assertFalse("Hardcoded movielinkbd.cx found in ${file.name}", content.contains("movielinkbd.cx", ignoreCase = true))
             assertFalse("Literal em dash found in ${file.name}", content.contains("\u2014"))
         }
 
@@ -403,7 +476,7 @@ class WatchMovieTest {
 
         val gradle = File(projectRoot, "app/build.gradle.kts").readText()
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 15"))
-        assertTrue(gradle.contains("""versionName = "1.0.14""""))
+        assertTrue(gradle.contains("versionCode = 16"))
+        assertTrue(gradle.contains("""versionName = "1.0.15""""))
     }
 }

@@ -269,6 +269,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var fullscreenOverlayOpen: Boolean = false
     @Volatile
     private var explicitFullscreenExitRequested: Boolean = false
+    @Volatile
+    private var fullscreenExitIntentAtMs: Long = 0L
     private var pendingThumbCaptureJob: Job? = null
 
     private val _blockedPopupsByTab = MutableStateFlow<Map<String, List<BlockedPopupEntry>>>(emptyMap())
@@ -444,6 +446,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         GeckoEngineManager.onFullscreenOverlayStateListener = { _, isOpen ->
             fullscreenOverlayOpen = isOpen
+        }
+        GeckoEngineManager.onFullscreenExitIntentListener = { _ ->
+            fullscreenExitIntentAtMs = android.os.SystemClock.elapsedRealtime()
+            fullscreenOverlayOpen = false
         }
         GeckoEngineManager.onCrossfadeStateListener = { phase, _, nextUrl, nextTitle ->
             if (phase == CrossfadePhase.HANDOFF.name && nextTitle.isNotBlank()) {
@@ -2467,6 +2473,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val wasFullscreen = _fullscreenState.value.isFullscreen
         val transition = reducer(_fullscreenState.value)
         _fullscreenState.value = transition.state
+        if (!transition.state.isFullscreen) {
+            fullscreenOverlayOpen = false
+            fullscreenExitIntentAtMs = 0L
+        }
         _fullscreenEffectEvents.tryEmit(transition)
         if (wasFullscreen && !transition.state.isFullscreen) {
             GeckoEngineManager.notifyFullscreenState(false)
@@ -2738,13 +2748,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             null
         }
+        val recentUserExitIntent = !entered && fullscreenExitIntentAtMs > 0L &&
+            (android.os.SystemClock.elapsedRealtime() - fullscreenExitIntentAtMs) <= 2000L
         val transition = FullscreenStateMachine.onGeckoFullScreenChangedGuarded(
             current = _fullscreenState.value,
             tabId = tabId,
             activeTabId = _clusterState.value.activeTabId,
             entered = entered,
             settingsOverlayWasOpen = fullscreenOverlayOpen,
-            explicitExitRequested = explicitFullscreenExitRequested,
+            explicitExitRequested = explicitFullscreenExitRequested || recentUserExitIntent,
             currentSnapshot = snapshot
         )
         if (!entered && transition.state.isFullscreen && transition.effect == com.example.core.FullscreenEffect.None) {
@@ -2756,6 +2768,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _fullscreenEffectEvents.tryEmit(transition)
         GeckoEngineManager.notifyFullscreenState(transition.state.isFullscreen)
         if (transition.state.isFullscreen) {
+            fullscreenExitIntentAtMs = 0L
             val tab = currentTab(tabId)
             val url = tab?.url.orEmpty()
             val cur = _fullscreenVideoState.value
@@ -2769,6 +2782,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             GeckoEngineManager.sendVideoCommand("request_state")
         } else {
             fullscreenOverlayOpen = false
+            fullscreenExitIntentAtMs = 0L
             _fullscreenVideoState.value = _fullscreenVideoState.value.copy(isControlsLocked = false)
             onConfigurationOrKeyboardChanged()
         }
@@ -2946,6 +2960,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         GeckoEngineManager.onRedirectStubDetectedListener = null
         GeckoEngineManager.onCrossfadeStateListener = null
         GeckoEngineManager.onFullscreenOverlayStateListener = null
+        GeckoEngineManager.onFullscreenExitIntentListener = null
+        preFullscreenSnapshotProvider = null
         sessionManager.closeAllSessions()
         super.onCleared()
     }

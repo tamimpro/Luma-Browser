@@ -22,11 +22,14 @@ object MovieLinkBdHtmlParser {
 
     private val ARTICLE_BLOCK_REGEX = Regex("""<article\b[\s\S]*?</article>""", RegexOption.IGNORE_CASE)
     private val CARD_DIV_REGEX = Regex(
-        """<div[^>]+class\s*=\s*["'][^"']*(?:ml-item|movie-item|film-item|grid-item|poster-card|item)[^"']*["'][^>]*>([\s\S]*?)</div>\s*(?=<div|</section|</main|$)""",
+        """<div[^>]+class\s*=\s*["'][^"']*(?:ml-item|movie-item|film-item|grid-item|poster-card|movie-card|card|post|item)[^"']*["'][^>]*>([\s\S]*?)</div>\s*(?=<div|</section|</main|$)""",
         RegexOption.IGNORE_CASE
     )
     private val ANCHOR_REGEX = Regex("""<a[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
     private val IMG_REGEX = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val BG_IMAGE_REGEX = Regex("""background-image\s*:\s*url\(\s*["']?([^"')]+)["']?\s*\)""", RegexOption.IGNORE_CASE)
+    private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+(?:src|data-src)\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val DATA_LINK_BTN_REGEX = Regex("""<(?:button|a|div)[^>]+data-(?:url|link|embed)\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</(?:button|a|div)>""", RegexOption.IGNORE_CASE)
     private val ATTR_REGEX_MAP = mutableMapOf<String, Regex>()
     private val TAG_STRIP_REGEX = Regex("""<[^>]+>""")
     private val WHITESPACE_REGEX = Regex("""\s+""")
@@ -305,6 +308,42 @@ object MovieLinkBdHtmlParser {
             }
         }
 
+        IFRAME_SRC_REGEX.findAll(html).forEach { m ->
+            val url = SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(m.groupValues[1]))
+                ?: return@forEach
+            val host = SafeUrlValidator.extractHost(url)
+            if (host.contains("google") || host.contains("facebook") || host.contains("doubleclick")) return@forEach
+            val kind = if (SafeUrlValidator.isDirectMediaUrl(url)) StreamKind.DIRECT_PLAYABLE else StreamKind.WEB_HOST_PAGE
+            streams.putIfAbsent(
+                url,
+                WatchStreamSource(
+                    id = stableId(url),
+                    label = if (kind == StreamKind.DIRECT_PLAYABLE) "Embedded Stream" else "Player ($host)",
+                    url = url,
+                    kind = kind,
+                    qualityLabel = extractQualityBadge(url)
+                )
+            )
+        }
+
+        DATA_LINK_BTN_REGEX.findAll(html).forEach { m ->
+            val url = SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(m.groupValues[1]))
+                ?: return@forEach
+            val label = cleanText(m.groupValues[2]).ifBlank { "Watch Server" }
+            val kind = if (SafeUrlValidator.isDirectMediaUrl(url)) StreamKind.DIRECT_PLAYABLE else StreamKind.WEB_HOST_PAGE
+            streams.putIfAbsent(
+                url,
+                WatchStreamSource(
+                    id = stableId(url),
+                    label = label.take(48),
+                    url = url,
+                    kind = kind,
+                    qualityLabel = extractQualityBadge(label),
+                    languageHint = detectLanguageLabel(label)
+                )
+            )
+        }
+
         TRACK_SRC_REGEX.findAll(html).forEach { m ->
             val tag = m.value
             val src = extractAttr(tag, "src")?.let { SafeUrlValidator.resolveAgainst(baseUrl, it) } ?: return@forEach
@@ -483,6 +522,20 @@ object MovieLinkBdHtmlParser {
                 val raw = extractAttr(tag, attr) ?: continue
                 if (raw.startsWith("data:", ignoreCase = true)) continue
                 SafeUrlValidator.resolveAgainst(baseUrl, raw)?.let { return it }
+            }
+            val srcset = extractAttr(tag, "srcset") ?: extractAttr(tag, "data-srcset")
+            if (!srcset.isNullOrBlank()) {
+                val best = srcset.split(',')
+                    .map { it.trim().substringBefore(' ') }
+                    .lastOrNull { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) }
+                if (best != null) {
+                    SafeUrlValidator.resolveAgainst(baseUrl, best)?.let { return it }
+                }
+            }
+        }
+        BG_IMAGE_REGEX.find(fragment)?.groupValues?.getOrNull(1)?.let { raw ->
+            if (!raw.startsWith("data:", ignoreCase = true)) {
+                SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(raw))?.let { return it }
             }
         }
         return null
