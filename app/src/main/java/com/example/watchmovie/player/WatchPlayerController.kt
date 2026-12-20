@@ -184,6 +184,22 @@ class WatchPlayerController(
         currentRequest = request
 
         val prefs = prefsProvider()
+        val updatedParams = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setPreferredAudioLanguages(prefs.preferredAudioLanguage, "bn", "en")
+            .setPreferredTextLanguages(prefs.preferredSubtitleLanguage, "bn", "en")
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !prefs.subtitlesEnabledByDefault)
+            .apply {
+                if (prefs.preferredQualityHeight > 0) {
+                    setMaxVideoSize(Int.MAX_VALUE, prefs.preferredQualityHeight)
+                } else {
+                    clearVideoSizeConstraints()
+                }
+            }
+            .build()
+        trackSelector.parameters = updatedParams
+
         val mediaItem = buildMediaItem(request.stream.url, request.subtitles)
         exoPlayer.setPlaybackSpeed(prefs.rememberedPlaybackSpeed)
         exoPlayer.setMediaItem(mediaItem, request.startPositionMs.coerceAtLeast(0L))
@@ -255,7 +271,13 @@ class WatchPlayerController(
             builder.setPreferredAudioLanguage(option.languageCode)
         }
         trackSelector.parameters = builder.build()
-        _uiState.value = _uiState.value.copy(activeAudioLanguage = option.languageCode)
+        val updatedAudio = _uiState.value.audioTracks.map { track ->
+            track.copy(isSelected = track.groupIndex == option.groupIndex && track.trackIndex == option.trackIndex)
+        }
+        _uiState.value = _uiState.value.copy(
+            audioTracks = updatedAudio,
+            activeAudioLanguage = option.languageCode
+        )
     }
 
     fun selectSubtitleTrack(option: WatchPlayerTrackOption?) {
@@ -263,7 +285,11 @@ class WatchPlayerController(
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
         if (option == null) {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            _uiState.value = _uiState.value.copy(subtitlesDisabled = true, activeSubtitleLanguage = "")
+            _uiState.value = _uiState.value.copy(
+                subtitlesDisabled = true,
+                activeSubtitleLanguage = "",
+                subtitleTracks = _uiState.value.subtitleTracks.map { it.copy(isSelected = false) }
+            )
         } else {
             val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex) ?: return
             builder
@@ -272,9 +298,13 @@ class WatchPlayerController(
             if (option.languageCode.isNotBlank()) {
                 builder.setPreferredTextLanguage(option.languageCode)
             }
+            val updatedSubs = _uiState.value.subtitleTracks.map { sub ->
+                sub.copy(isSelected = sub.groupIndex == option.groupIndex && sub.trackIndex == option.trackIndex)
+            }
             _uiState.value = _uiState.value.copy(
                 subtitlesDisabled = false,
-                activeSubtitleLanguage = option.languageCode
+                activeSubtitleLanguage = option.languageCode,
+                subtitleTracks = updatedSubs
             )
         }
         trackSelector.parameters = builder.build()
@@ -392,10 +422,25 @@ class WatchPlayerController(
                     }
                     C.TRACK_TYPE_AUDIO -> {
                         val code = WatchLanguageUtils.normalizeCode(format.language)
-                        val name = format.label?.takeIf { it.isNotBlank() }
-                            ?: WatchLanguageUtils.displayName(format.language).takeIf { it != "Unknown" }
-                            ?: "Audio ${audioOpts.size + 1}"
-                        val channels = if (format.channelCount > 0) "${format.channelCount}ch" else ""
+                        val langDisplay = WatchLanguageUtils.displayName(format.language).takeIf { it != "Unknown" }
+                        val rawLabel = format.label?.takeIf { it.isNotBlank() }
+                        val name = rawLabel ?: langDisplay ?: "Audio ${audioOpts.size + 1}"
+                        val channelLabel = when (format.channelCount) {
+                            1 -> "Mono"
+                            2 -> "Stereo"
+                            6 -> "5.1"
+                            8 -> "7.1"
+                            in 3..Int.MAX_VALUE -> "${format.channelCount}ch"
+                            else -> ""
+                        }
+                        val bitrateLabel = if (format.bitrate > 0) "${format.bitrate / 1000} kbps" else ""
+                        val detailParts = buildList {
+                            if (rawLabel != null && langDisplay != null && !rawLabel.contains(langDisplay, ignoreCase = true)) {
+                                add(langDisplay)
+                            }
+                            if (channelLabel.isNotBlank()) add(channelLabel)
+                            if (bitrateLabel.isNotBlank()) add(bitrateLabel)
+                        }
                         if (selected && code.isNotBlank()) activeAudioLang = code
                         audioOpts.add(
                             WatchPlayerTrackOption(
@@ -403,7 +448,8 @@ class WatchPlayerController(
                                 trackIndex = tIdx,
                                 label = name,
                                 languageCode = code,
-                                detail = channels,
+                                detail = detailParts.joinToString(" \u00B7 "),
+                                bitrateBps = format.bitrate.coerceAtLeast(0),
                                 isSelected = selected
                             )
                         )

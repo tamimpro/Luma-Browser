@@ -29,6 +29,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -37,6 +40,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -87,6 +91,8 @@ fun WatchMovieRoot(
     val recentEpisodes by watchViewModel.recentEpisodes.collectAsStateWithLifecycle()
     val history by watchViewModel.history.collectAsStateWithLifecycle()
     val isVideoPlaying by watchViewModel.isVideoActivelyPlaying.collectAsStateWithLifecycle()
+    val isResolvingPlayback by watchViewModel.isResolvingPlayback.collectAsStateWithLifecycle()
+    val resolvingTitle by watchViewModel.resolvingPlaybackTitle.collectAsStateWithLifecycle()
     val showDirectUrlDialog by watchViewModel.showDirectUrlDialog.collectAsStateWithLifecycle()
     val toastMessage by watchViewModel.statusToast.collectAsStateWithLifecycle()
 
@@ -103,13 +109,14 @@ fun WatchMovieRoot(
     }
 
     BackHandler {
-        if (!watchViewModel.navigateBack()) {
-            onBackToBrowser()
+        when {
+            isResolvingPlayback -> watchViewModel.cancelResolvingPlayback()
+            !watchViewModel.navigateBack() -> onBackToBrowser()
         }
     }
 
     val isPlayerRoute = route is WatchMovieRoute.Player
-    val showBackToBrowserPopup = !isPlayerRoute && !isVideoPlaying
+    val showBackToBrowserPopup = !isPlayerRoute && !isVideoPlaying && !isResolvingPlayback
 
     BoxWithConstraints(
         modifier = Modifier
@@ -205,6 +212,8 @@ fun WatchMovieRoot(
                                     recentEpisodes = recentEpisodes,
                                     myList = myList,
                                     onSelectCategory = { watchViewModel.selectCategoryFilter(it) },
+                                    onPlayItem = { watchViewModel.playFromCard(it) },
+                                    onResumeProgress = { watchViewModel.resumeFromProgress(it) },
                                     onOpenDetail = { watchViewModel.openDetail(it) },
                                     onToggleMyList = { watchViewModel.toggleMyList(it) },
                                     onRemoveContinueWatching = { watchViewModel.removeContinueWatching(it) },
@@ -222,15 +231,15 @@ fun WatchMovieRoot(
                                     onSelectLanguage = { watchViewModel.setSearchLanguage(it) },
                                     onSelectGenre = { watchViewModel.setSearchGenre(it) },
                                     onClearRecentSearches = { watchViewModel.clearRecentSearches() },
-                                    onOpenDetail = { watchViewModel.openDetail(it) }
+                                    onOpenDetail = { watchViewModel.playFromCard(it) }
                                 )
                                 WatchMovieTab.MY_LIST -> WatchMovieMyListScreen(
                                     myList = myList,
-                                    onOpenDetail = { watchViewModel.openDetail(it) }
+                                    onOpenDetail = { watchViewModel.playFromCard(it) }
                                 )
                                 WatchMovieTab.HISTORY -> WatchMovieHistoryScreen(
                                     history = history,
-                                    onOpenDetail = { watchViewModel.openDetail(it) },
+                                    onOpenDetail = { watchViewModel.playFromCard(it) },
                                     onDeleteItem = { watchViewModel.deleteHistoryItem(it) },
                                     onClearAll = { watchViewModel.clearHistory() }
                                 )
@@ -266,8 +275,15 @@ fun WatchMovieRoot(
                                     prefs = prefs,
                                     hasPreviousEpisode = watchViewModel.canJumpEpisode(-1),
                                     hasNextEpisode = watchViewModel.canJumpEpisode(+1),
+                                    hasPlayableNextEpisode = watchViewModel.hasDirectPlayableNextEpisode(),
+                                    episodeProgressMap = detailProgress,
                                     onPreviousEpisode = { watchViewModel.playAdjacentEpisode(-1) },
                                     onNextEpisode = { watchViewModel.playAdjacentEpisode(+1) },
+                                    onSelectEpisode = { season, episode ->
+                                        watchViewModel.selectEpisodeFromPlayer(season, episode)
+                                    },
+                                    onOpenExternalUrl = onOpenUrlInBrowser,
+                                    onOpenDetails = { watchViewModel.openDetail(current.request.item) },
                                     onProgressTick = { req, pos, dur, audio, sub ->
                                         watchViewModel.onPlayerProgressTick(req, pos, dur, audio, sub)
                                     },
@@ -330,6 +346,43 @@ fun WatchMovieRoot(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+        }
+
+        if (isResolvingPlayback) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.84f))
+                    .testTag("watch_resolving_playback_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 32.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = WatchColors.AccentRed,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = resolvingTitle?.let { "Starting $it..." } ?: "Loading stream...",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    OutlinedButton(
+                        onClick = { watchViewModel.cancelResolvingPlayback() },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("watch_resolving_cancel_button")
+                    ) {
+                        Text("Cancel", color = Color.White)
+                    }
                 }
             }
         }

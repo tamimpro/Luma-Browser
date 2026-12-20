@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocalMovies
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -74,6 +75,8 @@ fun WatchMovieCatalogScreen(
     recentEpisodes: List<MovieProgressEntity>,
     myList: List<MovieMyListEntity>,
     onSelectCategory: (WatchCategory?) -> Unit,
+    onPlayItem: (WatchMediaItem) -> Unit,
+    onResumeProgress: (MovieProgressEntity) -> Unit,
     onOpenDetail: (WatchMediaItem) -> Unit,
     onToggleMyList: (WatchMediaItem) -> Unit,
     onRemoveContinueWatching: (String) -> Unit,
@@ -141,6 +144,7 @@ fun WatchMovieCatalogScreen(
                 HeroBanner(
                     item = hero,
                     isInMyList = isHeroInList,
+                    onPlay = { onPlayItem(hero) },
                     onOpenDetail = { onOpenDetail(hero) },
                     onToggleMyList = { onToggleMyList(hero) },
                     modifier = Modifier.padding(horizontal = 16.dp)
@@ -208,7 +212,7 @@ fun WatchMovieCatalogScreen(
                     items(continueWatching, key = { it.progressKey }) { entry ->
                         ContinueWatchingCard(
                             progress = entry,
-                            onResume = { onOpenDetail(entry.toMediaItem()) },
+                            onResume = { onResumeProgress(entry) },
                             onRemove = { onRemoveContinueWatching(entry.progressKey) }
                         )
                     }
@@ -227,7 +231,7 @@ fun WatchMovieCatalogScreen(
                     items(recentEpisodes, key = { "ep_${it.progressKey}" }) { entry ->
                         ContinueWatchingCard(
                             progress = entry,
-                            onResume = { onOpenDetail(entry.toMediaItem()) },
+                            onResume = { onResumeProgress(entry) },
                             onRemove = { onRemoveContinueWatching(entry.progressKey) }
                         )
                     }
@@ -245,7 +249,7 @@ fun WatchMovieCatalogScreen(
                 ) {
                     items(myList.take(15), key = { "ml_${it.itemId}" }) { saved ->
                         val item = saved.toMediaItem()
-                        MoviePosterCard(item = item, onClick = { onOpenDetail(item) })
+                        MoviePosterCard(item = item, onClick = { onPlayItem(item) })
                     }
                 }
                 Spacer(modifier = Modifier.height(20.dp))
@@ -298,7 +302,7 @@ fun WatchMovieCatalogScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(list, key = { "${category.id}_${it.id}" }) { movie ->
-                                MoviePosterCard(item = movie, onClick = { onOpenDetail(movie) })
+                                MoviePosterCard(item = movie, onClick = { onPlayItem(movie) })
                             }
                         }
                         Spacer(modifier = Modifier.height(22.dp))
@@ -328,6 +332,7 @@ fun WatchMovieCatalogScreen(
 private fun HeroBanner(
     item: WatchMediaItem,
     isInMyList: Boolean,
+    onPlay: () -> Unit,
     onOpenDetail: () -> Unit,
     onToggleMyList: () -> Unit,
     modifier: Modifier = Modifier
@@ -409,9 +414,12 @@ private fun HeroBanner(
                     Text(meta, color = WatchColors.TextSecondary, style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Button(
-                        onClick = onOpenDetail,
+                        onClick = onPlay,
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
                         modifier = Modifier
                             .weight(1f)
@@ -420,22 +428,32 @@ private fun HeroBanner(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Watch / Details", fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("Play", fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     OutlinedButton(
-                        onClick = onToggleMyList,
+                        onClick = onOpenDetail,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
+                            .testTag("watch_hero_details_button")
+                    ) {
+                        Icon(Icons.Rounded.Info, contentDescription = "Details", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Details", maxLines = 1)
+                    }
+                    IconButton(
+                        onClick = onToggleMyList,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(50))
                             .testTag("watch_hero_mylist_button")
                     ) {
                         Icon(
                             imageVector = if (isInMyList) Icons.Rounded.Check else Icons.Rounded.Add,
-                            contentDescription = if (isInMyList) "Remove from My List" else "Add to My List"
+                            contentDescription = if (isInMyList) "Remove from My List" else "Add to My List",
+                            tint = Color.White
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (isInMyList) "Saved" else "My List")
                     }
                 }
             }
