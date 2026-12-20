@@ -62,10 +62,15 @@ class SettingsStore(context: Context) {
         val REMEMBERED_REDIRECT_AD_DOMAINS = stringSetPreferencesKey("remembered_redirect_ad_domains")
         val REMEMBERED_DOH_PROVIDERS = stringSetPreferencesKey("remembered_doh_providers")
         val FORCE_DARK_DISABLED_HOSTS = stringSetPreferencesKey("force_dark_disabled_hosts")
+        val SITE_DARK_MODES = stringSetPreferencesKey("site_dark_modes")
         val PERM_DEFAULT_LOCATION = stringPreferencesKey("perm_default_location")
         val PERM_DEFAULT_CAMERA = stringPreferencesKey("perm_default_camera")
         val PERM_DEFAULT_MICROPHONE = stringPreferencesKey("perm_default_microphone")
         val PERM_DEFAULT_NOTIFICATIONS = stringPreferencesKey("perm_default_notifications")
+        val BACKGROUND_PLAY_ENABLED = booleanPreferencesKey("background_play_enabled")
+        val BACKGROUND_CROSSFADE_ENABLED = booleanPreferencesKey("background_crossfade_enabled")
+        val BACKGROUND_CROSSFADE_SECONDS = intPreferencesKey("background_crossfade_seconds")
+        val CONFIRM_BEFORE_EXIT = booleanPreferencesKey("confirm_before_exit")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -92,10 +97,22 @@ class SettingsStore(context: Context) {
                 defaultTextZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
                 entryUpdatePromptsEnabled = prefs[Keys.ENTRY_UPDATE_PROMPTS_ENABLED] ?: true,
                 forceDarkDisabledHosts = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet(),
+                siteDarkModes = com.example.core.DarkWebsitePolicy.decodeSiteDarkModes(
+                    prefs[Keys.SITE_DARK_MODES] ?: emptySet()
+                ),
                 locationPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_LOCATION]),
                 cameraPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_CAMERA]),
                 microphonePermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_MICROPHONE]),
-                notificationsPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_NOTIFICATIONS])
+                notificationsPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_NOTIFICATIONS]),
+                backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY_ENABLED] ?: true,
+                backgroundCrossfadeEnabled = prefs[Keys.BACKGROUND_CROSSFADE_ENABLED] ?: true,
+                backgroundCrossfadeSeconds = (prefs[Keys.BACKGROUND_CROSSFADE_SECONDS]
+                    ?: com.example.core.CrossfadeConfig.DEFAULT_LEAD_SECONDS)
+                    .coerceIn(
+                        com.example.core.CrossfadeConfig.MIN_LEAD_SECONDS,
+                        com.example.core.CrossfadeConfig.MAX_LEAD_SECONDS
+                    ),
+                confirmBeforeExit = prefs[Keys.CONFIRM_BEFORE_EXIT] ?: true
             )
         }
 
@@ -235,12 +252,27 @@ class SettingsStore(context: Context) {
     }
 
     suspend fun setForceDarkDisabledForSite(urlOrHost: String, disabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        setSiteDarkMode(
+            urlOrHost = urlOrHost,
+            mode = if (disabled) com.example.core.SiteDarkMode.OFF else com.example.core.SiteDarkMode.AUTO
+        )
+    }
+
+    suspend fun setSiteDarkMode(
+        urlOrHost: String,
+        mode: com.example.core.SiteDarkMode
+    ) = SafeUtils.safeRun("SettingsStore") {
         val canonical = com.example.core.DarkWebsitePolicy.canonicalHostKey(urlOrHost)
         if (canonical.isBlank()) return@safeRun
         dataStore.edit { prefs ->
-            val current = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet()
+            val currentModes = com.example.core.DarkWebsitePolicy.decodeSiteDarkModes(
+                prefs[Keys.SITE_DARK_MODES] ?: emptySet()
+            )
+            val nextModes = com.example.core.DarkWebsitePolicy.withSiteDarkMode(currentModes, canonical, mode)
+            prefs[Keys.SITE_DARK_MODES] = com.example.core.DarkWebsitePolicy.encodeSiteDarkModes(nextModes)
+            val currentDisabled = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet()
             prefs[Keys.FORCE_DARK_DISABLED_HOSTS] = com.example.core.DarkWebsitePolicy
-                .withHostForceDarkDisabled(current, canonical, disabled)
+                .withHostForceDarkDisabled(currentDisabled, canonical, mode == com.example.core.SiteDarkMode.OFF)
         }
     }
 
@@ -256,5 +288,25 @@ class SettingsStore(context: Context) {
                 SitePermissionType.NOTIFICATIONS -> prefs[Keys.PERM_DEFAULT_NOTIFICATIONS] = mode.id
             }
         }
+    }
+
+    suspend fun setBackgroundPlayEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.BACKGROUND_PLAY_ENABLED] = enabled }
+    }
+
+    suspend fun setBackgroundCrossfadeEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.BACKGROUND_CROSSFADE_ENABLED] = enabled }
+    }
+
+    suspend fun setBackgroundCrossfadeSeconds(seconds: Int) = SafeUtils.safeRun("SettingsStore") {
+        val clamped = seconds.coerceIn(
+            com.example.core.CrossfadeConfig.MIN_LEAD_SECONDS,
+            com.example.core.CrossfadeConfig.MAX_LEAD_SECONDS
+        )
+        dataStore.edit { it[Keys.BACKGROUND_CROSSFADE_SECONDS] = clamped }
+    }
+
+    suspend fun setConfirmBeforeExit(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.CONFIRM_BEFORE_EXIT] = enabled }
     }
 }

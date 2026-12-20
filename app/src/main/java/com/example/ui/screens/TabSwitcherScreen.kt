@@ -105,13 +105,42 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
-private object ThumbnailMemoryCache {
-    private val cache = LruCache<String, Bitmap>(16)
+internal object ThumbnailMemoryCache {
+    private const val MAX_CACHE_BYTES = 6 * 1024 * 1024 // 6 MB cap
 
-    fun get(path: String): Bitmap? = cache.get(path)
+    private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return if (value.isRecycled) 1 else value.allocationByteCount.coerceAtLeast(1)
+        }
+    }
 
-    fun put(path: String, bitmap: Bitmap) {
-        cache.put(path, bitmap)
+    fun buildKey(path: String, lastModifiedMs: Long, url: String): String =
+        "$path|$lastModifiedMs|$url"
+
+    fun get(key: String): Bitmap? {
+        val bmp = cache.get(key) ?: return null
+        return if (bmp.isRecycled) {
+            cache.remove(key)
+            null
+        } else {
+            bmp
+        }
+    }
+
+    fun put(key: String, bitmap: Bitmap) {
+        if (!bitmap.isRecycled) {
+            cache.put(key, bitmap)
+        }
+    }
+
+    fun evictByPath(path: String) {
+        val prefix = "$path|"
+        val snapshot = cache.snapshot().keys
+        for (key in snapshot) {
+            if (key == path || key.startsWith(prefix)) {
+                cache.remove(key)
+            }
+        }
     }
 }
 
@@ -519,28 +548,24 @@ private fun TabPreviewCard(
         else -> MaterialTheme.colorScheme.outline
     }
 
+    val thumbPath = tab.thumbnailPath
     val thumbnailBitmap by produceState<Bitmap?>(
-        initialValue = if (tab.isPrivate || tab.thumbnailPath.isNullOrBlank()) null else ThumbnailMemoryCache.get(tab.thumbnailPath),
-        key1 = tab.thumbnailPath,
-        key2 = tab.isPrivate
+        initialValue = null,
+        key1 = thumbPath,
+        key2 = tab.url,
+        key3 = tab.isPrivate
     ) {
-        if (tab.isPrivate || tab.thumbnailPath.isNullOrBlank()) {
+        if (tab.isPrivate || thumbPath.isNullOrBlank()) {
             value = null
         } else {
-            val cached = ThumbnailMemoryCache.get(tab.thumbnailPath)
-            if (cached != null) {
-                value = cached
-            } else {
-                value = withContext(Dispatchers.IO) {
-                    SafeUtils.safeCall("TabPreviewCard", null) {
-                        val f = File(tab.thumbnailPath)
-                        if (f.exists()) {
-                            BitmapFactory.decodeFile(f.absolutePath)?.also { bmp ->
-                                ThumbnailMemoryCache.put(tab.thumbnailPath, bmp)
-                            }
-                        } else {
-                            null
-                        }
+            value = withContext(Dispatchers.IO) {
+                SafeUtils.safeCall("TabPreviewCard", null) {
+                    val f = File(thumbPath)
+                    if (!f.exists()) return@safeCall null
+                    val versionedKey = ThumbnailMemoryCache.buildKey(thumbPath, f.lastModified(), tab.url)
+                    ThumbnailMemoryCache.get(versionedKey)?.let { return@safeCall it }
+                    BitmapFactory.decodeFile(f.absolutePath)?.takeIf { !it.isRecycled }?.also { bmp ->
+                        ThumbnailMemoryCache.put(versionedKey, bmp)
                     }
                 }
             }

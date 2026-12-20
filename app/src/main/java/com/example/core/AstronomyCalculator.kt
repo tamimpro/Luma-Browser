@@ -31,7 +31,10 @@ data class AstronomySnapshot(
     val sunsetTime: String,
     val nextEvent: SkyEvent,
     val locationLabel: String,
-    val usingGpsLocation: Boolean = false
+    val usingGpsLocation: Boolean = false,
+    val sourceLabel: String = "Local astronomical estimate (not live weather)",
+    val timezoneId: String = AstronomyCalculator.DEFAULT_TIMEZONE_ID,
+    val calculatedAtLabel: String = ""
 )
 
 /**
@@ -46,8 +49,11 @@ object AstronomyCalculator {
 
     private data class TimezonePreset(val lat: Double, val lon: Double, val place: String)
 
+    const val DEFAULT_TIMEZONE_ID = "Asia/Dhaka"
+    private val DEFAULT_PRESET = TimezonePreset(24.2513, 89.9167, "Tangail, Dhaka")
+
     private val timezonePresets: Map<String, TimezonePreset> = mapOf(
-        "Asia/Dhaka" to TimezonePreset(23.8103, 90.4125, "Dhaka"),
+        "Asia/Dhaka" to DEFAULT_PRESET,
         "Asia/Kolkata" to TimezonePreset(28.6139, 77.2090, "New Delhi"),
         "Asia/Calcutta" to TimezonePreset(22.5726, 88.3639, "Kolkata"),
         "Asia/Kathmandu" to TimezonePreset(27.7172, 85.3240, "Kathmandu"),
@@ -107,6 +113,42 @@ object AstronomyCalculator {
         return TimezonePreset(lat = estimatedLat, lon = estimatedLon, place = rawCity)
     }
 
+    /**
+     * Default startup calculation: uses Tangail, Dhaka (Asia/Dhaka) unless the user grants
+     * approximate location. Never defaults silently to Los Angeles or labels an estimate as live GPS.
+     */
+    fun computeDefault(
+        deviceZone: ZoneId = ZoneId.systemDefault(),
+        nowInstant: java.time.Instant = java.time.Instant.now(),
+        latitude: Double? = null,
+        longitude: Double? = null,
+        locationName: String? = null
+    ): AstronomySnapshot {
+        val usingDeviceLocation = latitude != null && longitude != null
+        return if (usingDeviceLocation) {
+            compute(
+                now = ZonedDateTime.ofInstant(nowInstant, deviceZone),
+                latitude = latitude,
+                longitude = longitude,
+                locationName = locationName
+            )
+        } else {
+            val defaultZone = ZoneId.of(DEFAULT_TIMEZONE_ID)
+            val zdt = ZonedDateTime.ofInstant(nowInstant, defaultZone)
+            val base = compute(now = zdt)
+            val deviceSuffix = if (deviceZone.id != DEFAULT_TIMEZONE_ID) {
+                " · Device TZ: ${deviceZone.id}"
+            } else {
+                ""
+            }
+            base.copy(
+                locationLabel = "Tangail, Dhaka (default estimate$deviceSuffix). Tap Update for approximate location.",
+                timezoneId = DEFAULT_TIMEZONE_ID,
+                sourceLabel = "Offline solar/lunar estimate (not live weather)"
+            )
+        }
+    }
+
     fun compute(
         now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()),
         latitude: Double? = null,
@@ -122,6 +164,12 @@ object AstronomyCalculator {
             usingDeviceLocation -> String.format(Locale.US, "Approximate location (%.2f, %.2f)", lat, lon)
             else -> "${fallbackPreset!!.place} (local timezone). Tap Update for approximate location."
         }
+        val sourceLabel = if (usingDeviceLocation) {
+            "Offline solar/lunar calc · user-granted location (not live weather)"
+        } else {
+            "Offline solar/lunar estimate (not live weather)"
+        }
+        val calcTime = now.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
 
         val jd = toJulianDate(now)
         val moonAge = normalizeSynodic(jd - NEW_MOON_EPOCH_JD)
@@ -142,7 +190,10 @@ object AstronomyCalculator {
             sunsetTime = sunset,
             nextEvent = nextEvent,
             locationLabel = label,
-            usingGpsLocation = usingDeviceLocation
+            usingGpsLocation = usingDeviceLocation,
+            sourceLabel = sourceLabel,
+            timezoneId = now.zone.id,
+            calculatedAtLabel = calcTime
         )
     }
 

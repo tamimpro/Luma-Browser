@@ -21,6 +21,9 @@ import com.example.core.BlockedPopupEntry
 import com.example.core.BlockedPopupReason
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
+import com.example.core.CrossfadeConfig
+import com.example.core.CrossfadePhase
+import com.example.core.DarkWebsitePolicy
 import com.example.core.DohProvider
 import com.example.core.ExternalAppBlockNotice
 import com.example.core.FullscreenState
@@ -41,6 +44,7 @@ import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
 import com.example.core.SearchEngine
 import com.example.core.SiteControlRule
+import com.example.core.SiteDarkMode
 import com.example.core.SiteTrackingPolicy
 import com.example.core.TabClusterState
 import com.example.core.TabGroup
@@ -225,7 +229,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastEvents = _toastEvents.asSharedFlow()
 
-    private val _astronomy = MutableStateFlow(AstronomyCalculator.compute())
+    private val _astronomy = MutableStateFlow(AstronomyCalculator.computeDefault())
     val astronomy: StateFlow<AstronomySnapshot> = _astronomy.asStateFlow()
 
     private val _tabSwitchDirection = MutableStateFlow(0)
@@ -253,6 +257,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var entryPromptDismissedThisSession: Boolean = false
     private var lastUpdatePromptDismissedMs: Long = 0L
     private var pendingEntryUpdateRelease: ReleaseAssetInfo? = null
+    @Volatile
+    private var fullscreenOverlayOpen: Boolean = false
+    @Volatile
+    private var explicitFullscreenExitRequested: Boolean = false
+    private var pendingThumbCaptureJob: Job? = null
 
     private val _blockedPopupsByTab = MutableStateFlow<Map<String, List<BlockedPopupEntry>>>(emptyMap())
     val blockedPopupsByTab: StateFlow<Map<String, List<BlockedPopupEntry>>> = _blockedPopupsByTab.asStateFlow()
@@ -425,6 +434,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 sessionManager.handleRedirectStubDetected(tab.id, pageUrl, targetUrl)
             }
         }
+        GeckoEngineManager.onFullscreenOverlayStateListener = { _, isOpen ->
+            fullscreenOverlayOpen = isOpen
+        }
+        GeckoEngineManager.onCrossfadeStateListener = { phase, _, nextUrl, nextTitle ->
+            if (phase == CrossfadePhase.HANDOFF.name && nextTitle.isNotBlank()) {
+                val curMedia = com.example.media.MediaPlaybackBridge.mediaInfo.value
+                if (curMedia.isActive) {
+                    com.example.media.MediaPlaybackBridge.updateMedia(
+                        curMedia.copy(
+                            title = nextTitle,
+                            artist = curMedia.artist.ifBlank { "Playing next" }
+                        )
+                    )
+                }
+            } else if (phase == CrossfadePhase.CANCELLED.name || phase == CrossfadePhase.IDLE.name) {
+                if (nextUrl.isBlank()) {
+                    // Metadata stays synced with live MediaSession from GeckoView.
+                }
+            }
+        }
         DownloadManagerEngine.recoverInterruptedDownloads(repository)
         viewModelScope.launch(Dispatchers.IO) {
             PopupBlockerPolicy.loadRememberedRedirectDomains(settingsStore.getRememberedRedirectAdDomains())
@@ -529,7 +558,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshAstronomy(latitude: Double? = null, longitude: Double? = null, locationName: String? = null) {
-        _astronomy.value = AstronomyCalculator.compute(
+        _astronomy.value = AstronomyCalculator.computeDefault(
             latitude = latitude,
             longitude = longitude,
             locationName = locationName
@@ -595,7 +624,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 pendingUrl = prepared,
                 isLoading = true,
-                progress = 10,
+                progress = 0,
                 hasCrashed = false
             )
         }
@@ -1202,7 +1231,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val prevActiveId = _clusterState.value.activeTabId
         val wasFullscreen = _fullscreenState.value.fullscreenTabId == tabId
         if (wasFullscreen) {
+            explicitFullscreenExitRequested = true
             exitFullscreen { FullscreenStateMachine.onTabSwitched(it, null) }
+            explicitFullscreenExitRequested = false
+        }
+        if (tabId == prevActiveId) {
+            GeckoEngineManager.cancelCrossfade("tab_closed")
         }
         clearFtpStateForTab(tabId)
         sessionManager.closeSession(tabId)
@@ -1342,8 +1376,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // Navigation & Page controls
     fun goBack(): Boolean {
         if (_fullscreenState.value.isFullscreen) {
+            if (fullscreenOverlayOpen) {
+                // Close only the in-player settings overlay/menu and stay in fullscreen.
+                GeckoEngineManager.closePlayerOverlay()
+                fullscreenOverlayOpen = false
+                return true
+            }
+            explicitFullscreenExitRequested = true
             exitFullscreen { FullscreenStateMachine.onBackPressed(it) }
             sessionManager.getExistingSession(_clusterState.value.activeTabId.orEmpty())?.exitFullScreen()
+            explicitFullscreenExitRequested = false
             return true
         }
         if (_showFindBar.value) {
@@ -1693,18 +1735,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setForceDarkDisabledForSite(urlOrHost: String, disabled: Boolean) {
-        val host = PopupBlockerPolicy.canonicalSiteHost(urlOrHost)
+        setSiteDarkMode(
+            urlOrHost = urlOrHost,
+            mode = if (disabled) SiteDarkMode.OFF else SiteDarkMode.AUTO
+        )
+    }
+
+    fun setSiteDarkMode(urlOrHost: String, mode: SiteDarkMode) {
+        val host = DarkWebsitePolicy.canonicalHostKey(urlOrHost)
         if (host.isBlank()) return
-        val updatedHosts = if (disabled) {
-            _settings.value.forceDarkDisabledHosts + host
-        } else {
-            _settings.value.forceDarkDisabledHosts - host
-        }
-        val next = _settings.value.copy(forceDarkDisabledHosts = updatedHosts)
+        val current = _settings.value
+        val updatedModes = DarkWebsitePolicy.withSiteDarkMode(current.siteDarkModes, host, mode)
+        val updatedDisabled = DarkWebsitePolicy.withHostForceDarkDisabled(
+            current.forceDarkDisabledHosts,
+            host,
+            mode == SiteDarkMode.OFF
+        )
+        val next = current.copy(
+            siteDarkModes = updatedModes,
+            forceDarkDisabledHosts = updatedDisabled
+        )
         _settings.value = next
         GeckoEngineManager.applySettingsLive(next)
-        viewModelScope.launch { settingsStore.setForceDarkDisabledForSite(host, disabled) }
-        showToast(if (disabled) "Dark mode off for $host" else "Dark mode on for $host")
+        viewModelScope.launch { settingsStore.setSiteDarkMode(host, mode) }
+        showToast("Dark mode for $host: ${mode.label}")
     }
 
     fun setTextZoom(percent: Int) {
@@ -1726,6 +1780,39 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!enabled) {
             _entryUpdatePromptRelease.value = null
         }
+    }
+
+    fun setConfirmBeforeExit(enabled: Boolean) {
+        _settings.value = _settings.value.copy(confirmBeforeExit = enabled)
+        viewModelScope.launch { settingsStore.setConfirmBeforeExit(enabled) }
+    }
+
+    fun setBackgroundPlayEnabled(enabled: Boolean) {
+        val next = _settings.value.copy(backgroundPlayEnabled = enabled)
+        _settings.value = next
+        GeckoEngineManager.applySettingsLive(next)
+        if (!enabled) {
+            GeckoEngineManager.cancelCrossfade("background_play_disabled")
+        }
+        viewModelScope.launch { settingsStore.setBackgroundPlayEnabled(enabled) }
+    }
+
+    fun setBackgroundCrossfadeEnabled(enabled: Boolean) {
+        val next = _settings.value.copy(backgroundCrossfadeEnabled = enabled)
+        _settings.value = next
+        GeckoEngineManager.applySettingsLive(next)
+        if (!enabled) {
+            GeckoEngineManager.cancelCrossfade("crossfade_disabled")
+        }
+        viewModelScope.launch { settingsStore.setBackgroundCrossfadeEnabled(enabled) }
+    }
+
+    fun setBackgroundCrossfadeSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(CrossfadeConfig.MIN_LEAD_SECONDS, CrossfadeConfig.MAX_LEAD_SECONDS)
+        val next = _settings.value.copy(backgroundCrossfadeSeconds = clamped)
+        _settings.value = next
+        GeckoEngineManager.applySettingsLive(next)
+        viewModelScope.launch { settingsStore.setBackgroundCrossfadeSeconds(clamped) }
     }
 
     fun setPermissionDefault(type: SitePermissionType, mode: PermissionDefaultMode) {
@@ -2031,12 +2118,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // Fullscreen transitions
     fun requestExitFullscreen() {
         val tabId = _fullscreenState.value.fullscreenTabId
+        explicitFullscreenExitRequested = true
         exitFullscreen { FullscreenStateMachine.onExitButton(it) }
         if (tabId != null) {
             SafeUtils.safeRun("Fullscreen") {
                 sessionManager.getExistingSession(tabId)?.exitFullScreen()
             }
         }
+        explicitFullscreenExitRequested = false
     }
 
     fun onScreenLocked() {
@@ -2089,6 +2178,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         backgroundedAtMs = System.currentTimeMillis()
         val tab = activeTab()
         if (tab != null && !tab.isHomepage && !tab.isFtpPage) {
+            captureActiveThumbnail(force = true)
             val fs = _fullscreenVideoState.value
             if (fs.tabId == tab.id && fs.hasActiveVideo) {
                 sessionManager.saveVideoSnapshot(
@@ -2103,12 +2193,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         val prevFsTabId = _fullscreenState.value.fullscreenTabId
+        explicitFullscreenExitRequested = true
         exitFullscreen { FullscreenStateMachine.onAppBackgrounded(it) }
         if (prevFsTabId != null) {
             SafeUtils.safeRun("Fullscreen") {
                 sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
             }
         }
+        explicitFullscreenExitRequested = false
     }
 
     fun onEnterPictureInPicture() {
@@ -2273,9 +2365,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun captureActiveThumbnail() {
+    private fun captureActiveThumbnail(force: Boolean = false) {
         val tab = activeTab() ?: return
-        sessionManager.captureThumbnailIfAllowed(tab, geckoViewRef?.get())
+        sessionManager.captureThumbnailIfAllowed(tab, geckoViewRef?.get(), force = force)
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
@@ -2350,7 +2442,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             current.copy(
                 pendingUrl = nextSec.pendingUrl,
                 isLoading = true,
-                progress = current.progress.coerceAtLeast(14),
+                progress = 0,
                 hasCrashed = false
             )
         }
@@ -2367,12 +2459,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _externalAppNotice.value = null
             }
         }
-        if (wasTab != null && wasTab.url != url) {
+        if (wasTab != null && !FullscreenStateMachine.isSameDocumentForFullscreen(wasTab.url, url)) {
+            if (active) {
+                GeckoEngineManager.cancelCrossfade("manual_navigation")
+            }
             if (_fullscreenState.value.isFullscreen && _fullscreenState.value.fullscreenTabId == tabId) {
+                explicitFullscreenExitRequested = true
                 exitFullscreen { FullscreenStateMachine.onPageLoadStarted(it, tabId) }
                 SafeUtils.safeRun("Fullscreen") {
                     sessionManager.getExistingSession(tabId)?.exitFullScreen()
                 }
+                explicitFullscreenExitRequested = false
             }
         }
         val committedPreview = NavigationSecurityPolicy.onNavigationCommitted(
@@ -2464,6 +2561,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 hasFirstPaint = if (current.url.isNotBlank()) true else current.hasFirstPaint
             )
         }
+        if (success && isActiveTab(tabId)) {
+            pendingThumbCaptureJob?.cancel()
+            pendingThumbCaptureJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(550L)
+                val tab = currentTab(tabId) ?: return@launch
+                if (isActiveTab(tabId) && !tab.isHomepage && !tab.isFtpPage && !tab.isPrivate) {
+                    sessionManager.captureThumbnailIfAllowed(tab, geckoViewRef?.get(), force = tab.thumbnailPath.isNullOrBlank())
+                }
+            }
+        }
     }
 
     override fun onTrackerOrAdBlocked(tabId: String, dedupeKey: String) {
@@ -2516,12 +2623,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onGeckoFullscreen(tabId: String, entered: Boolean) {
-        val transition = FullscreenStateMachine.onGeckoFullScreenChanged(
+        val transition = FullscreenStateMachine.onGeckoFullScreenChangedGuarded(
             current = _fullscreenState.value,
             tabId = tabId,
             activeTabId = _clusterState.value.activeTabId,
-            entered = entered
+            entered = entered,
+            settingsOverlayWasOpen = fullscreenOverlayOpen,
+            explicitExitRequested = explicitFullscreenExitRequested
         )
+        if (!entered && transition.state.isFullscreen && transition.effect == com.example.core.FullscreenEffect.None) {
+            // Stay in fullscreen when closing an in-player settings overlay.
+            fullscreenOverlayOpen = false
+            return
+        }
         _fullscreenState.value = transition.state
         _fullscreenEffectEvents.tryEmit(transition)
         GeckoEngineManager.notifyFullscreenState(transition.state.isFullscreen)
@@ -2538,6 +2652,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
             GeckoEngineManager.sendVideoCommand("request_state")
         } else {
+            fullscreenOverlayOpen = false
             _fullscreenVideoState.value = _fullscreenVideoState.value.copy(isControlsLocked = false)
             onConfigurationOrKeyboardChanged()
         }
@@ -2705,6 +2820,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        pendingThumbCaptureJob?.cancel()
         GeckoEngineManager.onAdBlockedListener = null
         GeckoEngineManager.onVideoStateListener = null
         GeckoEngineManager.onVideoCommandAckListener = null
@@ -2712,6 +2828,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         GeckoEngineManager.onRememberedDohChangedListener = null
         GeckoEngineManager.onPageScrollMetricsListener = null
         GeckoEngineManager.onRedirectStubDetectedListener = null
+        GeckoEngineManager.onCrossfadeStateListener = null
+        GeckoEngineManager.onFullscreenOverlayStateListener = null
         sessionManager.closeAllSessions()
         super.onCleared()
     }

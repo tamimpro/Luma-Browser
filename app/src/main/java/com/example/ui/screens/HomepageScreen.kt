@@ -22,12 +22,15 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,7 +66,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.AstronomySnapshot
+import com.example.core.BrowserTab
 import com.example.core.LumaThemeMode
+import com.example.core.UrlUtils
 import com.example.data.ShortcutEntity
 import com.example.ui.components.LumaMotion
 import com.example.ui.components.MoonPhaseCanvas
@@ -90,6 +95,9 @@ fun HomepageScreen(
     onAddShortcut: () -> Unit,
     isKeyboardOrEditorOpen: Boolean = false,
     bottomChromePadding: Dp = 96.dp,
+    onDismissEditing: () -> Unit = {},
+    openWebTabs: List<BrowserTab> = emptyList(),
+    onOpenExistingTab: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -135,11 +143,23 @@ fun HomepageScreen(
         StarfieldBackdrop(
             themeMode = themeMode,
             isPrivateMode = isPrivate,
-            modifier = Modifier.graphicsLayer {
-                if (!reducedMotion) {
-                    translationY = -parallaxOffsetPx
+            modifier = Modifier
+                .graphicsLayer {
+                    if (!reducedMotion) {
+                        translationY = -parallaxOffsetPx
+                    }
                 }
-            }
+                .then(
+                    if (isKeyboardOrEditorOpen) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismissEditing
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         )
 
         LazyColumn(
@@ -416,14 +436,32 @@ fun HomepageScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = astronomy.locationLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = astronomy.locationLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val metaLine = buildString {
+                                            append(astronomy.sourceLabel)
+                                            if (astronomy.calculatedAtLabel.isNotBlank()) {
+                                                append(" · ")
+                                                append(astronomy.calculatedAtLabel)
+                                                append(" ")
+                                                append(astronomy.timezoneId.substringAfterLast('/'))
+                                            }
+                                        }
+                                        Text(
+                                            text = metaLine,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
                                     TextButton(
                                         onClick = onRequestLocation,
                                         modifier = Modifier.minimumInteractiveComponentSize()
@@ -435,6 +473,70 @@ fun HomepageScreen(
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Update", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (openWebTabs.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(LumaSpace.xl))
+                        Text(
+                            text = "Open tabs",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(bottom = LumaSpace.sm)
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_open_tabs_strip")
+                        ) {
+                            items(openWebTabs.take(10), key = { it.id }) { tab ->
+                                val host = remember(tab.url) { UrlUtils.extractHost(tab.url).ifBlank { "Tab" } }
+                                val title = tab.title.ifBlank { host }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cardSurfaceColor,
+                                    modifier = Modifier
+                                        .widthIn(min = 140.dp, max = 210.dp)
+                                        .heightIn(min = 52.dp)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onOpenExistingTab(tab.id) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SiteFavicon(
+                                            url = tab.url,
+                                            title = title,
+                                            size = 20.dp,
+                                            cornerRadius = 5.dp
+                                        )
+                                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                                            Text(
+                                                text = title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = host,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }

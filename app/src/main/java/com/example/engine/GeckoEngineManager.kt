@@ -141,6 +141,12 @@ object GeckoEngineManager {
     @Volatile
     var onRememberedDohChangedListener: ((Map<String, DohProvider>) -> Unit)? = null
 
+    @Volatile
+    var onCrossfadeStateListener: ((phase: String, pageUrl: String, nextUrl: String, nextTitle: String) -> Unit)? = null
+
+    @Volatile
+    var onFullscreenOverlayStateListener: ((pageUrl: String, isOpen: Boolean) -> Unit)? = null
+
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
 
     internal fun recordUserTapContext(context: UserTapContext) {
@@ -733,7 +739,9 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("media.video-queue.default-size", 16, branch)
             GeckoPreferenceController.setGeckoPref("media.cache_readahead_limit", 120, branch)
             GeckoPreferenceController.setGeckoPref("media.cache_resume_threshold", 60, branch)
-            GeckoPreferenceController.setGeckoPref("media.suspend-bkgnd-video.enabled", false, branch)
+            GeckoPreferenceController.setGeckoPref("media.suspend-bkgnd-video.enabled", !settings.backgroundPlayEnabled, branch)
+            GeckoPreferenceController.setGeckoPref("nglayout.initialpaint.delay", 0, branch)
+            GeckoPreferenceController.setGeckoPref("nglayout.initialpaint.delay_in_oopif", 0, branch)
             GeckoPreferenceController.setGeckoPref("gfx.color_management.mode", 2, branch)
             GeckoPreferenceController.setGeckoPref("gfx.color_management.enablev4", true, branch)
             // Match active display refresh rate (90/120/144 Hz) and hardware compositing for smooth scrolling.
@@ -761,6 +769,26 @@ object GeckoEngineManager {
         val port = helperPort ?: return false
         return SafeUtils.safeCall(TAG, false) {
             port.postMessage(JSONObject().put("action", "toggle_reader"))
+            true
+        }
+    }
+
+    fun closePlayerOverlay(): Boolean {
+        val port = helperPort ?: return false
+        return SafeUtils.safeCall(TAG, false) {
+            port.postMessage(JSONObject().put("action", "close_player_overlay"))
+            true
+        }
+    }
+
+    fun cancelCrossfade(reason: String = "manual"): Boolean {
+        val port = helperPort ?: return false
+        return SafeUtils.safeCall(TAG, false) {
+            port.postMessage(
+                JSONObject()
+                    .put("action", "cancel_crossfade")
+                    .put("reason", reason)
+            )
             true
         }
     }
@@ -1091,6 +1119,20 @@ object GeckoEngineManager {
                                                                 obj.optString("targetUrl", "")
                                                             )
                                                         }
+                                                        "crossfade_state" -> {
+                                                            onCrossfadeStateListener?.invoke(
+                                                                obj.optString("phase", "IDLE"),
+                                                                obj.optString("pageUrl", ""),
+                                                                obj.optString("nextUrl", ""),
+                                                                obj.optString("nextTitle", "")
+                                                            )
+                                                        }
+                                                        "fullscreen_overlay_state" -> {
+                                                            onFullscreenOverlayStateListener?.invoke(
+                                                                obj.optString("pageUrl", ""),
+                                                                obj.optBoolean("isOpen", false)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1125,6 +1167,17 @@ object GeckoEngineManager {
                 )
                 .put("darkModeEnabled", isDarkWebsiteThemeActive(settings))
                 .put("forceDarkDisabledHosts", JSONArray(settings.forceDarkDisabledHosts.toList()))
+                .put(
+                    "siteDarkModes",
+                    JSONObject().apply {
+                        settings.siteDarkModes.forEach { (host, mode) ->
+                            put(host, mode.id)
+                        }
+                    }
+                )
+                .put("backgroundPlayEnabled", settings.backgroundPlayEnabled)
+                .put("crossfadeEnabled", settings.backgroundCrossfadeEnabled)
+                .put("crossfadeSeconds", settings.backgroundCrossfadeSeconds)
             helperPort?.postMessage(msg)
         }
     }
@@ -1222,7 +1275,9 @@ object GeckoEngineManager {
             appendLine("  media.video-queue.default-size: 16")
             appendLine("  media.cache_readahead_limit: 120")
             appendLine("  media.cache_resume_threshold: 60")
-            appendLine("  media.suspend-bkgnd-video.enabled: false")
+            appendLine("  media.suspend-bkgnd-video.enabled: ${!settings.backgroundPlayEnabled}")
+            appendLine("  nglayout.initialpaint.delay: 0")
+            appendLine("  nglayout.initialpaint.delay_in_oopif: 0")
             appendLine("  gfx.color_management.mode: 2")
             appendLine("  gfx.color_management.enablev4: true")
             appendLine("  layout.frame_rate: -1")

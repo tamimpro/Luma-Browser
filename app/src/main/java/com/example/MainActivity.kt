@@ -110,7 +110,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.example.core.BackPressAction
+import com.example.core.BackPressContext
 import com.example.core.DisplayRefreshRateController
+import com.example.core.ExitProtectionPolicy
 import com.example.core.FullscreenEffect
 import com.example.core.FullscreenStateMachine
 import com.example.core.PageSecurityState
@@ -139,6 +142,7 @@ import com.example.ui.dialogs.BlockedPopupsDialog
 import com.example.ui.dialogs.BrowserMenuSheet
 import com.example.ui.dialogs.ContextMenuSheet
 import com.example.ui.dialogs.EntryUpdatePromptDialog
+import com.example.ui.dialogs.ExitConfirmationDialog
 import com.example.ui.dialogs.FindInPageBar
 import com.example.ui.dialogs.GroupEditorDialog
 import com.example.ui.dialogs.MoveToGroupDialog
@@ -254,7 +258,12 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     isInPipMode = isInPipMode,
                     onPinToHomeScreen = { title, url -> pinSiteToAndroidHomeScreen(title, url) },
-                    onQueryLocation = { fetchLastKnownLocationAndUpdateAstronomy() }
+                    onQueryLocation = { fetchLastKnownLocationAndUpdateAstronomy() },
+                    onExitApp = {
+                        if (!isFinishing && !isDestroyed) {
+                            finish()
+                        }
+                    }
                 )
             }
         }
@@ -561,7 +570,8 @@ private fun LumaBrowserRoot(
     viewModel: BrowserViewModel,
     isInPipMode: Boolean,
     onPinToHomeScreen: (String, String) -> Unit,
-    onQueryLocation: () -> Unit
+    onQueryLocation: () -> Unit,
+    onExitApp: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -644,6 +654,8 @@ private fun LumaBrowserRoot(
     var editingShortcut by remember { mutableStateOf<ShortcutEntity?>(null) }
     var pendingFileRequest by remember { mutableStateOf<FileUploadRequest?>(null) }
     var pendingAndroidPermRequest by remember { mutableStateOf<AndroidPermRequest?>(null) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var isExiting by remember { mutableStateOf(false) }
 
     val activeTab = cluster.tabs.firstOrNull { it.id == cluster.activeTabId } ?: cluster.tabs.firstOrNull()
     val activeTabBlockedPopups = remember(blockedPopupsByTab, activeTab?.id) {
@@ -737,36 +749,75 @@ private fun LumaBrowserRoot(
         }
     }
 
-    BackHandler(
-        enabled = fullscreenState.isFullscreen ||
-            showMenuSheet ||
-            showShieldDialog ||
-            showBlockedPopupsDialog ||
-            showUpdateDialog ||
-            entryUpdatePromptRelease != null ||
-            contextMenuRequest != null ||
-            editingGroup != null ||
-            movingTabId != null ||
-            shortcutActionsTarget != null ||
-            showShortcutDialog ||
-            showFindBar ||
-            addressBar.isEditing ||
-            activePanel != ActivePanel.None ||
-            (activeTab != null && (!activeTab.isHomepage || (activeTab.isPopupTab && cluster.tabs.size > 1)))
-    ) {
-        when {
-            fullscreenState.isFullscreen -> viewModel.goBack()
-            showMenuSheet -> showMenuSheet = false
-            showShieldDialog -> showShieldDialog = false
-            showBlockedPopupsDialog -> showBlockedPopupsDialog = false
-            showUpdateDialog -> viewModel.dismissUpdateDialog()
-            entryUpdatePromptRelease != null -> viewModel.onEntryUpdateLater()
-            contextMenuRequest != null -> viewModel.dismissContextMenu()
-            editingGroup != null -> editingGroup = null
-            movingTabId != null -> movingTabId = null
-            shortcutActionsTarget != null -> shortcutActionsTarget = null
-            showShortcutDialog -> showShortcutDialog = false
-            else -> viewModel.goBack()
+    val backPressContext = BackPressContext(
+        confirmBeforeExit = settings.confirmBeforeExit,
+        isExitDialogVisible = showExitDialog,
+        isExiting = isExiting,
+        isFullscreen = fullscreenState.isFullscreen,
+        showMenuSheet = showMenuSheet,
+        showShieldDialog = showShieldDialog,
+        showBlockedPopupsDialog = showBlockedPopupsDialog,
+        showUpdateDialog = showUpdateDialog,
+        hasEntryUpdatePrompt = entryUpdatePromptRelease != null,
+        hasContextMenu = contextMenuRequest != null,
+        hasEditingGroup = editingGroup != null,
+        hasMovingTabDialog = movingTabId != null,
+        hasShortcutActions = shortcutActionsTarget != null,
+        showShortcutDialog = showShortcutDialog,
+        hasWebPrompt = webPrompt != null,
+        hasSitePermissionPrompt = sitePermission != null,
+        hasAddonInstallPrompt = pendingAddonInstall != null,
+        showFindBar = showFindBar,
+        isAddressBarEditing = addressBar.isEditing,
+        hasOpenPanel = activePanel != ActivePanel.None,
+        hasActiveTab = activeTab != null,
+        isActiveTabHomepage = activeTab?.isHomepage ?: true,
+        isActiveTabPopup = activeTab?.isPopupTab == true,
+        canActiveTabGoBack = activeTab?.canGoBack == true,
+        isActiveTabFtp = activeTab?.isFtpPage == true,
+        totalTabCount = cluster.tabs.size
+    )
+
+    BackHandler(enabled = ExitProtectionPolicy.shouldInterceptBack(backPressContext)) {
+        when (ExitProtectionPolicy.resolveBackAction(backPressContext)) {
+            BackPressAction.DISMISS_EXIT_DIALOG -> showExitDialog = false
+            BackPressAction.FULLSCREEN_BACK -> viewModel.goBack()
+            BackPressAction.DISMISS_MENU_SHEET -> showMenuSheet = false
+            BackPressAction.DISMISS_SHIELD_DIALOG -> showShieldDialog = false
+            BackPressAction.DISMISS_BLOCKED_POPUPS_DIALOG -> showBlockedPopupsDialog = false
+            BackPressAction.DISMISS_UPDATE_DIALOG -> viewModel.dismissUpdateDialog()
+            BackPressAction.DISMISS_ENTRY_UPDATE_PROMPT -> viewModel.onEntryUpdateLater()
+            BackPressAction.DISMISS_CONTEXT_MENU -> viewModel.dismissContextMenu()
+            BackPressAction.DISMISS_GROUP_EDITOR -> editingGroup = null
+            BackPressAction.DISMISS_MOVE_TAB_DIALOG -> movingTabId = null
+            BackPressAction.DISMISS_SHORTCUT_ACTIONS -> shortcutActionsTarget = null
+            BackPressAction.DISMISS_SHORTCUT_DIALOG -> showShortcutDialog = false
+            BackPressAction.DISMISS_WEB_PROMPT -> viewModel.dismissWebPrompt()
+            BackPressAction.DISMISS_SITE_PERMISSION -> viewModel.dismissSitePermission()
+            BackPressAction.DISMISS_ADDON_INSTALL -> GeckoEngineManager.dismissPendingInstall(false)
+            BackPressAction.CLOSE_FIND_BAR,
+            BackPressAction.DISMISS_ADDRESS_EDITING,
+            BackPressAction.CLOSE_PANEL,
+            BackPressAction.HANDLE_TAB_BACK -> {
+                val handled = viewModel.goBack()
+                if (!handled && !isExiting) {
+                    if (settings.confirmBeforeExit) {
+                        showExitDialog = true
+                    } else {
+                        isExiting = true
+                        onExitApp()
+                    }
+                }
+            }
+            BackPressAction.PROMPT_EXIT_CONFIRMATION -> {
+                if (!isExiting) showExitDialog = true
+            }
+            BackPressAction.EXIT_IMMEDIATELY -> {
+                if (!isExiting) {
+                    isExiting = true
+                    onExitApp()
+                }
+            }
         }
     }
 
@@ -830,7 +881,13 @@ private fun LumaBrowserRoot(
                             showShortcutDialog = true
                         },
                         isKeyboardOrEditorOpen = addressBar.isEditing || imeVisible,
-                        bottomChromePadding = bottomChromePaddingDp
+                        bottomChromePadding = bottomChromePaddingDp,
+                        onDismissEditing = { viewModel.dismissAddressEditing() },
+                        openWebTabs = cluster.tabs.filter { !it.isHomepage && it.isPrivate == (activeTab?.isPrivate == true) },
+                        onOpenExistingTab = { tabId ->
+                            viewModel.dismissAddressEditing()
+                            viewModel.switchToTab(tabId)
+                        }
                     )
                 } else if (activeTab.isFtpPage) {
                     val ftpState = ftpStatesByTab[activeTab.id]
@@ -904,166 +961,12 @@ private fun LumaBrowserRoot(
                         )
                     }
 
-                    // When toolbar collapses on scroll, keep a compact host + lock bar visible at all times
-                    // (1 tap or swipe up restores full toolbar) alongside Tab Switcher & Menu.
-                    val showCollapsedUtility = !showBottomChrome &&
-                        !fullscreenState.isFullscreen &&
-                        !isInPipMode &&
-                        activePanel == ActivePanel.None &&
-                        activeTab != null &&
-                        !activeTab.isHomepage
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showCollapsedUtility,
-                        enter = fadeIn(LumaMotion.spec(reducedMotion, 180)) +
-                            slideInVertically(LumaMotion.spec(reducedMotion, 180)) { it / 2 },
-                        exit = fadeOut(LumaMotion.spec(reducedMotion, 140)) +
-                            slideOutVertically(LumaMotion.spec(reducedMotion, 140)) { it / 2 },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        val tabForBar = activeTab
-                        val committedUrl = if (tabForBar != null) UrlUtils.stripUserinfo(tabForBar.url) else ""
-                        val hasCommitted = committedUrl.isNotBlank()
-                        val effectiveSec = when {
-                            !hasCommitted -> PageSecurityState.LOADING_NEUTRAL
-                            tabForBar?.securityState == PageSecurityState.SECURE && tabForBar.hasMixedContentWarning == false ->
-                                PageSecurityState.SECURE
-                            tabForBar?.securityState == PageSecurityState.INSECURE_WARNING || tabForBar?.hasMixedContentWarning == true ->
-                                PageSecurityState.INSECURE_WARNING
-                            committedUrl.startsWith("http://", ignoreCase = true) && tabForBar?.isLoading != true ->
-                                PageSecurityState.INSECURE_WARNING
-                            else -> PageSecurityState.LOADING_NEUTRAL
-                        }
-                        val compactSecIcon = when (effectiveSec) {
-                            PageSecurityState.SECURE -> Icons.Rounded.Lock
-                            PageSecurityState.INSECURE_WARNING -> Icons.Rounded.WarningAmber
-                            PageSecurityState.LOADING_NEUTRAL -> Icons.Rounded.Public
-                        }
-                        val compactSecTint = when (effectiveSec) {
-                            PageSecurityState.SECURE -> MaterialTheme.colorScheme.primary
-                            PageSecurityState.INSECURE_WARNING -> MaterialTheme.colorScheme.error
-                            PageSecurityState.LOADING_NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        val splitHost = remember(committedUrl) {
-                            if (hasCommitted) UrlUtils.splitHostForDisplay(committedUrl) else null
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                                tonalElevation = 6.dp,
-                                shadowElevation = 6.dp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .clip(CircleShape)
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
-                                        CircleShape
-                                    )
-                                    .pointerInput(Unit) {
-                                        detectVerticalDragGestures { _, dragAmount ->
-                                            if (dragAmount < -8f) {
-                                                viewModel.onBottomEdgeRevealAddressBar()
-                                            }
-                                        }
-                                    }
-                                    .clickable { viewModel.onBottomEdgeRevealAddressBar() }
-                                    .testTag("collapsed_host_lock_bar")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = compactSecIcon,
-                                        contentDescription = when (effectiveSec) {
-                                            PageSecurityState.SECURE -> "Secure connection"
-                                            PageSecurityState.INSECURE_WARNING -> "Unencrypted connection warning"
-                                            PageSecurityState.LOADING_NEUTRAL -> "Loading connection"
-                                        },
-                                        tint = compactSecTint,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    if (!hasCommitted || splitHost == null) {
-                                        Text(
-                                            text = "Loading…",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    } else {
-                                        Row(
-                                            modifier = Modifier.weight(1f),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (splitHost.subdomainPrefix.isNotEmpty()) {
-                                                Text(
-                                                    text = splitHost.subdomainPrefix,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
-                                                )
-                                            }
-                                            Text(
-                                                text = splitHost.registrableDomain.ifBlank { splitHost.fullHost },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                                        contentDescription = "Restore full address bar",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                                tonalElevation = 6.dp,
-                                shadowElevation = 6.dp,
-                                modifier = Modifier.border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
-                                    CircleShape
-                                )
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TabCountPillButton(
-                                        count = tabCountInMode,
-                                        onClick = { viewModel.setActivePanel(ActivePanel.TabSwitcher()) }
-                                    )
-                                    MenuChromeButton(onClick = { showMenuSheet = true })
-                                }
-                            }
-                        }
-                    }
-
-                    if (addressBar.isEditing && !fullscreenState.isFullscreen && !isInPipMode && activePanel == ActivePanel.None) {
-                        // Dismiss immediately on touch-down so the scrim unmounts on the same frame and never leaves a dead next tap
+                    // Full chrome hides cleanly off-screen on scroll down (zero partial strip, tab, or menu remnants).
+                    // Reveal via scrolling up, bottom-edge swipe up, or first-step Back press.
+                    val onHomepageNow = activeTab == null || activeTab.isHomepage
+                    if (addressBar.isEditing && !onHomepageNow && !fullscreenState.isFullscreen && !isInPipMode && activePanel == ActivePanel.None) {
+                        // Dismiss immediately on touch-down on web pages only; Homepage handles first-tap directly
+                        // so tapping YouTube or any shortcut immediately navigates on the first tap.
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1489,8 +1392,8 @@ private fun LumaBrowserRoot(
                             onSelectDoh = { provider, custom -> viewModel.setDohProvider(provider, custom) },
                             onSetHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
                             onSelectTheme = { viewModel.setThemeMode(it) },
-                            onToggleSiteForceDark = { host, disabled ->
-                                viewModel.setForceDarkDisabledForSite(host, disabled)
+                            onSetSiteDarkMode = { host, mode ->
+                                viewModel.setSiteDarkMode(host, mode)
                             },
                             onSetTextZoom = { viewModel.setTextZoom(it) },
                             onSetPermissionDefault = { type, mode ->
@@ -1513,6 +1416,10 @@ private fun LumaBrowserRoot(
                             onAllowPopupsForSite = { host -> viewModel.allowPopupsForSite(host) },
                             onDisallowPopupsForSite = { host -> viewModel.disallowPopupsForSite(host) },
                             onSetEntryUpdatePrompts = { enabled -> viewModel.setEntryUpdatePromptsEnabled(enabled) },
+                            onSetConfirmBeforeExit = { enabled -> viewModel.setConfirmBeforeExit(enabled) },
+                            onSetBackgroundPlay = { enabled -> viewModel.setBackgroundPlayEnabled(enabled) },
+                            onSetBackgroundCrossfade = { enabled -> viewModel.setBackgroundCrossfadeEnabled(enabled) },
+                            onSetBackgroundCrossfadeSeconds = { sec -> viewModel.setBackgroundCrossfadeSeconds(sec) },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
@@ -1589,8 +1496,8 @@ private fun LumaBrowserRoot(
             onUpdateSiteControl = { host, cookies, tracking, desktop ->
                 viewModel.upsertSiteControl(host, cookies, tracking, desktop)
             },
-            onToggleSiteForceDark = { host, disabled ->
-                viewModel.setForceDarkDisabledForSite(host, disabled)
+            onSetSiteDarkMode = { host, mode ->
+                viewModel.setSiteDarkMode(host, mode)
             },
             onDismiss = { showShieldDialog = false },
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
@@ -1779,5 +1686,18 @@ private fun LumaBrowserRoot(
                 onLater = { viewModel.onEntryUpdateLater() }
             )
         }
+    }
+
+    if (showExitDialog && !isExiting) {
+        ExitConfirmationDialog(
+            onStay = { showExitDialog = false },
+            onExit = {
+                if (!isExiting) {
+                    isExiting = true
+                    showExitDialog = false
+                    onExitApp()
+                }
+            }
+        )
     }
 }

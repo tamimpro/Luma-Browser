@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
@@ -83,6 +84,7 @@ import com.example.core.PermissionDefaultMode
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SearchEngine
+import com.example.core.SiteDarkMode
 import com.example.core.SiteTrackingPolicy
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionType
@@ -126,12 +128,17 @@ fun SettingsScreen(
     onUpsertSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onDeleteSiteControl: (host: String) -> Unit = {},
     onToggleSiteForceDark: (host: String, disabled: Boolean) -> Unit = { _, _ -> },
+    onSetSiteDarkMode: (host: String, mode: SiteDarkMode) -> Unit = { _, _ -> },
     onSetBlockPopups: (Boolean) -> Unit = {},
     onAllowPopupsForSite: (String) -> Unit = {},
     onDisallowPopupsForSite: (String) -> Unit = {},
     onClearData: (history: Boolean, cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
     onCheckForUpdates: () -> Unit = {},
     onSetEntryUpdatePrompts: (Boolean) -> Unit = {},
+    onSetConfirmBeforeExit: (Boolean) -> Unit = {},
+    onSetBackgroundPlay: (Boolean) -> Unit = {},
+    onSetBackgroundCrossfade: (Boolean) -> Unit = {},
+    onSetBackgroundCrossfadeSeconds: (Int) -> Unit = {},
     onOpenAddons: () -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit
@@ -716,38 +723,61 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Dark and artwork themes automatically load websites in dark mode (native dark mode first, then smart dark styling on light pages without inverting photos or videos). Lunar Light keeps websites light.",
+                        text = "Dark and artwork themes use each site's native dark mode when supported, and smart contrast-safe forced dark on light pages (bright text, dark cards, readable forms, brand-preserving buttons, untouched images/videos). You can override any site with Auto / Native / Forced / Off from the lock icon menu.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (settings.forceDarkDisabledHosts.isNotEmpty()) {
+                    val siteDarkOverrides = remember(settings.siteDarkModes, settings.forceDarkDisabledHosts) {
+                        val merged = sortedMapOf<String, SiteDarkMode>()
+                        settings.forceDarkDisabledHosts.forEach { host ->
+                            if (host.isNotBlank()) merged[host] = SiteDarkMode.OFF
+                        }
+                        settings.siteDarkModes.forEach { (host, mode) ->
+                            if (host.isNotBlank()) {
+                                if (mode == SiteDarkMode.AUTO) merged.remove(host) else merged[host] = mode
+                            }
+                        }
+                        merged.entries.toList()
+                    }
+                    if (siteDarkOverrides.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Sites with dark mode turned off (${settings.forceDarkDisabledHosts.size})",
+                            text = "Per-site dark mode overrides (${siteDarkOverrides.size})",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        settings.forceDarkDisabledHosts.sorted().forEach { host ->
+                        siteDarkOverrides.forEach { (host, mode) ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = host,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = host,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 TextButton(
-                                    onClick = { onToggleSiteForceDark(host, false) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                    onClick = {
+                                        onSetSiteDarkMode(host, SiteDarkMode.AUTO)
+                                        onToggleSiteForceDark(host, false)
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("reset_site_dark_mode_$host")
                                 ) {
-                                    Text("Re-enable")
+                                    Text("Reset")
                                 }
                             }
                         }
@@ -844,12 +874,123 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("entry_update_prompts_switch")
                         )
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Confirm before exiting",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Show a warning before closing the app when pressing Back with nothing left to go back to.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.confirmBeforeExit,
+                            onCheckedChange = onSetConfirmBeforeExit,
+                            modifier = Modifier.testTag("confirm_before_exit_switch")
+                        )
+                    }
                     SettingsActionRow(
                         icon = Icons.Rounded.Info,
                         iconTint = MaterialTheme.colorScheme.secondary,
                         title = "About LumaBrowser",
                         onClick = onOpenAbout
                     )
+                }
+            }
+
+            item {
+                SettingsSectionCard(
+                    title = "Background Play & Crossfade",
+                    icon = androidx.compose.material.icons.Icons.Rounded.GraphicEq
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Background playback",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Keep audio/video playing when switching tabs or turning off the screen.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.backgroundPlayEnabled,
+                            onCheckedChange = onSetBackgroundPlay,
+                            modifier = Modifier.testTag("background_play_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-crossfade next video",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Prefetches the next YouTube video and fades audio out/in across transitions.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.backgroundCrossfadeEnabled,
+                            enabled = settings.backgroundPlayEnabled,
+                            onCheckedChange = onSetBackgroundCrossfade,
+                            modifier = Modifier.testTag("background_crossfade_switch")
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    ) {
+                        Text(
+                            text = "Crossfade lead time: ${settings.backgroundCrossfadeSeconds}s",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Slider(
+                            value = settings.backgroundCrossfadeSeconds.toFloat(),
+                            onValueChange = { onSetBackgroundCrossfadeSeconds(kotlin.math.round(it).toInt()) },
+                            valueRange = com.example.core.CrossfadeConfig.MIN_LEAD_SECONDS.toFloat()..
+                                com.example.core.CrossfadeConfig.MAX_LEAD_SECONDS.toFloat(),
+                            steps = com.example.core.CrossfadeConfig.MAX_LEAD_SECONDS -
+                                com.example.core.CrossfadeConfig.MIN_LEAD_SECONDS - 1,
+                            enabled = settings.backgroundPlayEnabled && settings.backgroundCrossfadeEnabled,
+                            modifier = Modifier.testTag("crossfade_seconds_slider")
+                        )
+                        Text(
+                            text = "Single-session GeckoView transition: one active media stream per tab (fades out, navigates to prefetched video, and fades in — not simultaneous dual-stream decoding).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

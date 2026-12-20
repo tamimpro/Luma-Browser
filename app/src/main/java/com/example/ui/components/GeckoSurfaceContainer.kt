@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -61,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -253,9 +256,7 @@ fun GeckoSurfaceContainer(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        if (!activeTab.hasFirstPaint) {
-                            coverUntilFirstPaint(bgArgb)
-                        }
+                        coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
                         setDynamicToolbarMaxHeight(bottomInsetPx.coerceAtLeast(0))
                         setVerticalClipping(if (bottomInsetPx > 0 && !isFullscreen && !isInPip) -bottomInsetPx else 0)
                     }
@@ -296,10 +297,7 @@ fun GeckoSurfaceContainer(
                             gv.setVerticalClipping(if (effectiveBottomInset > 0) -effectiveBottomInset else 0)
                             onAttachGeckoView(gv)
                             if (session != null && gv.session !== session) {
-                                // Already-painted tabs switch instantaneously without black cover flash!
-                                gv.coverUntilFirstPaint(
-                                    if (activeTab.hasFirstPaint) android.graphics.Color.TRANSPARENT else bgArgb
-                                )
+                                gv.coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
                                 gv.setSession(session)
                             }
                         }
@@ -565,10 +563,11 @@ private fun AstronomyLoadingOverlay(
         )
         value
     }
+    val clampedProgress = progress.coerceIn(0, 100)
     val stageLabel = when {
-        progress < 25 -> "Connecting to $host…"
-        progress < 65 -> "Loading $host…"
-        else -> "Rendering page…"
+        clampedProgress <= 0 -> "Connecting to $host…"
+        clampedProgress < 65 -> "Loading $host… $clampedProgress%"
+        else -> "Rendering $host… $clampedProgress%"
     }
 
     Column(
@@ -592,7 +591,31 @@ private fun AstronomyLoadingOverlay(
                 text = stageLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (clampedProgress > 0) {
+            LinearProgressIndicator(
+                progress = { clampedProgress / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .testTag("loading_overlay_progress_bar"),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .testTag("loading_overlay_progress_indeterminate"),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
             )
         }
 

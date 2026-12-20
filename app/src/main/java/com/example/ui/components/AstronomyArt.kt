@@ -128,13 +128,25 @@ fun StarfieldBackdrop(
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                primary.copy(alpha = if (isLight) 0.06f else 0.08f),
+                                primary.copy(alpha = if (isLight) 0.06f else 0.11f),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width * 0.5f, size.height * 0.12f),
-                            radius = size.maxDimension * 0.65f
+                            center = Offset(size.width * 0.5f, size.height * 0.14f),
+                            radius = size.maxDimension * 0.68f
                         )
                     )
+                    if (!isLight && themeMode != LumaThemeMode.AMOLED_BLACK) {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    primary.copy(alpha = 0.09f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 0.88f),
+                                radius = size.maxDimension * 0.72f
+                            )
+                        )
+                    }
                 }
             }
         }

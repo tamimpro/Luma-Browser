@@ -179,6 +179,52 @@ object FullscreenStateMachine {
         return FullscreenTransition(next, FullscreenEffect.SnapPortraitThenRelease)
     }
 
+    fun onGeckoFullScreenChangedGuarded(
+        current: FullscreenState,
+        tabId: String,
+        activeTabId: String?,
+        entered: Boolean,
+        settingsOverlayWasOpen: Boolean,
+        explicitExitRequested: Boolean
+    ): FullscreenTransition {
+        if (!entered && current.isFullscreen && settingsOverlayWasOpen && !explicitExitRequested) {
+            // Dismissing an in-player settings overlay (e.g. YouTube menu/bottom sheet) must never
+            // kick the user out of fullscreen or flip orientation.
+            return FullscreenTransition(current, FullscreenEffect.None)
+        }
+        return onGeckoFullScreenChanged(current, tabId, activeTabId, entered)
+    }
+
+    /**
+     * Returns true when a committed URL change represents the same video/document path
+     * (only hash or non-video query flags changed, e.g. quality/settings panel state).
+     */
+    fun isSameDocumentForFullscreen(previousUrl: String, newUrl: String): Boolean {
+        if (previousUrl == newUrl) return true
+        val prevNoHash = previousUrl.substringBefore('#')
+        val nextNoHash = newUrl.substringBefore('#')
+        if (prevNoHash == nextNoHash) return true
+        val prevHost = GoogleDomainPolicy.normalizeHost(prevNoHash)
+        val nextHost = GoogleDomainPolicy.normalizeHost(nextNoHash)
+        if (prevHost != nextHost) return false
+        if (GoogleDomainPolicy.isYoutubeHost(prevHost)) {
+            val prevVideoId = extractQueryParam(prevNoHash, "v")
+            val nextVideoId = extractQueryParam(nextNoHash, "v")
+            if (!prevVideoId.isNullOrBlank() && prevVideoId == nextVideoId) return true
+        }
+        return false
+    }
+
+    private fun extractQueryParam(url: String, key: String): String? {
+        val qIndex = url.indexOf('?')
+        if (qIndex < 0) return null
+        return url.substring(qIndex + 1)
+            .split('&')
+            .firstOrNull { it.startsWith("$key=") }
+            ?.substringAfter('=')
+            ?.takeIf { it.isNotBlank() }
+    }
+
     fun toAndroidOrientation(orientation: FullscreenOrientation): Int {
         return when (orientation) {
             FullscreenOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

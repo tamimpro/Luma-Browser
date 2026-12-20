@@ -98,6 +98,9 @@ const MEDIA_RANGE_QUERY_RE = /(?:^|[?&])(range|bytestart|byteend)=/i;
 const DOWNLOAD_FILE_EXT_RE = /\.(apk|apks|xapk|zip|rar|7z|tar|gz|tgz|bz2|xz|pdf|epub|doc|docx|xls|xlsx|ppt|pptx|csv|iso|img|dmg|exe|msi|deb|rpm)(\?|#|$)/i;
 
 // Video ad tag patterns (IMA SDK, VAST/VMAP/VPAID, preroll/midroll/pause-ad).
+let backgroundPlayEnabled = true;
+let crossfadeEnabled = true;
+let crossfadeSeconds = 5;
 const VIDEO_AD_TAG_RE = /(\/(?:ima3\.js|vast(?:\.xml|\.php|\/|_tag|$)|vmap(?:\.xml|\/|$)|vpaid|preroll|midroll|postroll|pause[-_]?ad|adtag|gampad\/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)/i;
 
 let adDomainSet = new Set(DEFAULT_AD_DOMAINS);
@@ -109,6 +112,7 @@ let disabledSiteHosts = new Set();
 let rememberedAdDomainsBySite = new Map();
 let darkModeEnabled = true;
 let forceDarkDisabledHosts = new Set();
+let siteDarkModes = {};
 let nativePort = null;
 const recentHeaderPostByHost = new Map();
 
@@ -303,18 +307,52 @@ function applyPrivacyConfig(msg) {
     }
     const darkChanged =
       (typeof msg.darkModeEnabled === "boolean" && msg.darkModeEnabled !== darkModeEnabled) ||
-      Array.isArray(msg.forceDarkDisabledHosts);
+      Array.isArray(msg.forceDarkDisabledHosts) ||
+      (msg.siteDarkModes && typeof msg.siteDarkModes === "object");
     if (typeof msg.darkModeEnabled === "boolean") {
       darkModeEnabled = msg.darkModeEnabled;
     }
     if (Array.isArray(msg.forceDarkDisabledHosts)) {
       forceDarkDisabledHosts = new Set(msg.forceDarkDisabledHosts.map((h) => canonicalHost(String(h))));
     }
+    if (msg.siteDarkModes && typeof msg.siteDarkModes === "object") {
+      const nextModes = {};
+      Object.keys(msg.siteDarkModes).forEach((k) => {
+        const clean = canonicalHost(String(k));
+        const v = String(msg.siteDarkModes[k] || "").toLowerCase();
+        if (clean && (v === "native" || v === "forced" || v === "off")) {
+          nextModes[clean] = v;
+        }
+      });
+      siteDarkModes = nextModes;
+    }
     if (darkChanged) {
       sendToAllTabs({
         action: "apply_dark_mode",
         darkEnabled: darkModeEnabled,
-        disabledHosts: Array.from(forceDarkDisabledHosts)
+        disabledHosts: Array.from(forceDarkDisabledHosts),
+        siteDarkModes: siteDarkModes
+      });
+    }
+    const mediaChanged =
+      (typeof msg.backgroundPlayEnabled === "boolean" && msg.backgroundPlayEnabled !== backgroundPlayEnabled) ||
+      (typeof msg.crossfadeEnabled === "boolean" && msg.crossfadeEnabled !== crossfadeEnabled) ||
+      (typeof msg.crossfadeSeconds === "number" && msg.crossfadeSeconds !== crossfadeSeconds);
+    if (typeof msg.backgroundPlayEnabled === "boolean") {
+      backgroundPlayEnabled = msg.backgroundPlayEnabled;
+    }
+    if (typeof msg.crossfadeEnabled === "boolean") {
+      crossfadeEnabled = msg.crossfadeEnabled;
+    }
+    if (typeof msg.crossfadeSeconds === "number" && Number.isFinite(msg.crossfadeSeconds)) {
+      crossfadeSeconds = Math.max(1, Math.min(12, Math.round(msg.crossfadeSeconds)));
+    }
+    if (mediaChanged) {
+      sendToAllTabs({
+        action: "apply_media_config",
+        backgroundPlayEnabled: backgroundPlayEnabled,
+        crossfadeEnabled: crossfadeEnabled,
+        crossfadeSeconds: crossfadeSeconds
       });
     }
   } catch (_) {
@@ -333,6 +371,20 @@ function isForceDarkDisabledForHost(host) {
     idx = canon.indexOf(".", idx + 1);
   }
   return false;
+}
+
+function resolveSiteDarkModeForHost(host) {
+  if (!host) return "auto";
+  const canon = canonicalHost(host);
+  if (siteDarkModes[canon]) return siteDarkModes[canon];
+  if (siteDarkModes[host]) return siteDarkModes[host];
+  let idx = canon.indexOf(".");
+  while (idx !== -1) {
+    const suffix = canon.slice(idx + 1);
+    if (siteDarkModes[suffix]) return siteDarkModes[suffix];
+    idx = canon.indexOf(".", idx + 1);
+  }
+  return isForceDarkDisabledForHost(host) ? "off" : "auto";
 }
 
 function sendToAllTabs(payload) {
@@ -483,6 +535,10 @@ try {
         action: "fullscreen_state",
         active: !!msg.active
       });
+    } else if (msg.action === "close_player_overlay") {
+      sendToActiveTabs({ action: "close_player_overlay" });
+    } else if (msg.action === "cancel_crossfade") {
+      sendToActiveTabs({ action: "cancel_crossfade", reason: msg.reason || "manual" });
     } else if (msg.action === "clear_private_state") {
       recentHeaderPostByHost.clear();
     }
@@ -505,9 +561,19 @@ try {
         msg.type === "video_command_ack" ||
         msg.type === "video_probe_result" ||
         msg.type === "page_scroll_metrics" ||
-        msg.type === "redirect_stub_detected"
+        msg.type === "redirect_stub_detected" ||
+        msg.type === "crossfade_state" ||
+        msg.type === "fullscreen_overlay_state"
       ) {
         if (nativePort) nativePort.postMessage(msg);
+        return false;
+      }
+      if (msg.type === "get_media_config") {
+        sendResponse({
+          backgroundPlayEnabled: backgroundPlayEnabled,
+          crossfadeEnabled: crossfadeEnabled,
+          crossfadeSeconds: crossfadeSeconds
+        });
         return false;
       }
       if (msg.type === "get_adblock_config") {
@@ -523,9 +589,12 @@ try {
       }
       if (msg.type === "get_dark_mode_config") {
         const host = extractHost(msg.pageUrl || (sender && sender.url) || "");
+        const resolvedMode = resolveSiteDarkModeForHost(host);
         sendResponse({
           darkEnabled: darkModeEnabled,
-          hostDisabled: isForceDarkDisabledForHost(host)
+          hostDisabled: resolvedMode === "off",
+          hostMode: resolvedMode,
+          siteDarkModes: siteDarkModes
         });
         return false;
       }

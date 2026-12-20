@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.media.AudioManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -173,6 +174,13 @@ fun FullscreenVideoControlsOverlay(
         )
     }
 
+    // Closing a fullscreen settings sheet must keep fullscreen active and return focus to controls.
+    BackHandler(enabled = activeMenu != FullscreenMenuSheet.NONE) {
+        activeMenu = FullscreenMenuSheet.NONE
+        controlsVisible = true
+        interactionNonce++
+    }
+
     // Restore default window brightness when leaving fullscreen overlay
     DisposableEffect(activity) {
         onDispose {
@@ -245,6 +253,8 @@ fun FullscreenVideoControlsOverlay(
                         onTap = {
                             if (activeMenu != FullscreenMenuSheet.NONE) {
                                 activeMenu = FullscreenMenuSheet.NONE
+                                controlsVisible = true
+                                interactionNonce++
                             } else {
                                 controlsVisible = !controlsVisible
                                 interactionNonce++

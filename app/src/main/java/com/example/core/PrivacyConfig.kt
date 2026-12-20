@@ -139,10 +139,15 @@ data class BrowserSettings(
     val defaultTextZoomPercent: Int = 100,
     val entryUpdatePromptsEnabled: Boolean = true,
     val forceDarkDisabledHosts: Set<String> = emptySet(),
+    val siteDarkModes: Map<String, SiteDarkMode> = emptyMap(),
     val locationPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
     val cameraPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
     val microphonePermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
-    val notificationsPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK
+    val notificationsPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
+    val backgroundPlayEnabled: Boolean = true,
+    val backgroundCrossfadeEnabled: Boolean = true,
+    val backgroundCrossfadeSeconds: Int = CrossfadeConfig.DEFAULT_LEAD_SECONDS,
+    val confirmBeforeExit: Boolean = true
 ) {
     val effectiveDohUri: String
         get() = when (dohProvider) {

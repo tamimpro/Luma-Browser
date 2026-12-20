@@ -12,13 +12,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -117,6 +120,7 @@ import com.example.core.GoogleDomainPolicy
 import com.example.core.GroupColor
 import com.example.core.PageSecurityState
 import com.example.core.SiteControlRule
+import com.example.core.SiteDarkMode
 import com.example.core.SiteTrackingPolicy
 import com.example.core.TabGroup
 import com.example.core.UrlUtils
@@ -176,16 +180,24 @@ fun BrowserMenuSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = surfaceColor,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(verticalScrollState)
-                    .navigationBarsPadding()
-                    .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.xs)
-            ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            val maxSheetListHeight = (maxHeight * 0.85f).coerceAtLeast(240.dp)
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxSheetListHeight)
+                        .verticalScroll(verticalScrollState)
+                        .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.xs)
+                ) {
                 // Only show the horizontal quick-action strip when on a web or FTP page
                 if (onWebPage) {
                     Row(
@@ -450,7 +462,7 @@ fun BrowserMenuSheet(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(LumaSpace.md))
+                Spacer(modifier = Modifier.height(LumaSpace.xl))
             }
 
             if (verticalScrollState.canScrollBackward) {
@@ -479,6 +491,7 @@ fun BrowserMenuSheet(
                         )
                 )
             }
+            }
         }
     }
 }
@@ -498,16 +511,16 @@ private fun AnimatedMenuEntry(
             enter = fadeIn(
                 animationSpec = LumaMotion.spec(
                     reducedMotion = false,
-                    durationMillis = 180,
-                    delayMillis = (index * 16).coerceAtMost(140)
+                    durationMillis = 150,
+                    delayMillis = (index * 10).coerceAtMost(70)
                 )
             ) + slideInVertically(
                 animationSpec = LumaMotion.spec(
                     reducedMotion = false,
-                    durationMillis = 200,
-                    delayMillis = (index * 16).coerceAtMost(140)
+                    durationMillis = 160,
+                    delayMillis = (index * 10).coerceAtMost(70)
                 ),
-                initialOffsetY = { it / 4 }
+                initialOffsetY = { it / 5 }
             )
         ) {
             content()
@@ -615,6 +628,7 @@ fun SiteShieldDialog(
     onCopyUrl: (String) -> Unit = {},
     onUpdateSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onToggleSiteForceDark: (host: String, disabled: Boolean) -> Unit = { _, _ -> },
+    onSetSiteDarkMode: (host: String, mode: SiteDarkMode) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -634,7 +648,15 @@ fun SiteShieldDialog(
         isPrivateMode = tab?.isPrivate == true,
         isSystemDark = isSystemInDarkTheme()
     )
-    val isSiteForceDarkDisabled = darkSiteHost.isNotBlank() && darkSiteHost in settings.forceDarkDisabledHosts
+    val currentSiteDarkMode = if (darkSiteHost.isNotBlank()) {
+        DarkWebsitePolicy.siteDarkModeForHost(
+            urlOrHost = darkSiteHost,
+            siteDarkModes = settings.siteDarkModes,
+            disabledHosts = settings.forceDarkDisabledHosts
+        )
+    } else {
+        SiteDarkMode.AUTO
+    }
     val isYt = onPage && GoogleDomainPolicy.isYoutubeHost(tab.url)
     val effectiveTpEnabled = if (onPage && !isFtp) {
         GoogleDomainPolicy.shouldEnableTrackingProtection(tab.url, settings.privacyLevel, siteRule)
@@ -863,29 +885,81 @@ fun SiteShieldDialog(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    if (isDarkTheme && darkSiteHost.isNotBlank()) {
-                        Row(
+                    if ((isDarkTheme || currentSiteDarkMode != SiteDarkMode.AUTO) && darkSiteHost.isNotBlank()) {
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Text(
-                                    text = "Dark mode on this site",
-                                    style = MaterialTheme.typography.bodySmall
+                                    text = "Website dark mode",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "Turn off only for $darkSiteHost without changing your theme.",
+                                    text = currentSiteDarkMode.label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Switch(
-                                checked = !isSiteForceDarkDisabled,
-                                onCheckedChange = { enableDark ->
-                                    onToggleSiteForceDark(darkSiteHost, !enableDark)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                SiteDarkMode.entries.forEach { mode ->
+                                    val selected = mode == currentSiteDarkMode
+                                    Surface(
+                                        onClick = {
+                                            onSetSiteDarkMode(darkSiteHost, mode)
+                                            onToggleSiteForceDark(darkSiteHost, mode == SiteDarkMode.OFF)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("site_dark_mode_${mode.id}")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = mode.shortLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    isYt && currentSiteDarkMode == SiteDarkMode.AUTO ->
+                                        "YouTube uses its own native dark mode under Auto."
+                                    else -> currentSiteDarkMode.description
                                 },
-                                modifier = Modifier.testTag("site_force_dark_switch")
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -2250,4 +2324,53 @@ fun BlockedPopupsDialog(
     )
 }
 
-
+@Composable
+fun ExitConfirmationDialog(
+    onStay: () -> Unit,
+    onExit: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onStay,
+        modifier = Modifier.testTag("exit_confirm_dialog"),
+        icon = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = "Exit LumaBrowser?",
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            Text(
+                text = "Are you sure you want to close the browser?",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onExit,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("exit_confirm_exit_button")
+            ) {
+                Text("Exit")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onStay,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("exit_confirm_stay_button")
+            ) {
+                Text("Stay")
+            }
+        }
+    )
+}

@@ -11,6 +11,7 @@ import kotlin.math.max
 data class AddressBarScrollState(
     val isVisible: Boolean = true,
     val lastScrollY: Int = 0,
+    val scrollAnchorY: Int = 0,
     val scrollHeightPx: Int = 0,
     val viewportHeightPx: Int = 0,
     val isScrollAtTop: Boolean = true
@@ -20,8 +21,8 @@ object AddressBarScrollPolicy {
 
     const val MIN_SCROLLABLE_RANGE_PX = 280
     const val MIN_SCROLLABLE_VIEWPORT_RATIO = 0.35f
-    const val HIDE_DELTA_PX = 20
-    const val SHOW_DELTA_PX = -10
+    const val HIDE_DELTA_PX = 28
+    const val SHOW_DELTA_PX = -14
     const val TOP_REVEAL_PX = 12
 
     /**
@@ -61,12 +62,13 @@ object AddressBarScrollPolicy {
         if (isFullscreen) return current
         val safeY = scrollY.coerceAtLeast(0)
         val atTop = safeY <= 4
-        val delta = safeY - current.lastScrollY
+        val stepDelta = safeY - current.lastScrollY
 
         if (safeY <= TOP_REVEAL_PX) {
             return current.copy(
                 isVisible = true,
                 lastScrollY = safeY,
+                scrollAnchorY = safeY,
                 isScrollAtTop = atTop
             )
         }
@@ -85,20 +87,37 @@ object AddressBarScrollPolicy {
             return current.copy(
                 isVisible = true,
                 lastScrollY = safeY,
+                scrollAnchorY = safeY,
                 isScrollAtTop = atTop
             )
         }
 
-        val nextVisible = when {
-            delta < SHOW_DELTA_PX -> true
-            delta > HIDE_DELTA_PX -> false
-            else -> current.isVisible
+        // Reset anchor when scroll direction reverses so small smooth steps accumulate reliably.
+        val prevDelta = current.lastScrollY - current.scrollAnchorY
+        val reversed = (stepDelta > 0 && prevDelta < 0) || (stepDelta < 0 && prevDelta > 0)
+        val effectiveAnchor = if (reversed) current.lastScrollY else current.scrollAnchorY
+        val totalDelta = safeY - effectiveAnchor
+
+        return when {
+            totalDelta <= SHOW_DELTA_PX -> current.copy(
+                isVisible = true,
+                lastScrollY = safeY,
+                scrollAnchorY = safeY,
+                isScrollAtTop = atTop
+            )
+            totalDelta >= HIDE_DELTA_PX -> current.copy(
+                isVisible = false,
+                lastScrollY = safeY,
+                scrollAnchorY = safeY,
+                isScrollAtTop = atTop
+            )
+            else -> current.copy(
+                isVisible = current.isVisible,
+                lastScrollY = safeY,
+                scrollAnchorY = effectiveAnchor,
+                isScrollAtTop = atTop
+            )
         }
-        return current.copy(
-            isVisible = nextVisible,
-            lastScrollY = safeY,
-            isScrollAtTop = atTop
-        )
     }
 
     fun onOverscrollOrUpwardGesture(current: AddressBarScrollState): AddressBarScrollState {

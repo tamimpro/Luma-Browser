@@ -246,7 +246,7 @@ class TabSessionManager(
                     else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
                 )
                 .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
-                .suspendMediaWhenInactive(false)
+                .suspendMediaWhenInactive(!settings.backgroundPlayEnabled)
                 .build()
 
             val session = GeckoSession(sessionSettings)
@@ -576,13 +576,13 @@ class TabSessionManager(
         }
     }
 
-    fun captureThumbnailIfAllowed(tab: BrowserTab, geckoView: GeckoView?) {
-        if (tab.isPrivate || tab.isHomepage || geckoView == null) return
-        if (lastCapturedUrlByTab[tab.id] == tab.url && !tab.thumbnailPath.isNullOrBlank()) return
+    fun captureThumbnailIfAllowed(tab: BrowserTab, geckoView: GeckoView?, force: Boolean = false) {
+        if (tab.isPrivate || tab.isHomepage || tab.isFtpPage || geckoView == null) return
+        if (!force && lastCapturedUrlByTab[tab.id] == tab.url && !tab.thumbnailPath.isNullOrBlank()) return
         SafeUtils.safeRun("TabSessionManager") {
             geckoView.capturePixels().accept(
                 { bitmap ->
-                    if (bitmap != null) {
+                    if (bitmap != null && !bitmap.isRecycled) {
                         val capturedUrl = tab.url
                         scope.launch(Dispatchers.IO) {
                             val path = saveBitmapThumbnail(tab.id, bitmap)
@@ -630,7 +630,9 @@ class TabSessionManager(
         }
         scope.launch(Dispatchers.IO) {
             SafeUtils.safeRun("TabSessionManager") {
-                File(context.filesDir, "thumbnails/$tabId.jpg").delete()
+                val thumbFile = File(context.filesDir, "thumbnails/$tabId.jpg")
+                com.example.ui.screens.ThumbnailMemoryCache.evictByPath(thumbFile.absolutePath)
+                thumbFile.delete()
             }
         }
     }
