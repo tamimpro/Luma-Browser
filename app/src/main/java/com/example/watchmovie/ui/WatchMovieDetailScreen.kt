@@ -1,0 +1,505 @@
+package com.example.watchmovie.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import com.example.watchmovie.data.MovieProgressEntity
+import com.example.watchmovie.data.WatchMoviePrefsState
+import com.example.watchmovie.model.StreamKind
+import com.example.watchmovie.model.WatchEpisode
+import com.example.watchmovie.model.WatchLanguageUtils
+import com.example.watchmovie.model.WatchMediaDetail
+import com.example.watchmovie.model.WatchMediaItem
+import com.example.watchmovie.model.WatchPlaybackRequest
+import com.example.watchmovie.model.WatchSeason
+import com.example.watchmovie.model.WatchStreamSource
+
+@Composable
+fun WatchMovieDetailScreen(
+    baseItem: WatchMediaItem,
+    detail: WatchMediaDetail?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    isInMyList: Boolean,
+    prefs: WatchMoviePrefsState,
+    progressMap: Map<String, MovieProgressEntity>,
+    onBack: () -> Unit,
+    onToggleMyList: (WatchMediaItem) -> Unit,
+    onPlayStream: (WatchMediaItem, WatchStreamSource, WatchSeason?, WatchEpisode?, List<WatchSeason>) -> Unit,
+    onOpenInBrowser: (String) -> Unit,
+    onOpenDirectUrl: () -> Unit,
+    onUpdateAutoplay: (Boolean) -> Unit,
+    onOpenRelated: (WatchMediaItem) -> Unit
+) {
+    val context = LocalContext.current
+    val item = detail?.item ?: baseItem
+    val seasons = detail?.seasons.orEmpty()
+    var selectedSeasonIdx by remember(seasons) { mutableIntStateOf(0) }
+    val activeSeason = seasons.getOrNull(selectedSeasonIdx.coerceIn(0, (seasons.size - 1).coerceAtLeast(0)))
+
+    val movieProgress = progressMap[item.id]
+    val firstPlayable = detail?.directPlayableStreams?.firstOrNull()
+        ?: activeSeason?.episodes?.firstNotNullOfOrNull { ep -> ep.streams.firstOrNull { it.kind == StreamKind.DIRECT_PLAYABLE } }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WatchColors.Background)
+            .testTag("watch_movie_detail_screen"),
+        contentPadding = PaddingValues(bottom = 110.dp)
+    ) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(270.dp)
+            ) {
+                val imgUrl = item.backdropUrl.ifBlank { item.posterUrl }
+                if (imgUrl.isNotBlank()) {
+                    SubcomposeAsyncImage(
+                        model = ImageRequest.Builder(context).data(imgUrl).crossfade(true).build(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        loading = { ShimmerBox(Modifier.fillMaxSize()) },
+                        error = { PosterFallback(item.title) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    PosterFallback(item.title)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.65f),
+                                0.5f to Color.Transparent,
+                                1f to WatchColors.Background
+                            )
+                        )
+                )
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .testTag("watch_detail_back_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+            }
+        }
+
+        item {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Black
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.rating.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Icon(Icons.Rounded.Star, contentDescription = null, tint = WatchColors.Gold, modifier = Modifier.size(14.dp))
+                            Text(item.rating, color = WatchColors.Gold, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    listOf(
+                        item.year,
+                        detail?.runtime.orEmpty(),
+                        item.quality,
+                        item.language,
+                        item.ottPlatform
+                    ).filter { it.isNotBlank() }.forEach { tag ->
+                        BadgePill(text = tag, containerColor = WatchColors.SurfaceElevated)
+                    }
+                }
+
+                if (item.genres.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = item.genres.joinToString(" \u00B7 "),
+                        color = WatchColors.TextSecondary,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Button(
+                    onClick = {
+                        when {
+                            firstPlayable != null -> {
+                                val ep = activeSeason?.episodes?.firstOrNull { e -> e.streams.any { it.id == firstPlayable.id } }
+                                onPlayStream(item, firstPlayable, if (ep != null) activeSeason else null, ep, seasons)
+                            }
+                            else -> onOpenInBrowser(item.detailUrl)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed, contentColor = Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("watch_detail_play_button")
+                ) {
+                    Icon(
+                        imageVector = if (firstPlayable != null) Icons.Rounded.PlayArrow else Icons.Rounded.OpenInBrowser,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            firstPlayable != null && movieProgress != null && !movieProgress.completed && movieProgress.positionMs > 10_000L ->
+                                "Resume (${WatchLanguageUtils.formatDuration(movieProgress.positionMs)})"
+                            firstPlayable != null -> "Play"
+                            else -> "Open Source Page"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { onToggleMyList(item) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, WatchColors.Outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("watch_detail_mylist_button")
+                    ) {
+                        Icon(if (isInMyList) Icons.Rounded.Check else Icons.Rounded.Add, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isInMyList) "In My List" else "My List")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenDirectUrl,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, WatchColors.Outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Play URL")
+                    }
+                }
+
+                if (isLoading) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(color = WatchColors.AccentRed, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        Text("Loading details, episodes & streams...", color = WatchColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                if (errorMessage != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(errorMessage, color = WatchColors.AccentRedGlow, style = MaterialTheme.typography.bodySmall)
+                }
+
+                val synopsis = detail?.synopsis?.ifBlank { item.synopsisPreview }.orEmpty()
+                if (synopsis.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(synopsis, color = WatchColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                }
+
+                if (detail != null && (detail.cast.isNotEmpty() || detail.director.isNotBlank())) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    if (detail.director.isNotBlank()) {
+                        Text("Director: ${detail.director}", color = WatchColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (detail.cast.isNotEmpty()) {
+                        Text("Cast: ${detail.cast.joinToString(", ")}", color = WatchColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        if (seasons.isNotEmpty() && activeSeason != null) {
+            item {
+                Spacer(modifier = Modifier.height(18.dp))
+                HorizontalDivider(color = WatchColors.Outline)
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Episodes", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Autoplay next", color = WatchColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                            Switch(checked = prefs.autoplayNextEpisode, onCheckedChange = onUpdateAutoplay)
+                        }
+                    }
+                    Text(
+                        text = "Preferred audio: ${WatchLanguageUtils.displayName(prefs.preferredAudioLanguage)} \u00B7 Subtitles: ${if (prefs.subtitlesEnabledByDefault) WatchLanguageUtils.displayName(prefs.preferredSubtitleLanguage) else "Off"}",
+                        color = WatchColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        seasons.forEachIndexed { idx, s ->
+                            FilterChip(
+                                selected = idx == selectedSeasonIdx,
+                                onClick = { selectedSeasonIdx = idx },
+                                label = { Text("${s.title} (${s.episodes.size})") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = WatchColors.AccentRed,
+                                    selectedLabelColor = Color.White,
+                                    containerColor = WatchColors.SurfaceCard,
+                                    labelColor = WatchColors.TextSecondary
+                                ),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(activeSeason.episodes, key = { it.id }) { ep ->
+                val epKey = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, ep.seasonNumber, ep.episodeNumber)
+                val epProgress = progressMap[epKey]
+                val frac = epProgress?.let { WatchLanguageUtils.progressFraction(it.positionMs, it.durationMs) } ?: 0f
+                val directEpStream = ep.streams.firstOrNull { it.kind == StreamKind.DIRECT_PLAYABLE }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = WatchColors.SurfaceCard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 5.dp)
+                        .border(0.8.dp, WatchColors.Outline, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            if (directEpStream != null) {
+                                onPlayStream(item, directEpStream, activeSeason, ep, seasons)
+                            } else {
+                                onOpenInBrowser(ep.episodeUrl.ifBlank { item.detailUrl })
+                            }
+                        }
+                        .testTag("watch_episode_${ep.codeLabel}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(112.dp)
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WatchColors.SurfaceElevated)
+                        ) {
+                            if (ep.thumbnailUrl.isNotBlank()) {
+                                SubcomposeAsyncImage(
+                                    model = ImageRequest.Builder(context).data(ep.thumbnailUrl).crossfade(true).build(),
+                                    contentDescription = ep.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                PosterFallback(ep.codeLabel)
+                            }
+                            if (frac > 0f) {
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    color = WatchColors.AccentRed,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${ep.codeLabel} \u00B7 ${ep.title}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = when {
+                                    epProgress?.completed == true -> "Watched"
+                                    epProgress != null && epProgress.positionMs > 10_000L -> "Resume at ${WatchLanguageUtils.formatDuration(epProgress.positionMs)}"
+                                    directEpStream != null -> "Direct play ready"
+                                    else -> "Opens source host page"
+                                },
+                                color = if (epProgress?.completed == true) WatchColors.SuccessGreen else WatchColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Icon(
+                            imageVector = if (directEpStream != null) Icons.Rounded.PlayArrow else Icons.Rounded.OpenInBrowser,
+                            contentDescription = "Play episode",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        if (detail != null && detail.streams.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(18.dp))
+                HorizontalDivider(color = WatchColors.Outline)
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Available Sources", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    detail.streams.forEach { st ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = WatchColors.SurfaceCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .border(0.8.dp, WatchColors.Outline, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (st.kind == StreamKind.DIRECT_PLAYABLE) {
+                                        onPlayStream(item, st, null, null, seasons)
+                                    } else {
+                                        onOpenInBrowser(st.url)
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (st.kind == StreamKind.DIRECT_PLAYABLE) Icons.Rounded.PlayArrow else Icons.Rounded.OpenInBrowser,
+                                    contentDescription = null,
+                                    tint = if (st.kind == StreamKind.DIRECT_PLAYABLE) WatchColors.AccentRed else WatchColors.TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(st.label, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (st.kind == StreamKind.DIRECT_PLAYABLE) "Native ExoPlayer stream" else "External host page (opens in browser)",
+                                        color = WatchColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (st.qualityLabel.isNotBlank()) {
+                                    BadgePill(text = st.qualityLabel, containerColor = WatchColors.SurfaceElevated)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (detail != null && detail.relatedItems.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "More Like This",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(detail.relatedItems, key = { "rel_${it.id}" }) { rel ->
+                        MoviePosterCard(item = rel, onClick = { onOpenRelated(rel) })
+                    }
+                }
+            }
+        }
+    }
+}

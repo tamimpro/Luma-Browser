@@ -131,6 +131,7 @@ import com.example.engine.FileUploadRequest
 import com.example.engine.GeckoEngineManager
 import com.example.ui.ActivePanel
 import com.example.ui.BrowserViewModel
+import com.example.watchmovie.ui.WatchMovieRoot
 import com.example.ui.components.FloatingAddressBar
 import com.example.ui.components.GeckoSurfaceContainer
 import com.example.ui.components.LumaMotion
@@ -953,6 +954,10 @@ private fun LumaBrowserRoot(
                         onOpenExistingTab = { tabId ->
                             viewModel.dismissAddressEditing()
                             viewModel.switchToTab(tabId)
+                        },
+                        onOpenWatchMovie = {
+                            viewModel.dismissAddressEditing()
+                            viewModel.setActivePanel(ActivePanel.WatchMovie)
                         }
                     )
                 } else if (activeTab.isFtpPage) {
@@ -1547,6 +1552,29 @@ private fun LumaBrowserRoot(
                     }
                     ActivePanel.About -> {
                         AboutScreen(onBack = { viewModel.setActivePanel(ActivePanel.Settings) })
+                    }
+                    ActivePanel.WatchMovie -> {
+                        val watchRepo = (context.applicationContext as LumaApplication).watchMovieRepository
+                        WatchMovieRoot(
+                            repository = watchRepo,
+                            onBackToBrowser = { viewModel.setActivePanel(ActivePanel.None) },
+                            onOpenUrlInBrowser = { targetUrl ->
+                                viewModel.setActivePanel(ActivePanel.None)
+                                viewModel.openUrlInActiveTab(targetUrl)
+                            },
+                            onRequestPipForPlayer = {
+                                val act = context as? MainActivity
+                                if (act != null) {
+                                    runCatching {
+                                        act.enterPictureInPictureMode(
+                                            PictureInPictureParams.Builder()
+                                                .setAspectRatio(Rational(16, 9))
+                                                .build()
+                                        )
+                                    }
+                                }
+                            }
+                        )
                     }
                 }
             }

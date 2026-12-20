@@ -1,0 +1,469 @@
+package com.example.watchmovie.player
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.example.watchmovie.data.WatchMoviePrefsState
+import com.example.watchmovie.model.WatchLanguageUtils
+import com.example.watchmovie.model.WatchPlaybackRequest
+import com.example.watchmovie.model.WatchPlayerTrackOption
+import com.example.watchmovie.model.WatchSkipSegment
+import com.example.watchmovie.model.WatchSubtitleSource
+import com.example.watchmovie.source.SafeUrlValidator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class WatchPlayerUiState(
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isEnded: Boolean = false,
+    val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val selectedQualityHeight: Int = 0,
+    val videoQualities: List<WatchPlayerTrackOption> = emptyList(),
+    val audioTracks: List<WatchPlayerTrackOption> = emptyList(),
+    val subtitleTracks: List<WatchPlayerTrackOption> = emptyList(),
+    val subtitlesDisabled: Boolean = false,
+    val activeAudioLanguage: String = "",
+    val activeSubtitleLanguage: String = "",
+    val activeSkipSegment: WatchSkipSegment? = null,
+    val recoveryAttempt: Int = 0,
+    val isRecovering: Boolean = false,
+    val errorMessage: String? = null
+)
+
+@OptIn(UnstableApi::class)
+class WatchPlayerController(
+    context: Context,
+    private val prefsProvider: () -> WatchMoviePrefsState,
+    private val onProgressTick: (request: WatchPlaybackRequest, positionMs: Long, durationMs: Long, audioLang: String, subLang: String) -> Unit,
+    private val onPlaybackCompleted: (request: WatchPlaybackRequest) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val trackSelector = DefaultTrackSelector(appContext)
+    val exoPlayer: ExoPlayer
+
+    private val _uiState = MutableStateFlow(WatchPlayerUiState())
+    val uiState: StateFlow<WatchPlayerUiState> = _uiState.asStateFlow()
+
+    private var currentRequest: WatchPlaybackRequest? = null
+    private var progressJob: Job? = null
+    private var recoveryJob: Job? = null
+    private var lastSavedAtMs: Long = 0L
+
+    init {
+        val prefs = prefsProvider()
+        val params = trackSelector.buildUponParameters()
+            .setPreferredAudioLanguages(prefs.preferredAudioLanguage, "bn", "en")
+            .setPreferredTextLanguages(prefs.preferredSubtitleLanguage, "bn", "en")
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !prefs.subtitlesEnabledByDefault)
+            .apply {
+                if (prefs.preferredQualityHeight > 0) {
+                    setMaxVideoSize(Int.MAX_VALUE, prefs.preferredQualityHeight)
+                }
+            }
+            .build()
+        trackSelector.parameters = params
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(false)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(15_000)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14; Mobile) LumaBrowser/1.0")
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 60_000, 2_500, 5_000)
+            .build()
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        exoPlayer = ExoPlayer.Builder(appContext)
+            .setTrackSelector(trackSelector)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setSeekBackIncrementMs(SEEK_STEP_MS)
+            .setSeekForwardIncrementMs(SEEK_STEP_MS)
+            .build()
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val buffering = playbackState == Player.STATE_BUFFERING
+                val ended = playbackState == Player.STATE_ENDED
+                if (playbackState == Player.STATE_READY) {
+                    recoveryJob?.cancel()
+                    _uiState.value = _uiState.value.copy(
+                        isBuffering = false,
+                        isEnded = false,
+                        isRecovering = false,
+                        recoveryAttempt = 0,
+                        errorMessage = null,
+                        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    )
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        isBuffering = buffering,
+                        isEnded = ended,
+                        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    )
+                }
+                if (ended) {
+                    saveProgressNow()
+                    currentRequest?.let(onPlaybackCompleted)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _uiState.value = _uiState.value.copy(isPlaying = isPlaying)
+                if (!isPlaying) saveProgressNow()
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                refreshTrackLists(tracks)
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                _uiState.value = _uiState.value.copy(
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height
+                )
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                handlePlaybackError(error)
+            }
+        })
+
+        startTicker()
+    }
+
+    fun load(request: WatchPlaybackRequest, autoPlay: Boolean = true) {
+        if (!SafeUrlValidator.isSafeHttpsUrl(request.stream.url)) {
+            _uiState.value = _uiState.value.copy(
+                isBuffering = false,
+                errorMessage = "Stream URL must use HTTPS."
+            )
+            return
+        }
+        saveProgressNow()
+        recoveryJob?.cancel()
+        currentRequest = request
+
+        val prefs = prefsProvider()
+        val mediaItem = buildMediaItem(request.stream.url, request.subtitles)
+        exoPlayer.setPlaybackSpeed(prefs.rememberedPlaybackSpeed)
+        exoPlayer.setMediaItem(mediaItem, request.startPositionMs.coerceAtLeast(0L))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = autoPlay
+        _uiState.value = WatchPlayerUiState(
+            isBuffering = true,
+            positionMs = request.startPositionMs.coerceAtLeast(0L),
+            playbackSpeed = prefs.rememberedPlaybackSpeed,
+            selectedQualityHeight = prefs.preferredQualityHeight,
+            subtitlesDisabled = !prefs.subtitlesEnabledByDefault
+        )
+    }
+
+    fun togglePlayPause() {
+        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.seekTo(0L)
+            exoPlayer.playWhenReady = true
+            return
+        }
+        exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+    }
+
+    fun seekTo(positionMs: Long) {
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+        exoPlayer.seekTo(clamped)
+        _uiState.value = _uiState.value.copy(
+            positionMs = clamped,
+            activeSkipSegment = findActiveSkipSegment(clamped)
+        )
+    }
+
+    fun seekBy(deltaMs: Long) {
+        seekTo(exoPlayer.currentPosition + deltaMs)
+    }
+
+    fun skipActiveSegment() {
+        val seg = _uiState.value.activeSkipSegment ?: return
+        seekTo(seg.endMs)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        exoPlayer.setPlaybackSpeed(clamped)
+        _uiState.value = _uiState.value.copy(playbackSpeed = clamped)
+    }
+
+    fun selectVideoQuality(heightPx: Int) {
+        val builder = trackSelector.buildUponParameters()
+        if (heightPx <= 0) {
+            builder.clearVideoSizeConstraints()
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        } else {
+            builder.setMaxVideoSize(Int.MAX_VALUE, heightPx)
+        }
+        trackSelector.parameters = builder.build()
+        _uiState.value = _uiState.value.copy(selectedQualityHeight = heightPx)
+    }
+
+    fun selectAudioTrack(option: WatchPlayerTrackOption) {
+        val groups = exoPlayer.currentTracks.groups
+        val group = groups.getOrNull(option.groupIndex) ?: return
+        val override = TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex)
+        val builder = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setOverrideForType(override)
+        if (option.languageCode.isNotBlank()) {
+            builder.setPreferredAudioLanguage(option.languageCode)
+        }
+        trackSelector.parameters = builder.build()
+        _uiState.value = _uiState.value.copy(activeAudioLanguage = option.languageCode)
+    }
+
+    fun selectSubtitleTrack(option: WatchPlayerTrackOption?) {
+        val builder = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (option == null) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            _uiState.value = _uiState.value.copy(subtitlesDisabled = true, activeSubtitleLanguage = "")
+        } else {
+            val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex) ?: return
+            builder
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
+            if (option.languageCode.isNotBlank()) {
+                builder.setPreferredTextLanguage(option.languageCode)
+            }
+            _uiState.value = _uiState.value.copy(
+                subtitlesDisabled = false,
+                activeSubtitleLanguage = option.languageCode
+            )
+        }
+        trackSelector.parameters = builder.build()
+    }
+
+    fun retryFromCurrentPosition() {
+        val req = currentRequest ?: return
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(req.startPositionMs)
+        _uiState.value = _uiState.value.copy(
+            errorMessage = null,
+            isRecovering = true,
+            isBuffering = true
+        )
+        exoPlayer.setMediaItem(buildMediaItem(req.stream.url, req.subtitles), resumePos)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    fun saveProgressNow() {
+        val req = currentRequest ?: return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        if (pos <= 0L && dur <= 0L) return
+        val state = _uiState.value
+        onProgressTick(req, pos, dur, state.activeAudioLanguage, state.activeSubtitleLanguage)
+        lastSavedAtMs = System.currentTimeMillis()
+    }
+
+    fun release() {
+        saveProgressNow()
+        progressJob?.cancel()
+        recoveryJob?.cancel()
+        exoPlayer.release()
+        scope.cancel()
+    }
+
+    private fun startTicker() {
+        progressJob?.cancel()
+        progressJob = scope.launch {
+            while (isActive) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val buffered = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                val activeSkip = findActiveSkipSegment(pos)
+                _uiState.value = _uiState.value.copy(
+                    positionMs = pos,
+                    bufferedPositionMs = buffered,
+                    durationMs = dur,
+                    activeSkipSegment = activeSkip
+                )
+                if (exoPlayer.isPlaying && System.currentTimeMillis() - lastSavedAtMs >= SAVE_INTERVAL_MS) {
+                    saveProgressNow()
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    private fun handlePlaybackError(error: PlaybackException) {
+        val attempt = _uiState.value.recoveryAttempt + 1
+        if (attempt <= MAX_RECOVERY_ATTEMPTS) {
+            val backoffMs = attempt * 1_500L
+            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            _uiState.value = _uiState.value.copy(
+                isRecovering = true,
+                isBuffering = true,
+                recoveryAttempt = attempt,
+                errorMessage = null
+            )
+            recoveryJob?.cancel()
+            recoveryJob = scope.launch {
+                delay(backoffMs)
+                val req = currentRequest ?: return@launch
+                exoPlayer.setMediaItem(buildMediaItem(req.stream.url, req.subtitles), resumePos)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+        } else {
+            _uiState.value = _uiState.value.copy(
+                isBuffering = false,
+                isRecovering = false,
+                errorMessage = error.localizedMessage ?: "Playback failed. Check stream availability or network."
+            )
+        }
+    }
+
+    private fun refreshTrackLists(tracks: Tracks) {
+        val videoOpts = linkedMapOf<Int, WatchPlayerTrackOption>()
+        val audioOpts = mutableListOf<WatchPlayerTrackOption>()
+        val subOpts = mutableListOf<WatchPlayerTrackOption>()
+        var activeAudioLang = _uiState.value.activeAudioLanguage
+        var activeSubLang = _uiState.value.activeSubtitleLanguage
+
+        tracks.groups.forEachIndexed { gIdx, group ->
+            for (tIdx in 0 until group.length) {
+                if (!group.isTrackSupported(tIdx)) continue
+                val format = group.getTrackFormat(tIdx)
+                val selected = group.isTrackSelected(tIdx)
+                when (group.type) {
+                    C.TRACK_TYPE_VIDEO -> {
+                        if (format.height > 0) {
+                            val existing = videoOpts[format.height]
+                            if (existing == null || format.bitrate > existing.bitrateBps) {
+                                videoOpts[format.height] = WatchPlayerTrackOption(
+                                    groupIndex = gIdx,
+                                    trackIndex = tIdx,
+                                    label = "${format.height}p",
+                                    detail = if (format.bitrate > 0) "${format.bitrate / 1000} kbps" else "",
+                                    heightPx = format.height,
+                                    bitrateBps = format.bitrate,
+                                    isSelected = selected
+                                )
+                            }
+                        }
+                    }
+                    C.TRACK_TYPE_AUDIO -> {
+                        val code = WatchLanguageUtils.normalizeCode(format.language)
+                        val name = format.label?.takeIf { it.isNotBlank() }
+                            ?: WatchLanguageUtils.displayName(format.language).takeIf { it != "Unknown" }
+                            ?: "Audio ${audioOpts.size + 1}"
+                        val channels = if (format.channelCount > 0) "${format.channelCount}ch" else ""
+                        if (selected && code.isNotBlank()) activeAudioLang = code
+                        audioOpts.add(
+                            WatchPlayerTrackOption(
+                                groupIndex = gIdx,
+                                trackIndex = tIdx,
+                                label = name,
+                                languageCode = code,
+                                detail = channels,
+                                isSelected = selected
+                            )
+                        )
+                    }
+                    C.TRACK_TYPE_TEXT -> {
+                        val code = WatchLanguageUtils.normalizeCode(format.language)
+                        val name = format.label?.takeIf { it.isNotBlank() }
+                            ?: WatchLanguageUtils.displayName(format.language).takeIf { it != "Unknown" }
+                            ?: "Subtitle ${subOpts.size + 1}"
+                        if (selected && code.isNotBlank()) activeSubLang = code
+                        subOpts.add(
+                            WatchPlayerTrackOption(
+                                groupIndex = gIdx,
+                                trackIndex = tIdx,
+                                label = name,
+                                languageCode = code,
+                                isSelected = selected
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        _uiState.value = _uiState.value.copy(
+            videoQualities = videoOpts.values.sortedByDescending { it.heightPx },
+            audioTracks = audioOpts,
+            subtitleTracks = subOpts,
+            activeAudioLanguage = activeAudioLang,
+            activeSubtitleLanguage = activeSubLang
+        )
+    }
+
+    private fun findActiveSkipSegment(positionMs: Long): WatchSkipSegment? {
+        val req = currentRequest ?: return null
+        val segments = req.episode?.skipSegments?.ifEmpty { req.skipSegments } ?: req.skipSegments
+        return segments.firstOrNull { it.isActiveAt(positionMs) }
+    }
+
+    private fun buildMediaItem(streamUrl: String, subtitles: List<WatchSubtitleSource>): MediaItem {
+        val subConfigs = subtitles.filter { SafeUrlValidator.isSafeHttpsUrl(it.url) }.map { sub ->
+            val mime = when {
+                sub.mimeType.contains("subrip", true) || sub.url.endsWith(".srt", true) -> MimeTypes.APPLICATION_SUBRIP
+                else -> MimeTypes.TEXT_VTT
+            }
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                .setMimeType(mime)
+                .setLanguage(WatchLanguageUtils.normalizeCode(sub.language).ifBlank { "en" })
+                .setLabel(sub.label)
+                .build()
+        }
+        return MediaItem.Builder()
+            .setUri(Uri.parse(streamUrl))
+            .setSubtitleConfigurations(subConfigs)
+            .build()
+    }
+
+    companion object {
+        const val SEEK_STEP_MS = 10_000L
+        private const val SAVE_INTERVAL_MS = 3_000L
+        private const val MAX_RECOVERY_ATTEMPTS = 3
+    }
+}

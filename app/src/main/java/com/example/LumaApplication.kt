@@ -15,6 +15,8 @@ import com.example.crash.CrashHandler
 import com.example.data.BrowserRepository
 import com.example.data.LumaDatabase
 import com.example.data.SettingsStore
+import com.example.watchmovie.data.WatchMoviePreferences
+import com.example.watchmovie.data.WatchMovieRepository
 
 /**
  * Pre-decodes the 512x512 brand logo once before the first Compose frame so the opening
@@ -80,6 +82,9 @@ class LumaApplication : Application(), ImageLoaderFactory {
     lateinit var repository: BrowserRepository
         private set
 
+    lateinit var watchMovieRepository: WatchMovieRepository
+        private set
+
     override fun onCreate() {
         super.onCreate()
         CrashHandler.install(this)
@@ -87,6 +92,10 @@ class LumaApplication : Application(), ImageLoaderFactory {
         settingsStore = SettingsStore(this)
         val db = LumaDatabase.getInstance(this)
         repository = BrowserRepository(db, settingsStore)
+        watchMovieRepository = WatchMovieRepository(
+            dao = db.watchMovieDao(),
+            preferences = WatchMoviePreferences(this)
+        )
         // GeckoRuntime is NEVER created here at startup. It is initialized lazily on the main thread
         // only when the user opens a web page.
     }
@@ -95,13 +104,13 @@ class LumaApplication : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.12)
+                    .maxSizePercent(0.18)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("favicon_cache"))
-                    .maxSizeBytes(24L * 1024 * 1024)
+                    .directory(cacheDir.resolve("media_image_cache"))
+                    .maxSizeBytes(64L * 1024 * 1024)
                     .build()
             }
             .crossfade(true)

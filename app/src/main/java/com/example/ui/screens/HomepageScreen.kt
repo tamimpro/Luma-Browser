@@ -78,6 +78,7 @@ import com.example.ui.components.StarlightPulseDot
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.theme.LumaSpace
+import com.example.watchmovie.ui.WatchMovieHomeCard
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -98,6 +99,7 @@ fun HomepageScreen(
     onDismissEditing: () -> Unit = {},
     openWebTabs: List<BrowserTab> = emptyList(),
     onOpenExistingTab: (String) -> Unit = {},
+    onOpenWatchMovie: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -323,7 +325,20 @@ fun HomepageScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(LumaSpace.xl))
+                    Spacer(modifier = Modifier.height(LumaSpace.lg))
+
+                    AnimatedVisibility(
+                        visible = revealed,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 260, delayMillis = 40)) +
+                            slideInVertically(
+                                initialOffsetY = { it / 10 },
+                                animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 280, delayMillis = 40)
+                            )
+                    ) {
+                        WatchMovieHomeCard(onClick = onOpenWatchMovie)
+                    }
+
+                    Spacer(modifier = Modifier.height(LumaSpace.lg))
 
                     // Live Astronomy Widget Card with fade + gentle rise entrance
                     AnimatedVisibility(

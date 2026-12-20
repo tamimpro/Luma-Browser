@@ -7,6 +7,12 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+import com.example.watchmovie.data.MovieDomainCacheEntity
+import com.example.watchmovie.data.MovieHistoryEntity
+import com.example.watchmovie.data.MovieMyListEntity
+import com.example.watchmovie.data.MovieProgressEntity
+import com.example.watchmovie.data.WatchMovieDao
+
 @Database(
     entities = [
         BookmarkEntity::class,
@@ -16,9 +22,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TabGroupEntity::class,
         SavedTabEntity::class,
         SitePermissionEntity::class,
-        SiteSettingsEntity::class
+        SiteSettingsEntity::class,
+        MovieMyListEntity::class,
+        MovieProgressEntity::class,
+        MovieHistoryEntity::class,
+        MovieDomainCacheEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -29,6 +39,7 @@ abstract class LumaDatabase : RoomDatabase() {
     abstract fun tabSessionDao(): TabSessionDao
     abstract fun sitePermissionDao(): SitePermissionDao
     abstract fun siteSettingsDao(): SiteSettingsDao
+    abstract fun watchMovieDao(): WatchMovieDao
 
     companion object {
         @Volatile
@@ -92,6 +103,82 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS watch_my_list (
+                        itemId TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        posterUrl TEXT NOT NULL DEFAULT '',
+                        backdropUrl TEXT NOT NULL DEFAULT '',
+                        detailUrl TEXT NOT NULL,
+                        sourceHost TEXT NOT NULL DEFAULT '',
+                        mediaType TEXT NOT NULL DEFAULT 'movie',
+                        language TEXT NOT NULL DEFAULT '',
+                        year TEXT NOT NULL DEFAULT '',
+                        quality TEXT NOT NULL DEFAULT '',
+                        rating TEXT NOT NULL DEFAULT '',
+                        ottPlatform TEXT NOT NULL DEFAULT '',
+                        categoriesCsv TEXT NOT NULL DEFAULT '',
+                        addedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS watch_progress (
+                        progressKey TEXT NOT NULL PRIMARY KEY,
+                        itemId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        episodeTitle TEXT NOT NULL DEFAULT '',
+                        seasonNumber INTEGER NOT NULL DEFAULT 0,
+                        episodeNumber INTEGER NOT NULL DEFAULT 0,
+                        posterUrl TEXT NOT NULL DEFAULT '',
+                        episodeThumbUrl TEXT NOT NULL DEFAULT '',
+                        detailUrl TEXT NOT NULL DEFAULT '',
+                        episodeUrl TEXT NOT NULL DEFAULT '',
+                        mediaType TEXT NOT NULL DEFAULT 'movie',
+                        positionMs INTEGER NOT NULL DEFAULT 0,
+                        durationMs INTEGER NOT NULL DEFAULT 0,
+                        completed INTEGER NOT NULL DEFAULT 0,
+                        lastStreamUrl TEXT NOT NULL DEFAULT '',
+                        preferredAudioLang TEXT NOT NULL DEFAULT '',
+                        preferredSubtitleLang TEXT NOT NULL DEFAULT '',
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS watch_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        itemId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        episodeTitle TEXT NOT NULL DEFAULT '',
+                        seasonNumber INTEGER NOT NULL DEFAULT 0,
+                        episodeNumber INTEGER NOT NULL DEFAULT 0,
+                        posterUrl TEXT NOT NULL DEFAULT '',
+                        detailUrl TEXT NOT NULL DEFAULT '',
+                        mediaType TEXT NOT NULL DEFAULT 'movie',
+                        positionMs INTEGER NOT NULL DEFAULT 0,
+                        durationMs INTEGER NOT NULL DEFAULT 0,
+                        watchedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS watch_domain_cache (
+                        sourceKey TEXT NOT NULL PRIMARY KEY,
+                        resolvedBaseUrl TEXT NOT NULL,
+                        verifiedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -99,7 +186,7 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

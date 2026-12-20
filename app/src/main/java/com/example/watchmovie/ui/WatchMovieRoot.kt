@@ -1,0 +1,358 @@
+package com.example.watchmovie.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.watchmovie.data.WatchMovieRepository
+import com.example.watchmovie.player.WatchPlayerScreen
+
+/**
+ * Root container for the dedicated in-app Watch Movie streaming platform.
+ * - Adaptive NavigationBar (phones) vs NavigationRail (tablets / landscape / DeX)
+ * - Small floating popup "Browser" button to return cleanly to the browser -
+ *   automatically DISAPPEARS while playing videos.
+ */
+@Composable
+fun WatchMovieRoot(
+    repository: WatchMovieRepository,
+    onBackToBrowser: () -> Unit,
+    onOpenUrlInBrowser: (String) -> Unit,
+    onRequestPipForPlayer: () -> Unit,
+    watchViewModel: WatchMovieViewModel = viewModel(factory = WatchMovieViewModel.Factory(repository))
+) {
+    val route by watchViewModel.route.collectAsStateWithLifecycle()
+    val resolutionStatus by watchViewModel.resolutionStatus.collectAsStateWithLifecycle()
+    val catalog by watchViewModel.catalog.collectAsStateWithLifecycle()
+    val isLoadingCatalog by watchViewModel.isLoadingCatalog.collectAsStateWithLifecycle()
+    val selectedCategory by watchViewModel.selectedCategoryFilter.collectAsStateWithLifecycle()
+    val detailState by watchViewModel.detailState.collectAsStateWithLifecycle()
+    val isLoadingDetail by watchViewModel.isLoadingDetail.collectAsStateWithLifecycle()
+    val detailError by watchViewModel.detailError.collectAsStateWithLifecycle()
+    val detailProgress by watchViewModel.detailEpisodeProgress.collectAsStateWithLifecycle()
+    val searchState by watchViewModel.searchState.collectAsStateWithLifecycle()
+    val prefs by watchViewModel.prefs.collectAsStateWithLifecycle()
+    val myList by watchViewModel.myList.collectAsStateWithLifecycle()
+    val continueWatching by watchViewModel.continueWatching.collectAsStateWithLifecycle()
+    val recentEpisodes by watchViewModel.recentEpisodes.collectAsStateWithLifecycle()
+    val history by watchViewModel.history.collectAsStateWithLifecycle()
+    val isVideoPlaying by watchViewModel.isVideoActivelyPlaying.collectAsStateWithLifecycle()
+    val showDirectUrlDialog by watchViewModel.showDirectUrlDialog.collectAsStateWithLifecycle()
+    val toastMessage by watchViewModel.statusToast.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        watchViewModel.onEnterWatchMovie()
+    }
+
+    LaunchedEffect(toastMessage) {
+        val msg = toastMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        watchViewModel.consumeToast()
+    }
+
+    BackHandler {
+        if (!watchViewModel.navigateBack()) {
+            onBackToBrowser()
+        }
+    }
+
+    val isPlayerRoute = route is WatchMovieRoute.Player
+    val showBackToBrowserPopup = !isPlayerRoute && !isVideoPlaying
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WatchColors.Background)
+            .testTag("watch_movie_root")
+    ) {
+        val useRail = maxWidth >= 600.dp
+        val currentMainTab = (route as? WatchMovieRoute.Main)?.tab
+
+        Scaffold(
+            containerColor = WatchColors.Background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail && currentMainTab != null) {
+                    NavigationBar(
+                        containerColor = Color(0xFF0E0E14),
+                        tonalElevation = 0.dp
+                    ) {
+                        WatchMovieTab.entries.forEach { tab ->
+                            val selected = currentMainTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { watchViewModel.selectTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab),
+                                        contentDescription = tabLabel(tab)
+                                    )
+                                },
+                                label = { Text(tabLabel(tab), maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = WatchColors.AccentRed,
+                                    selectedTextColor = Color.White,
+                                    indicatorColor = WatchColors.AccentRedSoft,
+                                    unselectedIconColor = WatchColors.TextSecondary,
+                                    unselectedTextColor = WatchColors.TextSecondary
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = if (!useRail && currentMainTab != null) innerPadding.calculateBottomPadding() else 0.dp)
+            ) {
+                if (useRail && currentMainTab != null) {
+                    NavigationRail(
+                        containerColor = Color(0xFF0E0E14),
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    ) {
+                        Spacer(modifier = Modifier.weight(0.2f))
+                        WatchMovieTab.entries.forEach { tab ->
+                            val selected = currentMainTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { watchViewModel.selectTab(tab) },
+                                icon = { Icon(tabIcon(tab), contentDescription = tabLabel(tab)) },
+                                label = { Text(tabLabel(tab)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = WatchColors.AccentRed,
+                                    selectedTextColor = Color.White,
+                                    indicatorColor = WatchColors.AccentRedSoft,
+                                    unselectedIconColor = WatchColors.TextSecondary,
+                                    unselectedTextColor = WatchColors.TextSecondary
+                                )
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    AnimatedContent(
+                        targetState = route,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "watchMovieRoute"
+                    ) { current ->
+                        when (current) {
+                            is WatchMovieRoute.Main -> when (current.tab) {
+                                WatchMovieTab.HOME -> WatchMovieCatalogScreen(
+                                    resolutionStatus = resolutionStatus,
+                                    catalog = catalog,
+                                    isLoading = isLoadingCatalog,
+                                    selectedCategory = selectedCategory,
+                                    continueWatching = continueWatching,
+                                    recentEpisodes = recentEpisodes,
+                                    myList = myList,
+                                    onSelectCategory = { watchViewModel.selectCategoryFilter(it) },
+                                    onOpenDetail = { watchViewModel.openDetail(it) },
+                                    onToggleMyList = { watchViewModel.toggleMyList(it) },
+                                    onRemoveContinueWatching = { watchViewModel.removeContinueWatching(it) },
+                                    onRefresh = { watchViewModel.refreshCatalog(forceRefresh = true) },
+                                    onOpenSearch = { watchViewModel.selectTab(WatchMovieTab.SEARCH) },
+                                    onOpenDirectUrl = { watchViewModel.openDirectUrlDialog(true) },
+                                    onOpenInBrowser = onOpenUrlInBrowser
+                                )
+                                WatchMovieTab.SEARCH -> WatchMovieSearchScreen(
+                                    searchState = searchState,
+                                    catalogItems = catalog?.allItems.orEmpty(),
+                                    recentSearches = prefs.recentSearches,
+                                    onQueryChange = { watchViewModel.onSearchQueryChanged(it) },
+                                    onSubmitSearch = { watchViewModel.submitSearch(it) },
+                                    onSelectLanguage = { watchViewModel.setSearchLanguage(it) },
+                                    onSelectGenre = { watchViewModel.setSearchGenre(it) },
+                                    onClearRecentSearches = { watchViewModel.clearRecentSearches() },
+                                    onOpenDetail = { watchViewModel.openDetail(it) }
+                                )
+                                WatchMovieTab.MY_LIST -> WatchMovieMyListScreen(
+                                    myList = myList,
+                                    onOpenDetail = { watchViewModel.openDetail(it) }
+                                )
+                                WatchMovieTab.HISTORY -> WatchMovieHistoryScreen(
+                                    history = history,
+                                    onOpenDetail = { watchViewModel.openDetail(it) },
+                                    onDeleteItem = { watchViewModel.deleteHistoryItem(it) },
+                                    onClearAll = { watchViewModel.clearHistory() }
+                                )
+                            }
+
+                            is WatchMovieRoute.Detail -> {
+                                val inList = myList.any { it.itemId == current.item.id }
+                                WatchMovieDetailScreen(
+                                    baseItem = current.item,
+                                    detail = detailState?.takeIf { it.item.id == current.item.id },
+                                    isLoading = isLoadingDetail,
+                                    errorMessage = detailError,
+                                    isInMyList = inList,
+                                    prefs = prefs,
+                                    progressMap = detailProgress,
+                                    onBack = {
+                                        if (!watchViewModel.navigateBack()) onBackToBrowser()
+                                    },
+                                    onToggleMyList = { watchViewModel.toggleMyList(it) },
+                                    onPlayStream = { item, stream, season, ep, allSeasons ->
+                                        watchViewModel.playItem(item, stream, season, ep, allSeasons)
+                                    },
+                                    onOpenInBrowser = onOpenUrlInBrowser,
+                                    onOpenDirectUrl = { watchViewModel.openDirectUrlDialog(true) },
+                                    onUpdateAutoplay = { watchViewModel.updateAutoplay(it) },
+                                    onOpenRelated = { watchViewModel.openDetail(it) }
+                                )
+                            }
+
+                            is WatchMovieRoute.Player -> {
+                                WatchPlayerScreen(
+                                    request = current.request,
+                                    prefs = prefs,
+                                    hasPreviousEpisode = watchViewModel.canJumpEpisode(-1),
+                                    hasNextEpisode = watchViewModel.canJumpEpisode(+1),
+                                    onPreviousEpisode = { watchViewModel.playAdjacentEpisode(-1) },
+                                    onNextEpisode = { watchViewModel.playAdjacentEpisode(+1) },
+                                    onProgressTick = { req, pos, dur, audio, sub ->
+                                        watchViewModel.onPlayerProgressTick(req, pos, dur, audio, sub)
+                                    },
+                                    onUpdateAutoplay = { watchViewModel.updateAutoplay(it) },
+                                    onUpdateAudioLang = { watchViewModel.updateAudioLanguage(it) },
+                                    onUpdateSubtitleLang = { lang, enabled -> watchViewModel.updateSubtitleLanguage(lang, enabled) },
+                                    onUpdateSubtitleStyle = { size, opacity, color ->
+                                        watchViewModel.updateSubtitleStyle(size, opacity, color)
+                                    },
+                                    onUpdateQualityHeight = { watchViewModel.updateQualityHeight(it) },
+                                    onUpdateSpeed = { watchViewModel.updatePlaybackSpeed(it) },
+                                    onPlayingChanged = { playing -> watchViewModel.setVideoActivelyPlaying(playing) },
+                                    onRequestPip = onRequestPipForPlayer,
+                                    onExit = { watchViewModel.navigateBack() }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Small floating popup button for returning to Browser - strictly DISAPPEARS while playing videos.
+        AnimatedVisibility(
+            visible = showBackToBrowserPopup,
+            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(
+                    end = 14.dp,
+                    bottom = if (!useRail && currentMainTab != null) 92.dp else 20.dp
+                )
+        ) {
+            Surface(
+                onClick = onBackToBrowser,
+                shape = RoundedCornerShape(50),
+                color = WatchColors.SurfaceElevated.copy(alpha = 0.94f),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .border(1.dp, WatchColors.AccentRed.copy(alpha = 0.55f), RoundedCornerShape(50))
+                    .testTag("watch_back_to_browser_popup")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = "Back to browser",
+                        tint = WatchColors.AccentRedGlow,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Browser",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        if (showDirectUrlDialog) {
+            DirectStreamUrlDialog(
+                onDismiss = { watchViewModel.openDirectUrlDialog(false) },
+                onPlay = { url, title -> watchViewModel.playDirectStreamUrl(url, title) }
+            )
+        }
+    }
+}
+
+private fun tabIcon(tab: WatchMovieTab) = when (tab) {
+    WatchMovieTab.HOME -> Icons.Rounded.Home
+    WatchMovieTab.SEARCH -> Icons.Rounded.Search
+    WatchMovieTab.MY_LIST -> Icons.Rounded.Bookmark
+    WatchMovieTab.HISTORY -> Icons.Rounded.History
+}
+
+private fun tabLabel(tab: WatchMovieTab) = when (tab) {
+    WatchMovieTab.HOME -> "Home"
+    WatchMovieTab.SEARCH -> "Search"
+    WatchMovieTab.MY_LIST -> "My List"
+    WatchMovieTab.HISTORY -> "History"
+}

@@ -133,6 +133,7 @@ sealed interface ActivePanel {
     data object Addons : ActivePanel
     data object QrScanner : ActivePanel
     data object About : ActivePanel
+    data object WatchMovie : ActivePanel
 }
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application), SessionHostCallbacks {
