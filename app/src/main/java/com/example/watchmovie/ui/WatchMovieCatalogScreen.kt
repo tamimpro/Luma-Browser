@@ -82,8 +82,7 @@ fun WatchMovieCatalogScreen(
     onRemoveContinueWatching: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenDirectUrl: () -> Unit,
-    onOpenInBrowser: (String) -> Unit
+    onOpenDirectUrl: () -> Unit
 ) {
     val hero = catalog?.heroItem
     val isHeroInList = hero != null && myList.any { it.itemId == hero.id }
@@ -153,15 +152,16 @@ fun WatchMovieCatalogScreen(
             }
         }
 
-        item {
-            SourceStatusBanner(
-                status = resolutionStatus,
-                onRetry = onRefresh,
-                onOpenInBrowser = onOpenInBrowser,
-                onOpenDirectUrl = onOpenDirectUrl,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-            Spacer(modifier = Modifier.height(14.dp))
+        if (resolutionStatus is DomainResolutionStatus.ChallengeRequired || resolutionStatus is DomainResolutionStatus.Unavailable) {
+            item {
+                SourceStatusBanner(
+                    status = resolutionStatus,
+                    onRetry = onRefresh,
+                    onOpenDirectUrl = onOpenDirectUrl,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+            }
         }
 
         item {
@@ -313,15 +313,15 @@ fun WatchMovieCatalogScreen(
                 item {
                     EmptyCatalogMessage(
                         title = "No titles in ${selectedCategory.title}",
-                        subtitle = "MovieLinkBD did not return matching items for this section right now. Try All or refresh."
+                        subtitle = "No matching items were found in this section right now. Try All or refresh."
                     )
                 }
             }
         } else if (!isLoading) {
             item {
                 EmptyCatalogMessage(
-                    title = "Live catalog not loaded yet",
-                    subtitle = "No fabricated or demo movies are shown. Resolve movielinkbd.com above, open the source page once in the browser if verification is requested, or tap Play URL to stream any direct HTTPS video."
+                    title = "Catalog unavailable right now",
+                    subtitle = "Pull to retry or tap Play URL to stream a direct HTTPS video."
                 )
             }
         }

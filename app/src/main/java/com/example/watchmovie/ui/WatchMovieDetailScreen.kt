@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
@@ -90,7 +89,6 @@ fun WatchMovieDetailScreen(
     onBack: () -> Unit,
     onToggleMyList: (WatchMediaItem) -> Unit,
     onPlayStream: (WatchMediaItem, WatchStreamSource, WatchSeason?, WatchEpisode?, List<WatchSeason>) -> Unit,
-    onOpenInBrowser: (String) -> Unit,
     onOpenDirectUrl: () -> Unit,
     onUpdateAutoplay: (Boolean) -> Unit,
     onOpenRelated: (WatchMediaItem) -> Unit
@@ -205,7 +203,33 @@ fun WatchMovieDetailScreen(
                                 val ep = activeSeason?.episodes?.firstOrNull { e -> e.streams.any { it.id == firstPlayable.id } }
                                 onPlayStream(item, firstPlayable, if (ep != null) activeSeason else null, ep, seasons)
                             }
-                            else -> onOpenInBrowser(item.detailUrl)
+                            activeSeason?.episodes?.firstOrNull() != null -> {
+                                val firstEp = activeSeason.episodes.first()
+                                val epStream = firstEp.streams.firstOrNull() ?: WatchStreamSource(
+                                    id = "ep_${firstEp.id}",
+                                    label = firstEp.codeLabel,
+                                    url = firstEp.episodeUrl.ifBlank { item.detailUrl },
+                                    kind = StreamKind.WEB_HOST_PAGE
+                                )
+                                onPlayStream(item, epStream, activeSeason, firstEp, seasons)
+                            }
+                            detail?.streams?.firstOrNull() != null -> {
+                                onPlayStream(item, detail.streams.first(), null, null, seasons)
+                            }
+                            item.detailUrl.isNotBlank() -> {
+                                onPlayStream(
+                                    item,
+                                    WatchStreamSource(
+                                        id = "detail_${item.id}",
+                                        label = "Play",
+                                        url = item.detailUrl,
+                                        kind = StreamKind.WEB_HOST_PAGE
+                                    ),
+                                    null,
+                                    null,
+                                    seasons
+                                )
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed, contentColor = Color.White),
@@ -215,16 +239,15 @@ fun WatchMovieDetailScreen(
                         .testTag("watch_detail_play_button")
                 ) {
                     Icon(
-                        imageVector = if (firstPlayable != null) Icons.Rounded.PlayArrow else Icons.Rounded.OpenInBrowser,
+                        imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = when {
-                            firstPlayable != null && movieProgress != null && !movieProgress.completed && movieProgress.positionMs > 10_000L ->
+                            movieProgress != null && !movieProgress.completed && movieProgress.positionMs > 10_000L ->
                                 "Resume (${WatchLanguageUtils.formatDuration(movieProgress.positionMs)})"
-                            firstPlayable != null -> "Play"
-                            else -> "Open Source Page"
+                            else -> "Play"
                         },
                         fontWeight = FontWeight.Bold
                     )
@@ -353,11 +376,15 @@ fun WatchMovieDetailScreen(
                         .border(0.8.dp, WatchColors.Outline, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
-                            if (directEpStream != null) {
-                                onPlayStream(item, directEpStream, activeSeason, ep, seasons)
-                            } else {
-                                onOpenInBrowser(ep.episodeUrl.ifBlank { item.detailUrl })
-                            }
+                            val targetStream = directEpStream
+                                ?: ep.streams.firstOrNull()
+                                ?: WatchStreamSource(
+                                    id = "ep_${ep.id}",
+                                    label = ep.codeLabel,
+                                    url = ep.episodeUrl.ifBlank { item.detailUrl },
+                                    kind = StreamKind.WEB_HOST_PAGE
+                                )
+                            onPlayStream(item, targetStream, activeSeason, ep, seasons)
                         }
                         .testTag("watch_episode_${ep.codeLabel}")
                 ) {
@@ -409,15 +436,14 @@ fun WatchMovieDetailScreen(
                                 text = when {
                                     epProgress?.completed == true -> "Watched"
                                     epProgress != null && epProgress.positionMs > 10_000L -> "Resume at ${WatchLanguageUtils.formatDuration(epProgress.positionMs)}"
-                                    directEpStream != null -> "Direct play ready"
-                                    else -> "Opens source host page"
+                                    else -> "Ready to play"
                                 },
                                 color = if (epProgress?.completed == true) WatchColors.SuccessGreen else WatchColors.TextSecondary,
                                 fontSize = 11.sp
                             )
                         }
                         Icon(
-                            imageVector = if (directEpStream != null) Icons.Rounded.PlayArrow else Icons.Rounded.OpenInBrowser,
+                            imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = "Play episode",
                             tint = Color.White
                         )
@@ -434,7 +460,7 @@ fun WatchMovieDetailScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Available Sources", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Playback Options", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     detail.streams.forEach { st ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -445,11 +471,7 @@ fun WatchMovieDetailScreen(
                                 .border(0.8.dp, WatchColors.Outline, RoundedCornerShape(10.dp))
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
-                                    if (st.kind == StreamKind.DIRECT_PLAYABLE) {
-                                        onPlayStream(item, st, null, null, seasons)
-                                    } else {
-                                        onOpenInBrowser(st.url)
-                                    }
+                                    onPlayStream(item, st, null, null, seasons)
                                 }
                         ) {
                             Row(
@@ -457,7 +479,7 @@ fun WatchMovieDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (st.kind == StreamKind.DIRECT_PLAYABLE) Icons.Rounded.PlayArrow else Icons.Rounded.OpenInBrowser,
+                                    imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = null,
                                     tint = if (st.kind == StreamKind.DIRECT_PLAYABLE) WatchColors.AccentRed else WatchColors.TextSecondary,
                                     modifier = Modifier.size(20.dp)
@@ -466,7 +488,7 @@ fun WatchMovieDetailScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(st.label, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        text = if (st.kind == StreamKind.DIRECT_PLAYABLE) "Native ExoPlayer stream" else "External host page (opens in browser)",
+                                        text = if (st.kind == StreamKind.DIRECT_PLAYABLE) "HD Stream" else "Stream ready",
                                         color = WatchColors.TextSecondary,
                                         fontSize = 11.sp
                                     )

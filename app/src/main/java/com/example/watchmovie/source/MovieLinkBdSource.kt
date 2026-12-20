@@ -6,6 +6,7 @@ import com.example.watchmovie.model.WatchCatalogSnapshot
 import com.example.watchmovie.model.WatchCategory
 import com.example.watchmovie.model.WatchMediaDetail
 import com.example.watchmovie.model.WatchMediaItem
+import com.example.watchmovie.model.WatchStreamSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,15 +15,15 @@ import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 
 /**
- * Reusable MovieLinkBD source implementation.
- * Always checks https://movielinkbd.com/ dynamically when Watch Movie opens, updates its Room
- * domain cache when the destination changes, and handles unreachable/challenge states gracefully
- * without ever serving fake/fabricated demo content.
+ * Reusable catalog source implementation.
+ * Resolves the active endpoint dynamically, caches it in Room, extracts direct playable media
+ * links on demand via [StreamLinkResolver], and filters search results strictly by relevance.
  */
 class MovieLinkBdSource(
     private val repository: WatchMovieRepository,
     private val resolver: MovieLinkBdDomainResolver = MovieLinkBdDomainResolver(),
-    private val httpFetcher: (String) -> HttpFetchResult = MovieLinkBdDomainResolver::defaultHttpFetch
+    private val httpFetcher: (String) -> HttpFetchResult = MovieLinkBdDomainResolver::defaultHttpFetch,
+    private val streamResolver: StreamLinkResolver = StreamLinkResolver()
 ) : MovieSource {
 
     override val sourceKey: String = MovieLinkBdDomainResolver.SOURCE_KEY
@@ -105,11 +106,11 @@ class MovieLinkBdSource(
                 val retryRes = resolveDomain(forceRefresh = true)
                 val retryBase = (retryRes as? DomainResolutionStatus.Resolved)?.baseUrl
                     ?: return@withContext Result.failure(
-                        WatchSourceException("Could not load catalog from $baseUrl.", retryRes)
+                        WatchSourceException("Unable to load movies right now. Please try again.", retryRes)
                     )
                 homeHtml = fetchHtmlSafe(retryBase)
                     ?: return@withContext Result.failure(
-                        WatchSourceException("Source returned an empty catalog from $retryBase.", retryRes)
+                        WatchSourceException("Unable to load movies right now. Please try again.", retryRes)
                     )
                 activeBaseUrl = retryBase
                 homeItems = MovieLinkBdHtmlParser.parseListingItems(homeHtml, activeBaseUrl)
@@ -173,41 +174,53 @@ class MovieLinkBdSource(
     override suspend fun search(query: String, page: Int): Result<List<WatchMediaItem>> =
         withContext(Dispatchers.IO) {
             val clean = query.trim()
-            if (clean.isBlank()) return@withContext Result.success(emptyList())
+            if (clean.length < 2) return@withContext Result.success(emptyList())
             val baseUrl = ensureActiveBaseUrl()
-                ?: return@withContext Result.failure(WatchSourceException("Source unavailable.", lastResolution))
+                ?: return@withContext Result.failure(WatchSourceException("Search is temporarily unavailable.", lastResolution))
             val encoded = URLEncoder.encode(clean, Charsets.UTF_8.name())
+            val slug = URLEncoder.encode(clean.replace(Regex("""\s+"""), "+"), Charsets.UTF_8.name())
             val searchCandidates = if (page > 1) {
                 listOf("page/$page/?s=$encoded", "search/$encoded/page/$page/")
             } else {
-                listOf("?s=$encoded", "search/$encoded/")
-            }
-            var lastSucceededEmpty = false
+                listOf("?s=$encoded", "search/$encoded/", "?s=$slug")
+            }.distinct()
+
+            var anySucceeded = false
+            val collected = mutableListOf<WatchMediaItem>()
             for (path in searchCandidates) {
                 val url = SafeUrlValidator.resolveAgainst(baseUrl, path) ?: continue
                 val html = fetchHtmlSafe(url) ?: continue
-                lastSucceededEmpty = true
-                val parsed = MovieLinkBdHtmlParser.parseListingItems(html, baseUrl)
-                if (parsed.isNotEmpty()) return@withContext Result.success(parsed)
+                anySucceeded = true
+                val parsed = MovieLinkBdHtmlParser.parseSearchResultItems(html, baseUrl, clean)
+                if (parsed.isNotEmpty()) {
+                    collected.addAll(parsed)
+                    if (collected.size >= 8) break
+                }
             }
-            if (lastSucceededEmpty) {
-                Result.success(emptyList())
-            } else {
-                Result.failure(WatchSourceException("Search request failed.", lastResolution))
+            if (!anySucceeded) {
+                return@withContext Result.failure(WatchSourceException("Search request failed. Please try again.", lastResolution))
             }
+            Result.success(WatchSearchMatcher.rankAndFilter(collected, clean))
         }
 
     override suspend fun fetchDetail(item: WatchMediaItem): Result<WatchMediaDetail> =
         withContext(Dispatchers.IO) {
             val targetUrl = item.detailUrl
             if (!SafeUrlValidator.isSafeHttpsUrl(targetUrl)) {
-                return@withContext Result.failure(WatchSourceException("Invalid item URL.", lastResolution))
+                return@withContext Result.failure(WatchSourceException("Title details are unavailable.", lastResolution))
             }
             val html = fetchHtmlSafe(targetUrl)
-                ?: return@withContext Result.failure(WatchSourceException("Could not load details from source.", lastResolution))
+                ?: return@withContext Result.failure(WatchSourceException("Could not load details right now.", lastResolution))
             val baseUrl = SafeUrlValidator.extractOrigin(targetUrl) ?: targetUrl
             Result.success(MovieLinkBdHtmlParser.parseDetailPage(html, item, baseUrl))
         }
+
+    override suspend fun resolvePlayableStream(
+        candidates: List<WatchStreamSource>,
+        pageReferer: String?
+    ): ResolvedMediaStream? = withContext(Dispatchers.IO) {
+        streamResolver.resolveBestStream(candidates, pageReferer)
+    }
 
     private suspend fun ensureActiveBaseUrl(): String? {
         (lastResolution as? DomainResolutionStatus.Resolved)?.let { return it.baseUrl }
@@ -224,7 +237,7 @@ class MovieLinkBdSource(
         if (resolver.isChallengePage(resp.statusCode, resp.body)) {
             lastResolution = DomainResolutionStatus.ChallengeRequired(
                 targetUrl = resp.finalUrl.ifBlank { url },
-                reason = "Source requested browser verification (HTTP ${resp.statusCode}).",
+                reason = "Service verification required. Please retry shortly.",
                 cachedBaseUrl = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl
             )
             return null

@@ -66,6 +66,7 @@ import com.example.watchmovie.data.MovieMyListEntity
 import com.example.watchmovie.data.toMediaItem
 import com.example.watchmovie.model.WatchLanguageUtils
 import com.example.watchmovie.model.WatchMediaItem
+import com.example.watchmovie.source.WatchSearchMatcher
 
 private val LANGUAGE_FILTERS = listOf("All", "Bangla", "Bangla Dubbed", "Hindi", "South Indian", "English", "Korean", "Japanese")
 private val GENRE_FILTERS = listOf("All", "Action", "Thriller", "Drama", "Romance", "Comedy", "Horror", "Sci-Fi", "Crime", "Animation")
@@ -82,10 +83,9 @@ fun WatchMovieSearchScreen(
     onClearRecentSearches: () -> Unit,
     onOpenDetail: (WatchMediaItem) -> Unit
 ) {
-    val pool = if (searchState.query.trim().length >= 2 && searchState.remoteResults.isNotEmpty()) {
-        searchState.remoteResults
-    } else if (searchState.query.trim().length >= 2) {
-        catalogItems.filter { it.title.contains(searchState.query.trim(), ignoreCase = true) }
+    val trimmedQuery = searchState.query.trim()
+    val pool = if (trimmedQuery.length >= 2) {
+        WatchSearchMatcher.rankAndFilter(searchState.remoteResults + catalogItems, trimmedQuery)
     } else {
         catalogItems
     }

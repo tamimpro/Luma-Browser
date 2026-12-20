@@ -76,7 +76,7 @@ class MovieLinkBdDomainResolver(
             }
 
             if (resp.statusCode !in 200..299 || body.isBlank()) {
-                lastError = "Source returned HTTP ${resp.statusCode} from $host."
+                lastError = "Unable to connect right now (HTTP ${resp.statusCode})."
                 break
             }
 
@@ -141,14 +141,14 @@ class MovieLinkBdDomainResolver(
         if (lastChallengeUrl != null) {
             return DomainResolutionStatus.ChallengeRequired(
                 targetUrl = lastChallengeUrl,
-                reason = "Source requested browser verification. Open it once in the browser or retry.",
+                reason = "Service verification required. Please retry shortly.",
                 cachedBaseUrl = cachedBaseUrl?.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
             )
         }
 
         return DomainResolutionStatus.Unavailable(
             entryUrl = entryUrl,
-            reason = lastError.ifBlank { "Unable to resolve the current MovieLinkBD destination." },
+            reason = lastError.ifBlank { "Unable to load the movie library right now." },
             cachedBaseUrl = cachedBaseUrl?.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
         )
     }

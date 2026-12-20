@@ -92,6 +92,7 @@ fun WatchMovieRoot(
     val history by watchViewModel.history.collectAsStateWithLifecycle()
     val isVideoPlaying by watchViewModel.isVideoActivelyPlaying.collectAsStateWithLifecycle()
     val isResolvingPlayback by watchViewModel.isResolvingPlayback.collectAsStateWithLifecycle()
+    val isSwitchingEpisode by watchViewModel.isSwitchingEpisode.collectAsStateWithLifecycle()
     val resolvingTitle by watchViewModel.resolvingPlaybackTitle.collectAsStateWithLifecycle()
     val showDirectUrlDialog by watchViewModel.showDirectUrlDialog.collectAsStateWithLifecycle()
     val toastMessage by watchViewModel.statusToast.collectAsStateWithLifecycle()
@@ -219,8 +220,7 @@ fun WatchMovieRoot(
                                     onRemoveContinueWatching = { watchViewModel.removeContinueWatching(it) },
                                     onRefresh = { watchViewModel.refreshCatalog(forceRefresh = true) },
                                     onOpenSearch = { watchViewModel.selectTab(WatchMovieTab.SEARCH) },
-                                    onOpenDirectUrl = { watchViewModel.openDirectUrlDialog(true) },
-                                    onOpenInBrowser = onOpenUrlInBrowser
+                                    onOpenDirectUrl = { watchViewModel.openDirectUrlDialog(true) }
                                 )
                                 WatchMovieTab.SEARCH -> WatchMovieSearchScreen(
                                     searchState = searchState,
@@ -262,7 +262,6 @@ fun WatchMovieRoot(
                                     onPlayStream = { item, stream, season, ep, allSeasons ->
                                         watchViewModel.playItem(item, stream, season, ep, allSeasons)
                                     },
-                                    onOpenInBrowser = onOpenUrlInBrowser,
                                     onOpenDirectUrl = { watchViewModel.openDirectUrlDialog(true) },
                                     onUpdateAutoplay = { watchViewModel.updateAutoplay(it) },
                                     onOpenRelated = { watchViewModel.openDetail(it) }
@@ -276,6 +275,7 @@ fun WatchMovieRoot(
                                     hasPreviousEpisode = watchViewModel.canJumpEpisode(-1),
                                     hasNextEpisode = watchViewModel.canJumpEpisode(+1),
                                     hasPlayableNextEpisode = watchViewModel.hasDirectPlayableNextEpisode(),
+                                    isSwitchingEpisode = isSwitchingEpisode,
                                     episodeProgressMap = detailProgress,
                                     onPreviousEpisode = { watchViewModel.playAdjacentEpisode(-1) },
                                     onNextEpisode = { watchViewModel.playAdjacentEpisode(+1) },

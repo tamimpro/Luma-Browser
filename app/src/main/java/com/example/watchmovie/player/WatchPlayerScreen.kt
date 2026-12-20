@@ -53,7 +53,6 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -139,6 +138,7 @@ fun WatchPlayerScreen(
     hasPreviousEpisode: Boolean,
     hasNextEpisode: Boolean,
     hasPlayableNextEpisode: Boolean = hasNextEpisode,
+    isSwitchingEpisode: Boolean = false,
     episodeProgressMap: Map<String, MovieProgressEntity> = emptyMap(),
     onPreviousEpisode: () -> Unit,
     onNextEpisode: () -> Unit,
@@ -377,7 +377,7 @@ fun WatchPlayerScreen(
                 }
         )
 
-        if (uiState.isBuffering || uiState.isRecovering) {
+        if (isSwitchingEpisode || uiState.isBuffering || uiState.isRecovering) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -387,7 +387,14 @@ fun WatchPlayerScreen(
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(44.dp)
                 )
-                if (uiState.isRecovering) {
+                if (isSwitchingEpisode) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Loading episode...",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                } else if (uiState.isRecovering) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Recovering stream (${uiState.recoveryAttempt}/3)...",
@@ -1049,10 +1056,6 @@ fun WatchPlayerScreen(
                                     onSelectEpisode = { season, episode ->
                                         onSelectEpisode(season, episode)
                                         activeSheet = PlayerSheet.NONE
-                                    },
-                                    onOpenExternalUrl = { url ->
-                                        activeSheet = PlayerSheet.NONE
-                                        onOpenExternalUrl(url)
                                     }
                                 )
                             }
@@ -1072,8 +1075,7 @@ private fun PlayerEpisodesSheetContent(
     seasons: List<WatchSeason>,
     currentEpisode: WatchEpisode?,
     progressMap: Map<String, MovieProgressEntity>,
-    onSelectEpisode: (WatchSeason, WatchEpisode) -> Unit,
-    onOpenExternalUrl: (String) -> Unit
+    onSelectEpisode: (WatchSeason, WatchEpisode) -> Unit
 ) {
     val context = LocalContext.current
     var selectedSeasonNumber by remember(seasons, currentEpisode?.seasonNumber) {
@@ -1130,9 +1132,9 @@ private fun PlayerEpisodesSheetContent(
             val hasDirectStream = ep.streams.any {
                 it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url)
             }
-            val fallbackHostUrl = ep.streams.firstOrNull {
-                SafeUrlValidator.isSafeHttpsUrl(it.url)
-            }?.url ?: ep.episodeUrl.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
+            val hasAnyCandidate = hasDirectStream ||
+                ep.streams.any { SafeUrlValidator.isSafeHttpsUrl(it.url) } ||
+                SafeUrlValidator.isSafeHttpsUrl(ep.episodeUrl)
             val progressKey = WatchPlaybackRequest.buildEpisodeProgressKey(itemId, ep.seasonNumber, ep.episodeNumber)
             val progress = progressMap[progressKey]
             val fraction = if (progress != null && progress.durationMs > 0L) {
@@ -1152,12 +1154,8 @@ private fun PlayerEpisodesSheetContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 68.dp)
-                    .clickable(enabled = hasDirectStream || fallbackHostUrl != null) {
-                        if (hasDirectStream) {
-                            onSelectEpisode(activeSeason, ep)
-                        } else if (fallbackHostUrl != null) {
-                            onOpenExternalUrl(fallbackHostUrl)
-                        }
+                    .clickable(enabled = hasAnyCandidate) {
+                        onSelectEpisode(activeSeason, ep)
                     }
                     .testTag("watch_player_episode_row_s${ep.seasonNumber}e${ep.episodeNumber}")
             ) {
@@ -1214,9 +1212,19 @@ private fun PlayerEpisodesSheetContent(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold
                                 )
+                                val statusLabel = when {
+                                    isPlayingNow -> "Now Playing"
+                                    progress?.completed == true -> "Watched"
+                                    progress != null && progress.positionMs > 10_000L -> "Resume"
+                                    else -> "Ready"
+                                }
                                 Text(
-                                    text = if (hasDirectStream) "Direct" else "Host Page",
-                                    color = if (hasDirectStream) Color(0xFF7EE787) else WatchColors.Gold,
+                                    text = statusLabel,
+                                    color = when {
+                                        isPlayingNow -> WatchColors.AccentRedGlow
+                                        progress?.completed == true -> Color(0xFF7EE787)
+                                        else -> WatchColors.TextSecondary
+                                    },
                                     style = MaterialTheme.typography.labelSmall
                                 )
                                 if (ep.durationMs > 0L) {
@@ -1236,14 +1244,7 @@ private fun PlayerEpisodesSheetContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (!hasDirectStream && fallbackHostUrl != null) {
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInBrowser,
-                                contentDescription = "Open in browser",
-                                tint = WatchColors.Gold,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else if (hasDirectStream) {
+                        if (hasAnyCandidate) {
                             Icon(
                                 imageVector = if (isPlayingNow) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlayingNow) "Currently playing" else "Play episode",

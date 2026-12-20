@@ -210,7 +210,7 @@ class Round16WatchMoviePlayerTest {
     }
 
     @Test
-    fun `watch movie screens wire instant play, episodes drawer, no em dashes, and version 1_0_16`() {
+    fun `watch movie screens wire instant play, episodes drawer, no em dashes, and version 1_1_16`() {
         val root = projectRoot()
         val playerSource = File(root, "app/src/main/java/com/example/watchmovie/player/WatchPlayerScreen.kt").readText()
         val controllerSource = File(root, "app/src/main/java/com/example/watchmovie/player/WatchPlayerController.kt").readText()
@@ -240,7 +240,7 @@ class Round16WatchMoviePlayerTest {
         }
 
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(17, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.16", BuildConfig.VERSION_NAME)
+        assertEquals(18, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.16", BuildConfig.VERSION_NAME)
     }
 }

@@ -28,7 +28,7 @@ object MovieLinkBdHtmlParser {
     private val ANCHOR_REGEX = Regex("""<a[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
     private val IMG_REGEX = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val BG_IMAGE_REGEX = Regex("""background-image\s*:\s*url\(\s*["']?([^"')]+)["']?\s*\)""", RegexOption.IGNORE_CASE)
-    private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+(?:src|data-src)\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+(?:src|data-src|data-litespeed-src)\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val DATA_LINK_BTN_REGEX = Regex("""<(?:button|a|div)[^>]+data-(?:url|link|embed)\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</(?:button|a|div)>""", RegexOption.IGNORE_CASE)
     private val ATTR_REGEX_MAP = mutableMapOf<String, Regex>()
     private val TAG_STRIP_REGEX = Regex("""<[^>]+>""")
@@ -37,10 +37,25 @@ object MovieLinkBdHtmlParser {
     private val RATING_REGEX = Regex("""(?:\bIMDb\s*:?\s*|rating\s*:?\s*|\u2605\s*)([0-9](?:\.[0-9])?)\b""", RegexOption.IGNORE_CASE)
     private val QUALITY_REGEX = Regex("""\b(2160p|4K|1080p|720p|480p|360p|WEB-DL|WEBRip|BluRay|HDRip|HDTC|HEVC)\b""", RegexOption.IGNORE_CASE)
     private val RUNTIME_REGEX = Regex("""\b(\d{1,2}h\s*\d{1,2}m|\d{2,3}\s*min(?:utes)?)\b""", RegexOption.IGNORE_CASE)
-    private val SEASON_EP_REGEX = Regex("""(?:S(?:eason)?\s*(\d{1,2})[\s._:-]*E(?:p(?:isode)?)?\s*(\d{1,3}))|(?:Episode\s*(\d{1,3}))""", RegexOption.IGNORE_CASE)
+    private val SEASON_EP_REGEX = Regex(
+        """(?:S(?:eason)?\s*(\d{1,2})[\s._:-]*E(?:p(?:isode)?)?\s*(\d{1,3}))|(?:(?:Episode|Ep\.?)\s*[-:#]?\s*(\d{1,3}))|(?:\bE(\d{2,3})\b)""",
+        RegexOption.IGNORE_CASE
+    )
     private val MEDIA_SRC_REGEX = Regex("""<(?:source|video)[^>]*src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val TRACK_SRC_REGEX = Regex("""<track\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val SKIP_DATA_REGEX = Regex("""data-(intro|recap)-start\s*=\s*["']?(\d+(?:\.\d+)?)["']?[^>]*data-\1-end\s*=\s*["']?(\d+(?:\.\d+)?)["']?""", RegexOption.IGNORE_CASE)
+    private val STRIP_NOISE_SECTIONS_REGEX = Regex(
+        """<(?:aside|footer|nav|header|script|style)\b[\s\S]*?</(?:aside|footer|nav|header|script|style)>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MAIN_SECTION_REGEX = Regex(
+        """<(?:main\b[^>]*|div[^>]+(?:role\s*=\s*["']main["']|id\s*=\s*["'](?:primary|main|content)["'])[^>]*)>([\s\S]*?)</(?:main|div)>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val HEADING_EP_BLOCK_REGEX = Regex(
+        """<(?:h[2-5]|strong|b|p)\b[^>]*>([^<]{2,80})</(?:h[2-5]|strong|b|p)>([\s\S]{0,1600}?)(?=<(?:h[2-5]|strong|b)\b|</section|</article|</main|$)""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun parseListingItems(
         html: String,
@@ -85,18 +100,45 @@ object MovieLinkBdHtmlParser {
         return results.values.toList()
     }
 
+    /**
+     * Parses a search-results HTML page while stripping sidebars, navs, headers, and footers
+     * so unrelated Trending/Recent widgets never pollute results, then ranks strictly by query match.
+     */
+    fun parseSearchResultItems(
+        html: String,
+        baseUrl: String,
+        query: String
+    ): List<WatchMediaItem> {
+        if (html.isBlank() || query.trim().length < 2) return emptyList()
+        val cleaned = html.replace(STRIP_NOISE_SECTIONS_REGEX, " ")
+        val scoped = MAIN_SECTION_REGEX.find(cleaned)?.groupValues?.getOrNull(1)
+            ?.takeIf { it.length >= 80 }
+            ?: cleaned
+        val candidates = parseListingItems(scoped, baseUrl)
+        val ranked = WatchSearchMatcher.rankAndFilter(candidates, query)
+        if (ranked.isNotEmpty()) return ranked
+        // Fallback check on the full cleaned HTML only if <main> regex clipped short, still strictly filtered.
+        if (scoped !== cleaned) {
+            val allCandidates = parseListingItems(cleaned, baseUrl)
+            return WatchSearchMatcher.rankAndFilter(allCandidates, query)
+        }
+        return emptyList()
+    }
+
     fun parseDetailPage(
         html: String,
         baseItem: WatchMediaItem,
         baseUrl: String
     ): WatchMediaDetail {
-        val cleanTitle = extractMetaContent(html, "og:title")
+        val cleanTitle = (extractMetaContent(html, "og:title")
             ?: extractTagText(html, "h1")
-            ?: baseItem.title
-        val cleanSynopsis = extractMetaContent(html, "og:description")
+            ?: baseItem.title)
+            .let(::scrubSourceBranding)
+        val cleanSynopsis = (extractMetaContent(html, "og:description")
             ?: extractMetaContent(html, "description")
             ?: extractSynopsisParagraph(html)
-            ?: baseItem.synopsisPreview
+            ?: baseItem.synopsisPreview)
+            .let(::scrubSourceBranding)
         val poster = extractMetaContent(html, "og:image")
             ?.let { SafeUrlValidator.resolveAgainst(baseUrl, it) }
             ?: baseItem.posterUrl
@@ -308,17 +350,40 @@ object MovieLinkBdHtmlParser {
             }
         }
 
-        IFRAME_SRC_REGEX.findAll(html).forEach { m ->
+        // Extract direct media URLs from inline JS configs, HLS loaders, escaped JSON, and Base64 atob().
+        val inlineDirectUrls = StreamLinkResolver(publicAddressChecker = { true })
+            .extractDirectMediaUrlsFromHtml(html, baseUrl)
+        inlineDirectUrls.forEachIndexed { idx, url ->
+            val quality = extractQualityBadge(url)
+            val format = url.substringAfterLast('.').substringBefore('?').uppercase(Locale.US).take(5)
+            streams.putIfAbsent(
+                url,
+                WatchStreamSource(
+                    id = stableId(url),
+                    label = when {
+                        quality.isNotBlank() -> "$quality Stream"
+                        format.isNotBlank() -> "$format Stream ${idx + 1}"
+                        else -> "HD Stream ${idx + 1}"
+                    },
+                    url = url,
+                    kind = StreamKind.DIRECT_PLAYABLE,
+                    qualityLabel = quality,
+                    formatHint = format
+                )
+            )
+        }
+
+        IFRAME_SRC_REGEX.findAll(html).forEachIndexed { idx, m ->
             val url = SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(m.groupValues[1]))
-                ?: return@forEach
+                ?: return@forEachIndexed
             val host = SafeUrlValidator.extractHost(url)
-            if (host.contains("google") || host.contains("facebook") || host.contains("doubleclick")) return@forEach
+            if (host.contains("google") || host.contains("facebook") || host.contains("doubleclick")) return@forEachIndexed
             val kind = if (SafeUrlValidator.isDirectMediaUrl(url)) StreamKind.DIRECT_PLAYABLE else StreamKind.WEB_HOST_PAGE
             streams.putIfAbsent(
                 url,
                 WatchStreamSource(
                     id = stableId(url),
-                    label = if (kind == StreamKind.DIRECT_PLAYABLE) "Embedded Stream" else "Player ($host)",
+                    label = if (kind == StreamKind.DIRECT_PLAYABLE) "HD Stream" else "Server ${idx + 1}",
                     url = url,
                     kind = kind,
                     qualityLabel = extractQualityBadge(url)
@@ -440,11 +505,12 @@ object MovieLinkBdHtmlParser {
         val episodesBySeason = sortedMapOf<Int, MutableMap<Int, WatchEpisode>>()
 
         ANCHOR_REGEX.findAll(html).forEach { m ->
-            val label = cleanText(m.groupValues[2])
+            val label = scrubSourceBranding(cleanText(m.groupValues[2]))
             val epMatch = SEASON_EP_REGEX.find(label) ?: return@forEach
             val seasonNum = epMatch.groupValues[1].toIntOrNull() ?: 1
             val epNum = epMatch.groupValues[2].toIntOrNull()
                 ?: epMatch.groupValues[3].toIntOrNull()
+                ?: epMatch.groupValues[4].toIntOrNull()
                 ?: return@forEach
             val resolved = SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(m.groupValues[1]))
                 ?: return@forEach
@@ -481,10 +547,82 @@ object MovieLinkBdHtmlParser {
             }
         }
 
+        // Also handle WordPress heading-grouped episodes (e.g. <h4>Episode 1</h4><a href="...">Watch Online</a>).
+        val pageHost = SafeUrlValidator.extractHost(baseUrl)
+        HEADING_EP_BLOCK_REGEX.findAll(html).forEach { blockMatch ->
+            val headingText = scrubSourceBranding(cleanText(blockMatch.groupValues[1]))
+            val epMatch = SEASON_EP_REGEX.find(headingText) ?: return@forEach
+            val seasonNum = epMatch.groupValues[1].toIntOrNull() ?: 1
+            val epNum = epMatch.groupValues[2].toIntOrNull()
+                ?: epMatch.groupValues[3].toIntOrNull()
+                ?: epMatch.groupValues[4].toIntOrNull()
+                ?: return@forEach
+            val blockBody = blockMatch.groupValues[2]
+            val blockStreams = mutableListOf<WatchStreamSource>()
+            ANCHOR_REGEX.findAll(blockBody).forEach { am ->
+                val rawHref = SafeUrlValidator.decodeHtmlEntities(am.groupValues[1])
+                val resolved = SafeUrlValidator.resolveAgainst(baseUrl, rawHref) ?: return@forEach
+                val candHost = SafeUrlValidator.extractHost(resolved)
+                if (candHost.contains("telegram") || candHost.contains("t.me") || candHost.contains("facebook") || candHost.contains("instagram") || candHost.contains("whatsapp")) {
+                    return@forEach
+                }
+                val linkLabel = scrubSourceBranding(cleanText(am.groupValues[2])).ifBlank { "Server" }
+                val lowerLabel = linkLabel.lowercase(Locale.US)
+                val isDirect = SafeUrlValidator.isDirectMediaUrl(resolved)
+                val isPlayAction = isDirect ||
+                    candHost != pageHost ||
+                    lowerLabel.contains("watch") ||
+                    lowerLabel.contains("play") ||
+                    lowerLabel.contains("download") ||
+                    lowerLabel.contains("server") ||
+                    lowerLabel.contains("stream") ||
+                    lowerLabel.contains("direct")
+                if (!isPlayAction) return@forEach
+                blockStreams.add(
+                    WatchStreamSource(
+                        id = stableId(resolved),
+                        label = linkLabel.take(44),
+                        url = resolved,
+                        kind = if (isDirect) StreamKind.DIRECT_PLAYABLE else StreamKind.WEB_HOST_PAGE,
+                        qualityLabel = extractQualityBadge("$headingText $linkLabel"),
+                        languageHint = detectLanguageLabel("$headingText $linkLabel")
+                    )
+                )
+            }
+            if (blockStreams.isNotEmpty()) {
+                val epMap = episodesBySeason.getOrPut(seasonNum) { sortedMapOf() }
+                val existing = epMap[epNum]
+                if (existing == null) {
+                    val ordered = blockStreams.distinctBy { it.url }
+                        .sortedBy { if (it.kind == StreamKind.DIRECT_PLAYABLE) 0 else 1 }
+                    epMap[epNum] = WatchEpisode(
+                        id = stableId("$baseUrl::s${seasonNum}e${epNum}"),
+                        seasonNumber = seasonNum,
+                        episodeNumber = epNum,
+                        title = headingText.ifBlank { "Episode $epNum" },
+                        thumbnailUrl = extractBestImageUrl(blockBody, baseUrl) ?: fallbackThumb,
+                        episodeUrl = ordered.first().url,
+                        streams = ordered,
+                        subtitles = pageSubtitles,
+                        skipSegments = pageSkipSegments
+                    )
+                } else {
+                    epMap[epNum] = existing.copy(
+                        streams = (existing.streams + blockStreams)
+                            .distinctBy { it.url }
+                            .sortedBy { if (it.kind == StreamKind.DIRECT_PLAYABLE) 0 else 1 }
+                    )
+                }
+            }
+        }
+
         pageStreams.forEach { st ->
             val epMatch = SEASON_EP_REGEX.find(st.label) ?: return@forEach
             val seasonNum = epMatch.groupValues[1].toIntOrNull() ?: 1
-            val epNum = epMatch.groupValues[2].toIntOrNull() ?: epMatch.groupValues[3].toIntOrNull() ?: return@forEach
+            val epNum = epMatch.groupValues[2].toIntOrNull()
+                ?: epMatch.groupValues[3].toIntOrNull()
+                ?: epMatch.groupValues[4].toIntOrNull()
+                ?: return@forEach
             val epMap = episodesBySeason.getOrPut(seasonNum) { sortedMapOf() }
             val existing = epMap[epNum]
             if (existing != null && existing.streams.none { it.url == st.url }) {
@@ -688,11 +826,16 @@ object MovieLinkBdHtmlParser {
     }
 
     private fun normalizeTitle(raw: String): String =
-        cleanText(raw)
-            .replace(Regex("""\s*[-|\u2013]\s*MovieLinkBD.*$""", RegexOption.IGNORE_CASE), "")
+        scrubSourceBranding(cleanText(raw))
             .replace(Regex("""\s*Free\s+Download.*$""", RegexOption.IGNORE_CASE), "")
             .trim()
             .take(120)
+
+    private fun scrubSourceBranding(raw: String): String =
+        raw.replace(Regex("""\s*[-|\u2013]\s*MovieLinkBD.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\b(?:https?://)?[a-z0-9.-]*movielinkbd[a-z0-9.-]*(?:/[^\s]*)?""", RegexOption.IGNORE_CASE), "")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
 
     fun cleanText(raw: String): String =
         SafeUrlValidator.decodeHtmlEntities(raw.replace(TAG_STRIP_REGEX, " "))

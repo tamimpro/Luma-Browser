@@ -21,8 +21,10 @@ import com.example.watchmovie.model.WatchSeason
 import com.example.watchmovie.model.WatchStreamSource
 import com.example.watchmovie.source.MovieLinkBdSource
 import com.example.watchmovie.source.MovieSource
+import com.example.watchmovie.source.ResolvedMediaStream
 import com.example.watchmovie.source.SafeUrlValidator
 import com.example.watchmovie.data.toMediaItem
+import com.example.watchmovie.source.WatchSearchMatcher
 import com.example.watchmovie.source.WatchSourceException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -91,7 +93,7 @@ fun selectInitialPlaybackTarget(detail: WatchMediaDetail): InitialPlaybackTarget
             )
         } else {
             InitialPlaybackTarget.FallbackToDetail(
-                "${firstEpisode.codeLabel} opens an external host page. Choose an episode or link from Details."
+                "${firstEpisode.codeLabel} stream is temporarily unavailable. Please retry or pick another episode."
             )
         }
     }
@@ -100,7 +102,7 @@ fun selectInitialPlaybackTarget(detail: WatchMediaDetail): InitialPlaybackTarget
         InitialPlaybackTarget.Movie(movieStream)
     } else {
         InitialPlaybackTarget.FallbackToDetail(
-            "No direct stream found on this page. Pick a host link below or open it in the browser."
+            "Unable to start playback right now. Please try again shortly."
         )
     }
 }
@@ -162,6 +164,9 @@ class WatchMovieViewModel(
     private val _isResolvingPlayback = MutableStateFlow(false)
     val isResolvingPlayback: StateFlow<Boolean> = _isResolvingPlayback.asStateFlow()
 
+    private val _isSwitchingEpisode = MutableStateFlow(false)
+    val isSwitchingEpisode: StateFlow<Boolean> = _isSwitchingEpisode.asStateFlow()
+
     private val _resolvingPlaybackTitle = MutableStateFlow<String?>(null)
     val resolvingPlaybackTitle: StateFlow<String?> = _resolvingPlaybackTitle.asStateFlow()
 
@@ -186,8 +191,12 @@ class WatchMovieViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var searchJob: Job? = null
+    private var searchRequestToken: Long = 0L
     private var detailJob: Job? = null
+    private var episodeSwitchJob: Job? = null
+    private var preResolveJob: Job? = null
     private var resolveRequestToken: Long = 0L
+    private val resolvedStreamCache = LinkedHashMap<String, ResolvedMediaStream>()
     private var currentDetailProgressFlow: MutableStateFlow<Map<String, MovieProgressEntity>> = MutableStateFlow(emptyMap())
     val detailEpisodeProgress: StateFlow<Map<String, MovieProgressEntity>> = currentDetailProgressFlow.asStateFlow()
     private var progressObserverJob: Job? = null
@@ -217,7 +226,7 @@ class WatchMovieViewModel(
                     val status = (err as? WatchSourceException)?.resolutionStatus
                         ?: DomainResolutionStatus.Unavailable(
                             entryUrl = source.entryUrl,
-                            reason = err.message ?: "Unable to connect to movie source."
+                            reason = err.message ?: "Unable to load movies right now."
                         )
                     _resolutionStatus.value = status
                     _catalogError.value = err.message ?: "Unable to load movie library right now."
@@ -298,6 +307,7 @@ class WatchMovieViewModel(
     ) {
         observeItemProgress(item.id)
         detailJob?.cancel()
+        preResolveJob?.cancel()
         val token = ++resolveRequestToken
         _isResolvingPlayback.value = true
         _resolvingPlaybackTitle.value = item.title
@@ -312,52 +322,67 @@ class WatchMovieViewModel(
                         _detailState.value = detail
                         _detailError.value = null
                         val orderedSeasons = normalizeSeasons(detail.seasons)
-                        if (resumeSeasonNumber != null && resumeEpisodeNumber != null && orderedSeasons.isNotEmpty()) {
-                            val match = orderedSeasons.firstNotNullOfOrNull { s ->
-                                s.episodes.firstOrNull {
-                                    it.seasonNumber == resumeSeasonNumber && it.episodeNumber == resumeEpisodeNumber
-                                }?.let { ep -> s to ep }
-                            }
-                            if (match != null) {
-                                val epStream = findFirstDirectStream(match.second.streams)
-                                if (epStream != null) {
-                                    playItem(
-                                        item = detail.item,
-                                        stream = epStream,
-                                        season = match.first,
-                                        episode = match.second,
-                                        allSeasons = orderedSeasons,
-                                        detail = detail
-                                    )
-                                    return@fold
+                        if (orderedSeasons.isNotEmpty()) {
+                            val targetPair = if (resumeSeasonNumber != null && resumeEpisodeNumber != null) {
+                                orderedSeasons.firstNotNullOfOrNull { s ->
+                                    s.episodes.firstOrNull {
+                                        it.seasonNumber == resumeSeasonNumber && it.episodeNumber == resumeEpisodeNumber
+                                    }?.let { ep -> s to ep }
                                 }
-                            }
-                        }
-                        when (val target = selectInitialPlaybackTarget(detail)) {
-                            is InitialPlaybackTarget.Movie -> {
-                                playItem(detail.item, target.stream, detail = detail)
-                            }
-                            is InitialPlaybackTarget.SeriesEpisode -> {
+                            } else {
+                                null
+                            } ?: (orderedSeasons.first() to orderedSeasons.first().episodes.first())
+
+                            val (targetSeason, targetEp) = targetPair
+                            val resolvedEp = resolveEpisodeStream(detail.item.id, detail.item.detailUrl, targetEp)
+                            if (token != resolveRequestToken) return@fold
+                            if (resolvedEp != null) {
+                                val updatedSeasons = applyResolvedStreamToSeason(orderedSeasons, targetEp, resolvedEp.stream)
+                                _detailState.value = detail.copy(seasons = updatedSeasons)
                                 playItem(
                                     item = detail.item,
-                                    stream = target.stream,
-                                    season = target.season,
-                                    episode = target.episode,
-                                    allSeasons = target.allSeasons,
-                                    detail = detail
+                                    stream = resolvedEp.stream,
+                                    season = updatedSeasons.firstOrNull { it.seasonNumber == targetSeason.seasonNumber } ?: targetSeason,
+                                    episode = targetEp.copy(
+                                        streams = (listOf(resolvedEp.stream) + targetEp.streams).distinctBy { it.url },
+                                        subtitles = (targetEp.subtitles + resolvedEp.subtitles).distinctBy { it.url }
+                                    ),
+                                    allSeasons = updatedSeasons,
+                                    detail = detail.copy(seasons = updatedSeasons)
                                 )
+                                return@fold
                             }
-                            is InitialPlaybackTarget.FallbackToDetail -> {
-                                backStack.add(_route.value)
-                                _route.value = WatchMovieRoute.Detail(detail.item)
-                                _statusToast.value = target.reason
-                            }
+                            backStack.add(_route.value)
+                            _route.value = WatchMovieRoute.Detail(detail.item)
+                            _statusToast.value = "${targetEp.codeLabel} could not start right now. Try another episode or retry."
+                            return@fold
+                        }
+
+                        // Movie path: use direct stream if present, otherwise resolve intermediate links automatically.
+                        val directMovie = findFirstDirectStream(detail.directPlayableStreams)
+                        if (directMovie != null) {
+                            playItem(detail.item, directMovie, detail = detail)
+                            return@fold
+                        }
+                        val resolvedMovie = source.resolvePlayableStream(detail.streams, pageReferer = detail.item.detailUrl)
+                        if (token != resolveRequestToken) return@fold
+                        if (resolvedMovie != null) {
+                            val updatedDetail = detail.copy(
+                                streams = (listOf(resolvedMovie.stream) + detail.streams).distinctBy { it.url },
+                                subtitles = (detail.subtitles + resolvedMovie.subtitles).distinctBy { it.url }
+                            )
+                            _detailState.value = updatedDetail
+                            playItem(detail.item, resolvedMovie.stream, detail = updatedDetail)
+                        } else {
+                            backStack.add(_route.value)
+                            _route.value = WatchMovieRoute.Detail(detail.item)
+                            _statusToast.value = "Playback stream is temporarily unavailable. Please try again."
                         }
                     },
                     onFailure = { err ->
                         backStack.add(_route.value)
                         _route.value = WatchMovieRoute.Detail(item)
-                        val msg = err.message ?: "Could not load stream details for this title."
+                        val msg = err.message ?: "Could not load this title right now."
                         _detailError.value = msg
                         _statusToast.value = msg
                     }
@@ -378,8 +403,75 @@ class WatchMovieViewModel(
         resolveRequestToken++
         detailJob?.cancel()
         detailJob = null
+        episodeSwitchJob?.cancel()
+        episodeSwitchJob = null
         _isResolvingPlayback.value = false
+        _isSwitchingEpisode.value = false
         _resolvingPlaybackTitle.value = null
+    }
+
+    private suspend fun resolveEpisodeStream(
+        itemId: String,
+        detailReferer: String,
+        episode: WatchEpisode
+    ): ResolvedMediaStream? {
+        val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(itemId, episode.seasonNumber, episode.episodeNumber)
+        resolvedStreamCache[cacheKey]?.let { return it }
+        val direct = findFirstDirectStream(episode.streams)
+        if (direct != null) {
+            return ResolvedMediaStream(direct).also { cacheResolvedStream(cacheKey, it) }
+        }
+        val candidates = episode.streams.ifEmpty {
+            if (SafeUrlValidator.isSafeHttpsUrl(episode.episodeUrl)) {
+                listOf(
+                    WatchStreamSource(
+                        id = episode.id,
+                        label = episode.title,
+                        url = episode.episodeUrl,
+                        kind = StreamKind.WEB_HOST_PAGE
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val resolved = source.resolvePlayableStream(candidates, pageReferer = detailReferer)
+        if (resolved != null) cacheResolvedStream(cacheKey, resolved)
+        return resolved
+    }
+
+    private fun cacheResolvedStream(key: String, resolved: ResolvedMediaStream) {
+        synchronized(resolvedStreamCache) {
+            if (resolvedStreamCache.size > 48) {
+                val oldest = resolvedStreamCache.keys.firstOrNull()
+                if (oldest != null) resolvedStreamCache.remove(oldest)
+            }
+            resolvedStreamCache[key] = resolved
+        }
+    }
+
+    private fun applyResolvedStreamToSeason(
+        seasons: List<WatchSeason>,
+        targetEp: WatchEpisode,
+        stream: WatchStreamSource
+    ): List<WatchSeason> = seasons.map { season ->
+        if (season.seasonNumber != targetEp.seasonNumber) season
+        else season.copy(
+            episodes = season.episodes.map { ep ->
+                if (ep.episodeNumber != targetEp.episodeNumber) ep
+                else ep.copy(streams = (listOf(stream) + ep.streams).distinctBy { it.url })
+            }
+        )
+    }
+
+    private fun preResolveNextEpisode(current: WatchPlaybackRequest) {
+        preResolveJob?.cancel()
+        val (_, nextEp) = resolveAdjacentEpisode(current.allSeasons, current.episode, +1) ?: return
+        val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(current.item.id, nextEp.seasonNumber, nextEp.episodeNumber)
+        if (resolvedStreamCache.containsKey(cacheKey) || findFirstDirectStream(nextEp.streams) != null) return
+        preResolveJob = viewModelScope.launch {
+            resolveEpisodeStream(current.item.id, current.item.detailUrl, nextEp)
+        }
     }
 
     private fun observeItemProgress(itemId: String) {
@@ -400,7 +492,7 @@ class WatchMovieViewModel(
         detail: WatchMediaDetail? = _detailState.value
     ) {
         if (stream.kind != StreamKind.DIRECT_PLAYABLE || !SafeUrlValidator.isSafeHttpsUrl(stream.url)) {
-            _statusToast.value = "This link opens an external host page. Use Open in Browser or paste a direct stream URL."
+            resolveAndPlayStream(item, stream, season, episode, allSeasons, detail)
             return
         }
         viewModelScope.launch {
@@ -411,6 +503,7 @@ class WatchMovieViewModel(
             }
             val saved = repository.findProgress(progressKey)
             val startPos = if (saved != null && !saved.completed) saved.positionMs else 0L
+            val normalizedSeasons = normalizeSeasons(allSeasons.ifEmpty { detail?.seasons.orEmpty() })
             val req = WatchPlaybackRequest(
                 item = item,
                 stream = stream,
@@ -419,10 +512,65 @@ class WatchMovieViewModel(
                 episode = episode,
                 startPositionMs = startPos,
                 skipSegments = episode?.skipSegments?.ifEmpty { detail?.skipSegments.orEmpty() } ?: detail?.skipSegments.orEmpty(),
-                allSeasons = allSeasons.ifEmpty { detail?.seasons.orEmpty() }
+                allSeasons = normalizedSeasons
             )
             backStack.add(_route.value)
             _route.value = WatchMovieRoute.Player(req)
+            if (episode != null) preResolveNextEpisode(req)
+        }
+    }
+
+    private fun resolveAndPlayStream(
+        item: WatchMediaItem,
+        stream: WatchStreamSource,
+        season: WatchSeason?,
+        episode: WatchEpisode?,
+        allSeasons: List<WatchSeason>,
+        detail: WatchMediaDetail?
+    ) {
+        detailJob?.cancel()
+        val token = ++resolveRequestToken
+        _isResolvingPlayback.value = true
+        _resolvingPlaybackTitle.value = episode?.let { "${item.title} ${it.codeLabel}" } ?: item.title
+        detailJob = viewModelScope.launch {
+            try {
+                val candidates = if (episode != null) {
+                    (listOf(stream) + episode.streams).distinctBy { it.url }
+                } else {
+                    (listOf(stream) + detail?.streams.orEmpty()).distinctBy { it.url }
+                }
+                val resolved = source.resolvePlayableStream(candidates, pageReferer = item.detailUrl)
+                if (token != resolveRequestToken) return@launch
+                if (resolved != null) {
+                    val updatedDetail = detail?.let { d ->
+                        d.copy(
+                            streams = (listOf(resolved.stream) + d.streams).distinctBy { it.url },
+                            subtitles = (d.subtitles + resolved.subtitles).distinctBy { it.url }
+                        )
+                    }
+                    if (updatedDetail != null) _detailState.value = updatedDetail
+                    playItem(
+                        item = item,
+                        stream = resolved.stream,
+                        season = season,
+                        episode = episode?.copy(
+                            streams = (listOf(resolved.stream) + episode.streams).distinctBy { it.url },
+                            subtitles = (episode.subtitles + resolved.subtitles).distinctBy { it.url }
+                        ),
+                        allSeasons = allSeasons,
+                        detail = updatedDetail
+                    )
+                } else {
+                    _statusToast.value = "Playback stream is temporarily unavailable. Please try again."
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } finally {
+                if (token == resolveRequestToken) {
+                    _isResolvingPlayback.value = false
+                    _resolvingPlaybackTitle.value = null
+                }
+            }
         }
     }
 
@@ -451,11 +599,7 @@ class WatchMovieViewModel(
 
     fun selectEpisodeFromPlayer(season: WatchSeason, episode: WatchEpisode): Boolean {
         val current = (_route.value as? WatchMovieRoute.Player)?.request ?: return false
-        val playable = findFirstDirectStream(episode.streams) ?: run {
-            _statusToast.value = "${episode.codeLabel} opens an external host page. Open it in the browser from the Episodes list."
-            return false
-        }
-        switchPlayerEpisodeInPlace(current, season, episode, playable)
+        resolveAndSwitchEpisodeInPlace(current, season, episode)
         return true
     }
 
@@ -466,20 +610,52 @@ class WatchMovieViewModel(
             currentEpisode = current.episode,
             offset = offset
         ) ?: return false
-        val playable = findFirstDirectStream(targetEp.streams)
-            ?: run {
-                _statusToast.value = "${targetEp.codeLabel} does not have a direct stream URL; open it from Details."
-                return false
-            }
-        switchPlayerEpisodeInPlace(current, targetSeason, targetEp, playable)
+        resolveAndSwitchEpisodeInPlace(current, targetSeason, targetEp)
         return true
+    }
+
+    private fun resolveAndSwitchEpisodeInPlace(
+        current: WatchPlaybackRequest,
+        targetSeason: WatchSeason,
+        targetEp: WatchEpisode
+    ) {
+        episodeSwitchJob?.cancel()
+        val fastDirect = findFirstDirectStream(targetEp.streams)
+        if (fastDirect != null) {
+            switchPlayerEpisodeInPlace(current, targetSeason, targetEp, ResolvedMediaStream(fastDirect))
+            return
+        }
+        val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(
+            current.item.id,
+            targetEp.seasonNumber,
+            targetEp.episodeNumber
+        )
+        resolvedStreamCache[cacheKey]?.let { cached ->
+            switchPlayerEpisodeInPlace(current, targetSeason, targetEp, cached)
+            return
+        }
+        _isSwitchingEpisode.value = true
+        episodeSwitchJob = viewModelScope.launch {
+            try {
+                val resolved = resolveEpisodeStream(current.item.id, current.item.detailUrl, targetEp)
+                if (resolved != null) {
+                    switchPlayerEpisodeInPlace(current, targetSeason, targetEp, resolved)
+                } else {
+                    _statusToast.value = "${targetEp.codeLabel} is temporarily unavailable. Please try another episode."
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } finally {
+                _isSwitchingEpisode.value = false
+            }
+        }
     }
 
     private fun switchPlayerEpisodeInPlace(
         current: WatchPlaybackRequest,
         targetSeason: WatchSeason,
         targetEp: WatchEpisode,
-        playable: WatchStreamSource
+        resolved: ResolvedMediaStream
     ) {
         viewModelScope.launch {
             val key = WatchPlaybackRequest.buildEpisodeProgressKey(
@@ -489,16 +665,21 @@ class WatchMovieViewModel(
             )
             val saved = repository.findProgress(key)
             val resumeMs = if (saved != null && !saved.completed) saved.positionMs else 0L
-            _route.value = WatchMovieRoute.Player(
-                current.copy(
-                    stream = playable,
-                    season = targetSeason,
-                    episode = targetEp,
-                    startPositionMs = resumeMs,
-                    subtitles = targetEp.subtitles.ifEmpty { current.subtitles },
-                    skipSegments = targetEp.skipSegments
-                )
+            val updatedSeasons = applyResolvedStreamToSeason(current.allSeasons, targetEp, resolved.stream)
+            val nextReq = current.copy(
+                stream = resolved.stream,
+                season = updatedSeasons.firstOrNull { it.seasonNumber == targetSeason.seasonNumber } ?: targetSeason,
+                episode = targetEp.copy(
+                    streams = (listOf(resolved.stream) + targetEp.streams).distinctBy { it.url },
+                    subtitles = (targetEp.subtitles + resolved.subtitles).distinctBy { it.url }
+                ),
+                startPositionMs = resumeMs,
+                subtitles = (targetEp.subtitles + resolved.subtitles).ifEmpty { current.subtitles },
+                skipSegments = targetEp.skipSegments,
+                allSeasons = updatedSeasons
             )
+            _route.value = WatchMovieRoute.Player(nextReq)
+            preResolveNextEpisode(nextReq)
         }
     }
 
@@ -510,7 +691,11 @@ class WatchMovieViewModel(
     fun hasDirectPlayableNextEpisode(): Boolean {
         val current = (_route.value as? WatchMovieRoute.Player)?.request ?: return false
         val (_, nextEp) = resolveAdjacentEpisode(current.allSeasons, current.episode, +1) ?: return false
-        return findFirstDirectStream(nextEp.streams) != null
+        val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(current.item.id, nextEp.seasonNumber, nextEp.episodeNumber)
+        return findFirstDirectStream(nextEp.streams) != null ||
+            resolvedStreamCache.containsKey(cacheKey) ||
+            nextEp.streams.isNotEmpty() ||
+            SafeUrlValidator.isSafeHttpsUrl(nextEp.episodeUrl)
     }
 
     fun onPlayerProgressTick(
@@ -561,25 +746,32 @@ class WatchMovieViewModel(
 
     fun onSearchQueryChanged(query: String) {
         val localSuggestions = buildSuggestions(query)
+        val localRanked = if (query.trim().length >= 2) {
+            WatchSearchMatcher.rankAndFilter(_catalog.value?.allItems.orEmpty(), query)
+        } else {
+            emptyList()
+        }
         _searchState.value = _searchState.value.copy(
             query = query,
             suggestions = localSuggestions,
+            remoteResults = localRanked,
             errorMessage = null
         )
         searchJob?.cancel()
         if (query.trim().length < 2) {
+            searchRequestToken++
             _searchState.value = _searchState.value.copy(isSearching = false, remoteResults = emptyList())
             return
         }
         searchJob = viewModelScope.launch {
-            delay(420L)
+            delay(360L)
             executeSearch(query)
         }
     }
 
     fun submitSearch(query: String = _searchState.value.query) {
         val clean = query.trim()
-        if (clean.isBlank()) return
+        if (clean.length < 2) return
         repository.preferences.addRecentSearch(clean)
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
@@ -588,20 +780,29 @@ class WatchMovieViewModel(
     }
 
     private suspend fun executeSearch(query: String) {
-        _searchState.value = _searchState.value.copy(isSearching = true, errorMessage = null)
+        val token = ++searchRequestToken
+        val localMatches = WatchSearchMatcher.rankAndFilter(_catalog.value?.allItems.orEmpty(), query)
+        _searchState.value = _searchState.value.copy(
+            isSearching = true,
+            remoteResults = localMatches,
+            errorMessage = null
+        )
         val res = source.search(query)
+        if (token != searchRequestToken) return
         res.fold(
-            onSuccess = { list ->
+            onSuccess = { remoteList ->
+                val merged = WatchSearchMatcher.rankAndFilter(remoteList + localMatches, query)
                 _searchState.value = _searchState.value.copy(
                     isSearching = false,
-                    remoteResults = list,
+                    remoteResults = merged,
                     errorMessage = null
                 )
             },
             onFailure = { err ->
                 _searchState.value = _searchState.value.copy(
                     isSearching = false,
-                    errorMessage = err.message ?: "Search unavailable right now."
+                    remoteResults = localMatches,
+                    errorMessage = if (localMatches.isEmpty()) err.message ?: "Search unavailable right now." else null
                 )
             }
         )

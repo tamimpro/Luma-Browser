@@ -25,6 +25,7 @@ import com.example.watchmovie.model.WatchPlayerTrackOption
 import com.example.watchmovie.model.WatchSkipSegment
 import com.example.watchmovie.model.WatchSubtitleSource
 import com.example.watchmovie.source.SafeUrlValidator
+import com.example.watchmovie.source.StreamLinkResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,6 +72,7 @@ class WatchPlayerController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val trackSelector = DefaultTrackSelector(appContext)
+    private val httpFactory: DefaultHttpDataSource.Factory
     val exoPlayer: ExoPlayer
 
     private val _uiState = MutableStateFlow(WatchPlayerUiState())
@@ -95,11 +97,11 @@ class WatchPlayerController(
             .build()
         trackSelector.parameters = params
 
-        val httpFactory = DefaultHttpDataSource.Factory()
+        httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(false)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(15_000)
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14; Mobile) LumaBrowser/1.0")
+            .setUserAgent(StreamLinkResolver.USER_AGENT)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 60_000, 2_500, 5_000)
@@ -200,6 +202,7 @@ class WatchPlayerController(
             .build()
         trackSelector.parameters = updatedParams
 
+        applyStreamHeaders(request.stream.headers)
         val mediaItem = buildMediaItem(request.stream.url, request.subtitles)
         exoPlayer.setPlaybackSpeed(prefs.rememberedPlaybackSpeed)
         exoPlayer.setMediaItem(mediaItem, request.startPositionMs.coerceAtLeast(0L))
@@ -312,6 +315,7 @@ class WatchPlayerController(
 
     fun retryFromCurrentPosition() {
         val req = currentRequest ?: return
+        applyStreamHeaders(req.stream.headers)
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(req.startPositionMs)
         _uiState.value = _uiState.value.copy(
             errorMessage = null,
@@ -321,6 +325,14 @@ class WatchPlayerController(
         exoPlayer.setMediaItem(buildMediaItem(req.stream.url, req.subtitles), resumePos)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
+    }
+
+    private fun applyStreamHeaders(rawHeaders: Map<String, String>) {
+        val safeHeaders = rawHeaders.filter { (key, value) ->
+            val k = key.trim().lowercase()
+            (k == "referer" || k == "origin") && SafeUrlValidator.isSafeHttpsUrl(value)
+        }
+        httpFactory.setDefaultRequestProperties(safeHeaders)
     }
 
     fun saveProgressNow() {

@@ -28,9 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocalMovies
-import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -351,7 +349,6 @@ fun ShimmerBox(modifier: Modifier = Modifier) {
 fun SourceStatusBanner(
     status: DomainResolutionStatus,
     onRetry: () -> Unit,
-    onOpenInBrowser: (String) -> Unit,
     onOpenDirectUrl: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -362,12 +359,7 @@ fun SourceStatusBanner(
             .fillMaxWidth()
             .border(
                 1.dp,
-                when (status) {
-                    is DomainResolutionStatus.Resolved -> WatchColors.SuccessGreen.copy(alpha = 0.4f)
-                    is DomainResolutionStatus.ChallengeRequired,
-                    is DomainResolutionStatus.Unavailable -> WatchColors.AccentRed.copy(alpha = 0.55f)
-                    else -> WatchColors.Outline
-                },
+                WatchColors.AccentRed.copy(alpha = 0.55f),
                 RoundedCornerShape(14.dp)
             )
             .testTag("watch_source_status_banner")
@@ -379,28 +371,16 @@ fun SourceStatusBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = when (status) {
-                        is DomainResolutionStatus.Resolved -> Icons.Rounded.Public
-                        is DomainResolutionStatus.ChallengeRequired,
-                        is DomainResolutionStatus.Unavailable -> Icons.Rounded.WarningAmber
-                        else -> Icons.Rounded.Refresh
-                    },
+                    imageVector = Icons.Rounded.WarningAmber,
                     contentDescription = null,
-                    tint = when (status) {
-                        is DomainResolutionStatus.Resolved -> WatchColors.SuccessGreen
-                        is DomainResolutionStatus.ChallengeRequired,
-                        is DomainResolutionStatus.Unavailable -> WatchColors.AccentRedGlow
-                        else -> WatchColors.TextSecondary
-                    },
+                    tint = WatchColors.AccentRedGlow,
                     modifier = Modifier.size(18.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     val headline = when (status) {
-                        DomainResolutionStatus.Idle,
-                        DomainResolutionStatus.Resolving -> "Checking movielinkbd.com for current domain..."
-                        is DomainResolutionStatus.Resolved -> "Live source: ${status.host}"
-                        is DomainResolutionStatus.ChallengeRequired -> "Verification needed"
-                        is DomainResolutionStatus.Unavailable -> "Source currently unreachable"
+                        is DomainResolutionStatus.ChallengeRequired -> "Catalog temporarily unavailable"
+                        is DomainResolutionStatus.Unavailable -> "Unable to load movies right now"
+                        else -> "Checking catalog..."
                     }
                     Text(
                         text = headline,
@@ -411,14 +391,9 @@ fun SourceStatusBanner(
                         overflow = TextOverflow.Ellipsis
                     )
                     val detail = when (status) {
-                        is DomainResolutionStatus.Resolved -> if (status.redirectedFromEntry) {
-                            "Dynamically resolved from movielinkbd.com"
-                        } else {
-                            "Verified directly from movielinkbd.com"
-                        }
                         is DomainResolutionStatus.ChallengeRequired -> status.reason
                         is DomainResolutionStatus.Unavailable -> status.reason
-                        else -> "No temporary domains are hardcoded."
+                        else -> "Check your connection and try again."
                     }
                     Text(
                         text = detail,
@@ -432,7 +407,7 @@ fun SourceStatusBanner(
                     onClick = onRetry,
                     modifier = Modifier.testTag("watch_source_refresh_button")
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh source domain", tint = Color.White)
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Retry loading catalog", tint = Color.White)
                 }
             }
             if (status is DomainResolutionStatus.ChallengeRequired || status is DomainResolutionStatus.Unavailable) {
@@ -441,19 +416,15 @@ fun SourceStatusBanner(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val browserUrl = when (status) {
-                        is DomainResolutionStatus.ChallengeRequired -> status.targetUrl
-                        is DomainResolutionStatus.Unavailable -> status.cachedBaseUrl ?: status.entryUrl
-                    }
                     OutlinedButton(
-                        onClick = { onOpenInBrowser(browserUrl) },
+                        onClick = onRetry,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open Source", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Retry", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
                         onClick = onOpenDirectUrl,
