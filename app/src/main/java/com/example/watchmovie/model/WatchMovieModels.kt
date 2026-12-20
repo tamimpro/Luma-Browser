@@ -256,7 +256,8 @@ data class WatchPlaybackRequest(
     val episode: WatchEpisode? = null,
     val startPositionMs: Long = 0L,
     val skipSegments: List<WatchSkipSegment> = emptyList(),
-    val allSeasons: List<WatchSeason> = emptyList()
+    val allSeasons: List<WatchSeason> = emptyList(),
+    val fallbackStreams: List<WatchStreamSource> = emptyList()
 ) {
     val progressKey: String
         get() = if (episode != null) {

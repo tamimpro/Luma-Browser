@@ -1,0 +1,309 @@
+package com.example.watchmovie.source
+
+import com.example.watchmovie.model.StreamKind
+import com.example.watchmovie.model.WatchEpisode
+import com.example.watchmovie.model.WatchSeason
+import com.example.watchmovie.model.WatchStreamSource
+import com.example.watchmovie.model.WatchSubtitleSource
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import java.security.MessageDigest
+import java.util.Locale
+
+data class Pd2ParseResult(
+    val title: String = "",
+    val notReady: Boolean = false,
+    val movieStreams: List<WatchStreamSource> = emptyList(),
+    val subtitles: List<WatchSubtitleSource> = emptyList(),
+    val seasons: List<WatchSeason> = emptyList(),
+    val isSeries: Boolean = false
+)
+
+/**
+ * Pure-Kotlin parser for the embedded player payload (`window.__PD2 = {...}`)
+ * served inside `/p/<token>` player frames.
+ *
+ * Uses kotlinx.serialization.json so it behaves identically on Android and JVM unit tests.
+ * Validates all extracted stream and subtitle URLs as safe public HTTPS URLs.
+ */
+object Pd2PayloadParser {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val PLAYER_IFRAME_REGEX = Regex(
+        """<iframe[^>]+(?:src|data-src|data-litespeed-src)\s*=\s*["']([^"']*(?:/p/|/player/|/embed/)[^"']*)["']""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ANY_IFRAME_REGEX = Regex(
+        """<iframe[^>]+(?:src|data-src|data-litespeed-src)\s*=\s*["']([^"']+)["']""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PD2_MARKER_REGEX = Regex("""window\.__PD2\s*=""")
+
+    fun findPlayerIframeUrl(html: String, baseUrl: String): String? {
+        PLAYER_IFRAME_REGEX.findAll(html).forEach { match ->
+            val raw = SafeUrlValidator.decodeHtmlEntities(match.groupValues[1]).replace("\\/", "/").trim()
+            val resolved = SafeUrlValidator.resolveAgainst(baseUrl, raw)
+            if (resolved != null && SafeUrlValidator.isSafeHttpsUrl(resolved)) {
+                return resolved
+            }
+        }
+        ANY_IFRAME_REGEX.findAll(html).forEach { match ->
+            val raw = SafeUrlValidator.decodeHtmlEntities(match.groupValues[1]).replace("\\/", "/").trim()
+            val resolved = SafeUrlValidator.resolveAgainst(baseUrl, raw) ?: return@forEach
+            val lower = resolved.lowercase(Locale.US)
+            if (lower.contains("/p/") || lower.contains("player") || lower.contains("embed")) {
+                return resolved
+            }
+        }
+        return null
+    }
+
+    fun extractJsonObject(html: String): String? {
+        val marker = PD2_MARKER_REGEX.find(html) ?: return null
+        val startIdx = html.indexOf('{', marker.range.last + 1)
+        if (startIdx < 0) return null
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in startIdx until html.length) {
+            val c = html[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            return html.substring(startIdx, i + 1)
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    fun parseFromHtml(html: String, playerUrl: String): Pd2ParseResult? {
+        val jsonStr = extractJsonObject(html) ?: return null
+        val root = runCatching { json.parseToJsonElement(jsonStr).jsonObject }.getOrNull() ?: return null
+
+        val notReadyEl = root["notready"] as? JsonPrimitive
+        val notReady = notReadyEl?.intOrNull == 1 || notReadyEl?.booleanOrNull == true
+        val title = root.stringField("title")
+        if (notReady) {
+            return Pd2ParseResult(title = title, notReady = true)
+        }
+
+        val headers = buildRefererHeaders(playerUrl)
+        val langHint = root.stringField("langs")
+        val topSubs = parseSubtitles(root["subs"], playerUrl)
+        val topMaster = root.stringField("master")
+        val topMp4 = root.stringField("mp4")
+        val topStreams = buildStreamList(
+            masterUrl = topMaster,
+            mp4Url = topMp4,
+            langHint = langHint,
+            headers = headers,
+            labelPrefix = ""
+        )
+
+        val epArray = root["episodes"] as? JsonArray
+        val rawEpisodes = epArray.orEmpty().mapNotNull { it as? JsonObject }
+
+        if (rawEpisodes.isEmpty()) {
+            return Pd2ParseResult(
+                title = title,
+                movieStreams = topStreams,
+                subtitles = topSubs,
+                isSeries = false
+            )
+        }
+
+        val isSeries = rawEpisodes.size > 1 || rawEpisodes.any { ep ->
+            val num = (ep["number"] as? JsonPrimitive)?.intOrNull ?: 0
+            val label = ep.stringField("label")
+            num > 0 || (label.isNotBlank() && !label.equals("Movie", ignoreCase = true))
+        }
+
+        if (!isSeries) {
+            val ep0 = rawEpisodes.first()
+            val ep0Streams = buildStreamList(
+                masterUrl = ep0.stringField("master").ifBlank { topMaster },
+                mp4Url = ep0.stringField("mp4").ifBlank { topMp4 },
+                langHint = langHint,
+                headers = headers,
+                labelPrefix = ""
+            )
+            val mergedStreams = (ep0Streams + topStreams).distinctBy { it.url }
+            val mergedSubs = (parseSubtitles(ep0["subs"], playerUrl) + topSubs).distinctBy { it.url }
+            return Pd2ParseResult(
+                title = title,
+                movieStreams = mergedStreams,
+                subtitles = mergedSubs,
+                isSeries = false
+            )
+        }
+
+        val episodesBySeason = linkedMapOf<Int, MutableList<WatchEpisode>>()
+        rawEpisodes.forEachIndexed { idx, ep ->
+            val seasonNum = ((ep["season"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 } ?: 1
+            val epNum = ((ep["number"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 } ?: (idx + 1)
+            val rawLabel = ep.stringField("label").trim()
+            val epTitle = rawLabel.ifBlank { "Episode $epNum" }
+            val epStreams = buildStreamList(
+                masterUrl = ep.stringField("master"),
+                mp4Url = ep.stringField("mp4"),
+                langHint = langHint,
+                headers = headers,
+                labelPrefix = "S${seasonNum}E${epNum}"
+            )
+            if (epStreams.isEmpty()) return@forEachIndexed
+            val epSubs = (parseSubtitles(ep["subs"], playerUrl) + topSubs).distinctBy { it.url }
+            val watchEp = WatchEpisode(
+                id = stableId("$playerUrl::s${seasonNum}e${epNum}"),
+                seasonNumber = seasonNum,
+                episodeNumber = epNum,
+                title = epTitle,
+                episodeUrl = playerUrl,
+                streams = epStreams,
+                subtitles = epSubs
+            )
+            episodesBySeason.getOrPut(seasonNum) { mutableListOf() }.add(watchEp)
+        }
+
+        val seasons = episodesBySeason.entries
+            .sortedBy { it.key }
+            .map { (seasonNum, eps) ->
+                WatchSeason(
+                    seasonNumber = seasonNum,
+                    title = "Season $seasonNum",
+                    episodes = eps.sortedBy { it.episodeNumber }
+                )
+            }
+
+        return Pd2ParseResult(
+            title = title,
+            movieStreams = emptyList(),
+            subtitles = topSubs,
+            seasons = seasons,
+            isSeries = seasons.isNotEmpty()
+        )
+    }
+
+    private fun buildStreamList(
+        masterUrl: String,
+        mp4Url: String,
+        langHint: String,
+        headers: Map<String, String>,
+        labelPrefix: String
+    ): List<WatchStreamSource> {
+        val list = mutableListOf<WatchStreamSource>()
+        val cleanPrefix = labelPrefix.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
+
+        val safeMaster = masterUrl.trim().takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
+        if (safeMaster != null) {
+            list.add(
+                WatchStreamSource(
+                    id = stableId(safeMaster),
+                    label = "${cleanPrefix}Adaptive HD",
+                    url = safeMaster,
+                    kind = StreamKind.DIRECT_PLAYABLE,
+                    qualityLabel = "Auto HD",
+                    languageHint = langHint,
+                    formatHint = "HLS",
+                    headers = headers
+                )
+            )
+        }
+
+        val safeMp4 = mp4Url.trim().takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
+        if (safeMp4 != null) {
+            list.add(
+                WatchStreamSource(
+                    id = stableId(safeMp4),
+                    label = "${cleanPrefix}Direct MP4",
+                    url = safeMp4,
+                    kind = StreamKind.DIRECT_PLAYABLE,
+                    qualityLabel = "HD",
+                    languageHint = langHint,
+                    formatHint = "MP4",
+                    headers = headers
+                )
+            )
+        }
+        return list.distinctBy { it.url }
+    }
+
+    private fun parseSubtitles(element: JsonElement?, baseUrl: String): List<WatchSubtitleSource> {
+        val arr = element as? JsonArray ?: return emptyList()
+        val out = LinkedHashMap<String, WatchSubtitleSource>()
+        for (entry in arr) {
+            when (entry) {
+                is JsonPrimitive -> {
+                    val raw = entry.contentOrNull?.trim().orEmpty()
+                    val resolved = SafeUrlValidator.resolveAgainst(baseUrl, raw) ?: continue
+                    if (!SafeUrlValidator.isSafeHttpsUrl(resolved)) continue
+                    val mime = if (resolved.contains(".srt", true)) "application/x-subrip" else "text/vtt"
+                    out.putIfAbsent(resolved, WatchSubtitleSource(label = "Subtitle", language = "en", url = resolved, mimeType = mime))
+                }
+                is JsonObject -> {
+                    val rawUrl = entry.stringField("url")
+                        .ifBlank { entry.stringField("src") }
+                        .ifBlank { entry.stringField("file") }
+                    val resolved = SafeUrlValidator.resolveAgainst(baseUrl, rawUrl) ?: continue
+                    if (!SafeUrlValidator.isSafeHttpsUrl(resolved)) continue
+                    val label = entry.stringField("label")
+                        .ifBlank { entry.stringField("name") }
+                        .ifBlank { entry.stringField("title") }
+                        .ifBlank { "Subtitle" }
+                    val lang = entry.stringField("lang")
+                        .ifBlank { entry.stringField("language") }
+                        .ifBlank { entry.stringField("srclang") }
+                        .ifBlank { "en" }
+                    val mime = if (resolved.contains(".srt", true)) "application/x-subrip" else "text/vtt"
+                    out.putIfAbsent(resolved, WatchSubtitleSource(label = label, language = lang, url = resolved, mimeType = mime))
+                }
+                else -> Unit
+            }
+        }
+        return out.values.toList()
+    }
+
+    private fun buildRefererHeaders(playerUrl: String): Map<String, String> {
+        val safeRef = playerUrl.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) } ?: return emptyMap()
+        val origin = SafeUrlValidator.extractOrigin(safeRef)?.trimEnd('/')
+        return buildMap {
+            put("Referer", safeRef)
+            if (!origin.isNullOrBlank()) put("Origin", origin)
+        }
+    }
+
+    private fun JsonObject.stringField(key: String): String {
+        val prim = this[key] as? JsonPrimitive ?: return ""
+        return if (prim.isString) prim.content.trim() else prim.contentOrNull?.trim().orEmpty()
+    }
+
+    private fun stableId(raw: String): String {
+        val md = MessageDigest.getInstance("SHA-1")
+        return md.digest(raw.trim().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
+    }
+}

@@ -337,18 +337,21 @@ class WatchMovieViewModel(
                             val resolvedEp = resolveEpisodeStream(detail.item.id, detail.item.detailUrl, targetEp)
                             if (token != resolveRequestToken) return@fold
                             if (resolvedEp != null) {
-                                val updatedSeasons = applyResolvedStreamToSeason(orderedSeasons, targetEp, resolvedEp.stream)
+                                val resolvedList = listOf(resolvedEp.stream) + resolvedEp.fallbackStreams
+                                val updatedSeasons = applyResolvedStreamsToSeason(orderedSeasons, targetEp, resolvedList)
                                 _detailState.value = detail.copy(seasons = updatedSeasons)
+                                val epStreams = (resolvedList + targetEp.streams).distinctBy { it.url }
                                 playItem(
                                     item = detail.item,
                                     stream = resolvedEp.stream,
                                     season = updatedSeasons.firstOrNull { it.seasonNumber == targetSeason.seasonNumber } ?: targetSeason,
                                     episode = targetEp.copy(
-                                        streams = (listOf(resolvedEp.stream) + targetEp.streams).distinctBy { it.url },
+                                        streams = epStreams,
                                         subtitles = (targetEp.subtitles + resolvedEp.subtitles).distinctBy { it.url }
                                     ),
                                     allSeasons = updatedSeasons,
-                                    detail = detail.copy(seasons = updatedSeasons)
+                                    detail = detail.copy(seasons = updatedSeasons),
+                                    explicitFallbacks = epStreams.filter { it.url != resolvedEp.stream.url }
                                 )
                                 return@fold
                             }
@@ -361,18 +364,25 @@ class WatchMovieViewModel(
                         // Movie path: use direct stream if present, otherwise resolve intermediate links automatically.
                         val directMovie = findFirstDirectStream(detail.directPlayableStreams)
                         if (directMovie != null) {
-                            playItem(detail.item, directMovie, detail = detail)
+                            val fallbacks = detail.directPlayableStreams.filter { it.url != directMovie.url }
+                            playItem(detail.item, directMovie, detail = detail, explicitFallbacks = fallbacks)
                             return@fold
                         }
                         val resolvedMovie = source.resolvePlayableStream(detail.streams, pageReferer = detail.item.detailUrl)
                         if (token != resolveRequestToken) return@fold
                         if (resolvedMovie != null) {
+                            val resolvedList = listOf(resolvedMovie.stream) + resolvedMovie.fallbackStreams
                             val updatedDetail = detail.copy(
-                                streams = (listOf(resolvedMovie.stream) + detail.streams).distinctBy { it.url },
+                                streams = (resolvedList + detail.streams).distinctBy { it.url },
                                 subtitles = (detail.subtitles + resolvedMovie.subtitles).distinctBy { it.url }
                             )
                             _detailState.value = updatedDetail
-                            playItem(detail.item, resolvedMovie.stream, detail = updatedDetail)
+                            playItem(
+                                detail.item,
+                                resolvedMovie.stream,
+                                detail = updatedDetail,
+                                explicitFallbacks = updatedDetail.directPlayableStreams.filter { it.url != resolvedMovie.stream.url }
+                            )
                         } else {
                             backStack.add(_route.value)
                             _route.value = WatchMovieRoute.Detail(detail.item)
@@ -419,7 +429,12 @@ class WatchMovieViewModel(
         resolvedStreamCache[cacheKey]?.let { return it }
         val direct = findFirstDirectStream(episode.streams)
         if (direct != null) {
-            return ResolvedMediaStream(direct).also { cacheResolvedStream(cacheKey, it) }
+            val fallbacks = episode.streams.filter {
+                it.kind == StreamKind.DIRECT_PLAYABLE &&
+                    SafeUrlValidator.isSafeHttpsUrl(it.url) &&
+                    it.url != direct.url
+            }
+            return ResolvedMediaStream(direct, episode.subtitles, fallbacks).also { cacheResolvedStream(cacheKey, it) }
         }
         val candidates = episode.streams.ifEmpty {
             if (SafeUrlValidator.isSafeHttpsUrl(episode.episodeUrl)) {
@@ -450,16 +465,16 @@ class WatchMovieViewModel(
         }
     }
 
-    private fun applyResolvedStreamToSeason(
+    private fun applyResolvedStreamsToSeason(
         seasons: List<WatchSeason>,
         targetEp: WatchEpisode,
-        stream: WatchStreamSource
+        streams: List<WatchStreamSource>
     ): List<WatchSeason> = seasons.map { season ->
         if (season.seasonNumber != targetEp.seasonNumber) season
         else season.copy(
             episodes = season.episodes.map { ep ->
                 if (ep.episodeNumber != targetEp.episodeNumber) ep
-                else ep.copy(streams = (listOf(stream) + ep.streams).distinctBy { it.url })
+                else ep.copy(streams = (streams + ep.streams).distinctBy { it.url })
             }
         )
     }
@@ -489,7 +504,8 @@ class WatchMovieViewModel(
         season: WatchSeason? = null,
         episode: WatchEpisode? = null,
         allSeasons: List<WatchSeason> = emptyList(),
-        detail: WatchMediaDetail? = _detailState.value
+        detail: WatchMediaDetail? = _detailState.value,
+        explicitFallbacks: List<WatchStreamSource> = emptyList()
     ) {
         if (stream.kind != StreamKind.DIRECT_PLAYABLE || !SafeUrlValidator.isSafeHttpsUrl(stream.url)) {
             resolveAndPlayStream(item, stream, season, episode, allSeasons, detail)
@@ -504,6 +520,9 @@ class WatchMovieViewModel(
             val saved = repository.findProgress(progressKey)
             val startPos = if (saved != null && !saved.completed) saved.positionMs else 0L
             val normalizedSeasons = normalizeSeasons(allSeasons.ifEmpty { detail?.seasons.orEmpty() })
+            val fallbackPool = (explicitFallbacks + (episode?.streams ?: detail?.directPlayableStreams.orEmpty()))
+                .filter { it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) && it.url != stream.url }
+                .distinctBy { it.url }
             val req = WatchPlaybackRequest(
                 item = item,
                 stream = stream,
@@ -512,7 +531,8 @@ class WatchMovieViewModel(
                 episode = episode,
                 startPositionMs = startPos,
                 skipSegments = episode?.skipSegments?.ifEmpty { detail?.skipSegments.orEmpty() } ?: detail?.skipSegments.orEmpty(),
-                allSeasons = normalizedSeasons
+                allSeasons = normalizedSeasons,
+                fallbackStreams = fallbackPool
             )
             backStack.add(_route.value)
             _route.value = WatchMovieRoute.Player(req)
@@ -542,23 +562,28 @@ class WatchMovieViewModel(
                 val resolved = source.resolvePlayableStream(candidates, pageReferer = item.detailUrl)
                 if (token != resolveRequestToken) return@launch
                 if (resolved != null) {
+                    val resolvedList = listOf(resolved.stream) + resolved.fallbackStreams
                     val updatedDetail = detail?.let { d ->
                         d.copy(
-                            streams = (listOf(resolved.stream) + d.streams).distinctBy { it.url },
+                            streams = (resolvedList + d.streams).distinctBy { it.url },
                             subtitles = (d.subtitles + resolved.subtitles).distinctBy { it.url }
                         )
                     }
                     if (updatedDetail != null) _detailState.value = updatedDetail
+                    val epStreams = episode?.let { (resolvedList + it.streams).distinctBy { s -> s.url } }
                     playItem(
                         item = item,
                         stream = resolved.stream,
                         season = season,
                         episode = episode?.copy(
-                            streams = (listOf(resolved.stream) + episode.streams).distinctBy { it.url },
+                            streams = epStreams.orEmpty(),
                             subtitles = (episode.subtitles + resolved.subtitles).distinctBy { it.url }
                         ),
                         allSeasons = allSeasons,
-                        detail = updatedDetail
+                        detail = updatedDetail,
+                        explicitFallbacks = (resolved.fallbackStreams + epStreams.orEmpty() + updatedDetail?.directPlayableStreams.orEmpty())
+                            .filter { it.kind == StreamKind.DIRECT_PLAYABLE && it.url != resolved.stream.url }
+                            .distinctBy { it.url }
                     )
                 } else {
                     _statusToast.value = "Playback stream is temporarily unavailable. Please try again."
@@ -622,7 +647,12 @@ class WatchMovieViewModel(
         episodeSwitchJob?.cancel()
         val fastDirect = findFirstDirectStream(targetEp.streams)
         if (fastDirect != null) {
-            switchPlayerEpisodeInPlace(current, targetSeason, targetEp, ResolvedMediaStream(fastDirect))
+            val fallbacks = targetEp.streams.filter {
+                it.kind == StreamKind.DIRECT_PLAYABLE &&
+                    SafeUrlValidator.isSafeHttpsUrl(it.url) &&
+                    it.url != fastDirect.url
+            }
+            switchPlayerEpisodeInPlace(current, targetSeason, targetEp, ResolvedMediaStream(fastDirect, targetEp.subtitles, fallbacks))
             return
         }
         val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(
@@ -665,18 +695,23 @@ class WatchMovieViewModel(
             )
             val saved = repository.findProgress(key)
             val resumeMs = if (saved != null && !saved.completed) saved.positionMs else 0L
-            val updatedSeasons = applyResolvedStreamToSeason(current.allSeasons, targetEp, resolved.stream)
+            val resolvedList = listOf(resolved.stream) + resolved.fallbackStreams
+            val updatedSeasons = applyResolvedStreamsToSeason(current.allSeasons, targetEp, resolvedList)
+            val mergedEpStreams = (resolvedList + targetEp.streams).distinctBy { it.url }
             val nextReq = current.copy(
                 stream = resolved.stream,
                 season = updatedSeasons.firstOrNull { it.seasonNumber == targetSeason.seasonNumber } ?: targetSeason,
                 episode = targetEp.copy(
-                    streams = (listOf(resolved.stream) + targetEp.streams).distinctBy { it.url },
+                    streams = mergedEpStreams,
                     subtitles = (targetEp.subtitles + resolved.subtitles).distinctBy { it.url }
                 ),
                 startPositionMs = resumeMs,
                 subtitles = (targetEp.subtitles + resolved.subtitles).ifEmpty { current.subtitles },
                 skipSegments = targetEp.skipSegments,
-                allSeasons = updatedSeasons
+                allSeasons = updatedSeasons,
+                fallbackStreams = mergedEpStreams.filter {
+                    it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) && it.url != resolved.stream.url
+                }
             )
             _route.value = WatchMovieRoute.Player(nextReq)
             preResolveNextEpisode(nextReq)

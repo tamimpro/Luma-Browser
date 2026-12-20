@@ -14,7 +14,8 @@ import java.util.Locale
 
 data class ResolvedMediaStream(
     val stream: WatchStreamSource,
-    val subtitles: List<WatchSubtitleSource> = emptyList()
+    val subtitles: List<WatchSubtitleSource> = emptyList(),
+    val fallbackStreams: List<WatchStreamSource> = emptyList()
 )
 
 data class MediaProbeResult(
@@ -49,14 +50,21 @@ class StreamLinkResolver(
         if (candidates.isEmpty()) return null
 
         // 1. Return immediately if a safe direct media URL is already present.
-        val existingDirect = candidates.firstOrNull {
+        val directCandidates = candidates.filter {
             it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url)
-        }
+        }.distinctBy { it.url }
+        val existingDirect = directCandidates.firstOrNull()
         if (existingDirect != null) {
             val headers = existingDirect.headers.ifEmpty {
                 buildRefererHeaders(pageReferer)
             }
-            return ResolvedMediaStream(existingDirect.copy(headers = headers))
+            val fallbacks = directCandidates.drop(1).map { fb ->
+                if (fb.headers.isEmpty()) fb.copy(headers = headers) else fb
+            }
+            return ResolvedMediaStream(
+                stream = existingDirect.copy(headers = headers),
+                fallbackStreams = fallbacks
+            )
         }
 
         // 2. Score and probe top candidate intermediate pages (embed players, watch/download mirrors).
@@ -80,6 +88,8 @@ class StreamLinkResolver(
         }
         return null
     }
+
+    fun fetchProbe(url: String, referer: String?): MediaProbeResult = probeFetcher(url, referer)
 
     private fun resolveSingleUrl(
         startUrl: String,
@@ -131,8 +141,13 @@ class StreamLinkResolver(
             val effectiveUrl = resp.finalUrl.ifBlank { currentUrl }
             if (resp.statusCode !in 200..299 && resp.statusCode != 206) continue
 
-            // Check if server directly returned a media binary or playlist (even without file extension!).
-            if (isDirectMediaResponse(resp.contentType, resp.contentDisposition, effectiveUrl)) {
+            // Check if server directly returned a media binary or playlist (even without file extension or disguised Content-Type).
+            if (isDirectMediaResponse(resp.contentType, resp.contentDisposition, effectiveUrl, resp.body)) {
+                val effectiveCt = if (resp.body.trimStart().startsWith("#EXTM3U")) {
+                    "application/vnd.apple.mpegurl"
+                } else {
+                    resp.contentType
+                }
                 return ResolvedMediaStream(
                     stream = buildDirectSource(
                         url = effectiveUrl,
@@ -140,7 +155,7 @@ class StreamLinkResolver(
                         quality = preferredQuality,
                         lang = preferredLang,
                         referer = currentReferer,
-                        contentType = resp.contentType
+                        contentType = effectiveCt
                     )
                 )
             }
@@ -151,12 +166,38 @@ class StreamLinkResolver(
             // Skip Cloudflare/captcha challenge HTML safely (never attempt bypass).
             if (isChallengeHtml(resp.statusCode, body)) continue
 
+            // Parse embedded window.__PD2 player JSON before generic regex extraction.
+            val pd2 = Pd2PayloadParser.parseFromHtml(body, effectiveUrl)
+            if (pd2 != null && !pd2.notReady) {
+                val pd2Streams = if (pd2.isSeries) {
+                    pd2.seasons.firstOrNull()?.episodes?.firstOrNull()?.streams.orEmpty()
+                } else {
+                    pd2.movieStreams
+                }
+                if (pd2Streams.isNotEmpty()) {
+                    return ResolvedMediaStream(
+                        stream = pd2Streams.first(),
+                        subtitles = pd2.subtitles,
+                        fallbackStreams = pd2Streams.drop(1)
+                    )
+                }
+            }
+
             val subtitles = extractSubtitlesFromHtml(body, effectiveUrl)
 
             // Extract direct playable media URLs from HTML, JS player configs, base64, and JSON.
             val directUrls = extractDirectMediaUrlsFromHtml(body, effectiveUrl)
             if (directUrls.isNotEmpty()) {
                 val best = directUrls.first()
+                val fallbacks = directUrls.drop(1).take(3).map { fbUrl ->
+                    buildDirectSource(
+                        url = fbUrl,
+                        label = preferredLabel,
+                        quality = extractQualityFromUrl(fbUrl),
+                        lang = preferredLang,
+                        referer = effectiveUrl
+                    )
+                }
                 return ResolvedMediaStream(
                     stream = buildDirectSource(
                         url = best,
@@ -165,7 +206,8 @@ class StreamLinkResolver(
                         lang = preferredLang,
                         referer = effectiveUrl
                     ),
-                    subtitles = subtitles
+                    subtitles = subtitles,
+                    fallbackStreams = fallbacks
                 )
             }
 
@@ -312,7 +354,12 @@ class StreamLinkResolver(
         return null
     }
 
-    fun isDirectMediaResponse(contentType: String, contentDisposition: String, url: String): Boolean {
+    fun isDirectMediaResponse(
+        contentType: String,
+        contentDisposition: String,
+        url: String,
+        body: String = ""
+    ): Boolean {
         val ct = contentType.lowercase(Locale.US)
         val cd = contentDisposition.lowercase(Locale.US)
         if (ct.startsWith("video/") ||
@@ -320,6 +367,9 @@ class StreamLinkResolver(
             ct.contains("dash+xml") ||
             ct.contains("application/x-matroska")
         ) {
+            return true
+        }
+        if (body.trimStart().startsWith("#EXTM3U")) {
             return true
         }
         val mediaExts = listOf(".mp4", ".mkv", ".webm", ".mov", ".m3u8", ".mpd")
@@ -509,7 +559,10 @@ class StreamLinkResolver(
                     lowerCt.contains("application/xhtml") ||
                     lowerCt.contains("json") ||
                     lowerCt.contains("javascript") ||
+                    lowerCt.contains("mpegurl") ||
+                    lowerCt.contains("text/plain") ||
                     (lowerCt.isBlank() && !SafeUrlValidator.isDirectMediaUrl(finalUrl))
+                var effectiveContentType = contentType
                 val body = if (code in 200..299 && isTextual) {
                     val stream = conn.inputStream
                     if (stream != null) {
@@ -528,6 +581,28 @@ class StreamLinkResolver(
                     } else {
                         ""
                     }
+                } else if (code in 200..299 && lowerCt.startsWith("image/")) {
+                    // Peek up to 64 bytes in case an HLS #EXTM3U playlist is served with an image/* Content-Type.
+                    val stream = conn.inputStream
+                    if (stream != null) {
+                        BufferedInputStream(stream).use { input ->
+                            val peek = ByteArray(64)
+                            val n = input.read(peek)
+                            if (n > 0) {
+                                val prefix = String(peek, 0, n, Charsets.UTF_8)
+                                if (prefix.trimStart().startsWith("#EXTM3U")) {
+                                    effectiveContentType = "application/vnd.apple.mpegurl"
+                                    prefix
+                                } else {
+                                    ""
+                                }
+                            } else {
+                                ""
+                            }
+                        }
+                    } else {
+                        ""
+                    }
                 } else {
                     ""
                 }
@@ -535,7 +610,7 @@ class StreamLinkResolver(
                     statusCode = code,
                     finalUrl = finalUrl,
                     locationHeader = location,
-                    contentType = contentType,
+                    contentType = effectiveContentType,
                     contentDisposition = contentDisposition,
                     body = body
                 )

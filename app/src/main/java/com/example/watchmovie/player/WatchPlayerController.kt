@@ -19,13 +19,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.example.watchmovie.data.WatchMoviePrefsState
+import com.example.watchmovie.model.StreamKind
 import com.example.watchmovie.model.WatchLanguageUtils
 import com.example.watchmovie.model.WatchPlaybackRequest
 import com.example.watchmovie.model.WatchPlayerTrackOption
 import com.example.watchmovie.model.WatchSkipSegment
+import com.example.watchmovie.model.WatchStreamSource
 import com.example.watchmovie.model.WatchSubtitleSource
 import com.example.watchmovie.source.SafeUrlValidator
 import com.example.watchmovie.source.StreamLinkResolver
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,6 +82,8 @@ class WatchPlayerController(
     val uiState: StateFlow<WatchPlayerUiState> = _uiState.asStateFlow()
 
     private var currentRequest: WatchPlaybackRequest? = null
+    private var candidateStreams: List<WatchStreamSource> = emptyList()
+    private var activeCandidateIndex: Int = 0
     private var progressJob: Job? = null
     private var recoveryJob: Job? = null
     private var lastSavedAtMs: Long = 0L
@@ -202,8 +207,16 @@ class WatchPlayerController(
             .build()
         trackSelector.parameters = updatedParams
 
-        applyStreamHeaders(request.stream.headers)
-        val mediaItem = buildMediaItem(request.stream.url, request.subtitles)
+        val candidates = (listOf(request.stream) + request.fallbackStreams + request.episode?.streams.orEmpty())
+            .filter { it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) }
+            .distinctBy { it.url }
+            .ifEmpty { listOf(request.stream) }
+        candidateStreams = candidates
+        activeCandidateIndex = 0
+        val activeStream = candidateStreams[activeCandidateIndex]
+
+        applyStreamHeaders(activeStream.headers)
+        val mediaItem = buildMediaItem(activeStream, request.subtitles)
         exoPlayer.setPlaybackSpeed(prefs.rememberedPlaybackSpeed)
         exoPlayer.setMediaItem(mediaItem, request.startPositionMs.coerceAtLeast(0L))
         exoPlayer.prepare()
@@ -315,14 +328,16 @@ class WatchPlayerController(
 
     fun retryFromCurrentPosition() {
         val req = currentRequest ?: return
-        applyStreamHeaders(req.stream.headers)
+        val activeStream = candidateStreams.getOrNull(activeCandidateIndex) ?: req.stream
+        applyStreamHeaders(activeStream.headers)
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(req.startPositionMs)
         _uiState.value = _uiState.value.copy(
             errorMessage = null,
             isRecovering = true,
-            isBuffering = true
+            isBuffering = true,
+            recoveryAttempt = 0
         )
-        exoPlayer.setMediaItem(buildMediaItem(req.stream.url, req.subtitles), resumePos)
+        exoPlayer.setMediaItem(buildMediaItem(activeStream, req.subtitles), resumePos)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
@@ -376,10 +391,13 @@ class WatchPlayerController(
     }
 
     private fun handlePlaybackError(error: PlaybackException) {
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val hasNextFallback = activeCandidateIndex + 1 < candidateStreams.size
+        val maxRetries = if (hasNextFallback) 1 else MAX_RECOVERY_ATTEMPTS
         val attempt = _uiState.value.recoveryAttempt + 1
-        if (attempt <= MAX_RECOVERY_ATTEMPTS) {
+
+        if (attempt <= maxRetries) {
             val backoffMs = attempt * 1_500L
-            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
             _uiState.value = _uiState.value.copy(
                 isRecovering = true,
                 isBuffering = true,
@@ -390,7 +408,28 @@ class WatchPlayerController(
             recoveryJob = scope.launch {
                 delay(backoffMs)
                 val req = currentRequest ?: return@launch
-                exoPlayer.setMediaItem(buildMediaItem(req.stream.url, req.subtitles), resumePos)
+                val activeStream = candidateStreams.getOrNull(activeCandidateIndex) ?: req.stream
+                applyStreamHeaders(activeStream.headers)
+                exoPlayer.setMediaItem(buildMediaItem(activeStream, req.subtitles), resumePos)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+        } else if (hasNextFallback) {
+            // Switch automatically to the next direct stream candidate (for example MP4 fallback after HLS failure).
+            activeCandidateIndex++
+            val req = currentRequest ?: return
+            val fallbackStream = candidateStreams[activeCandidateIndex]
+            _uiState.value = _uiState.value.copy(
+                isRecovering = true,
+                isBuffering = true,
+                recoveryAttempt = 0,
+                errorMessage = null
+            )
+            recoveryJob?.cancel()
+            recoveryJob = scope.launch {
+                delay(300L)
+                applyStreamHeaders(fallbackStream.headers)
+                exoPlayer.setMediaItem(buildMediaItem(fallbackStream, req.subtitles), resumePos)
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
             }
@@ -501,7 +540,7 @@ class WatchPlayerController(
         return segments.firstOrNull { it.isActiveAt(positionMs) }
     }
 
-    private fun buildMediaItem(streamUrl: String, subtitles: List<WatchSubtitleSource>): MediaItem {
+    private fun buildMediaItem(stream: WatchStreamSource, subtitles: List<WatchSubtitleSource>): MediaItem {
         val subConfigs = subtitles.filter { SafeUrlValidator.isSafeHttpsUrl(it.url) }.map { sub ->
             val mime = when {
                 sub.mimeType.contains("subrip", true) || sub.url.endsWith(".srt", true) -> MimeTypes.APPLICATION_SUBRIP
@@ -513,15 +552,37 @@ class WatchPlayerController(
                 .setLabel(sub.label)
                 .build()
         }
-        return MediaItem.Builder()
-            .setUri(Uri.parse(streamUrl))
+        val builder = MediaItem.Builder()
+            .setUri(Uri.parse(stream.url))
             .setSubtitleConfigurations(subConfigs)
-            .build()
+        resolveMimeType(stream.url, stream.formatHint)?.let { mime ->
+            builder.setMimeType(mime)
+        }
+        return builder.build()
     }
 
     companion object {
         const val SEEK_STEP_MS = 10_000L
         private const val SAVE_INTERVAL_MS = 3_000L
         private const val MAX_RECOVERY_ATTEMPTS = 3
+
+        fun resolveMimeType(streamUrl: String, formatHint: String = ""): String? {
+            when (formatHint.trim().uppercase(Locale.US)) {
+                "HLS", "M3U8" -> return MimeTypes.APPLICATION_M3U8
+                "DASH", "MPD" -> return MimeTypes.APPLICATION_MPD
+                "MP4" -> return MimeTypes.APPLICATION_MP4
+                "MKV" -> return MimeTypes.VIDEO_MATROSKA
+                "WEBM" -> return MimeTypes.VIDEO_WEBM
+            }
+            val lower = streamUrl.lowercase(Locale.US)
+            return when {
+                lower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
+                lower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+                lower.contains(".mp4") -> MimeTypes.APPLICATION_MP4
+                lower.contains(".mkv") -> MimeTypes.VIDEO_MATROSKA
+                lower.contains(".webm") -> MimeTypes.VIDEO_WEBM
+                else -> null
+            }
+        }
     }
 }

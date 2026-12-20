@@ -6,6 +6,7 @@ import com.example.watchmovie.model.WatchCatalogSnapshot
 import com.example.watchmovie.model.WatchCategory
 import com.example.watchmovie.model.WatchMediaDetail
 import com.example.watchmovie.model.WatchMediaItem
+import com.example.watchmovie.model.WatchMediaType
 import com.example.watchmovie.model.WatchStreamSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -222,7 +223,43 @@ class MovieLinkBdSource(
             val html = fetchHtmlSafe(targetUrl)
                 ?: return@withContext Result.failure(WatchSourceException("Could not load details right now.", lastResolution))
             val baseUrl = SafeUrlValidator.extractOrigin(targetUrl) ?: targetUrl
-            Result.success(MovieLinkBdHtmlParser.parseDetailPage(html, item, baseUrl))
+            val detail = MovieLinkBdHtmlParser.parseDetailPage(html, item, baseUrl)
+
+            // Fetch embedded player frame (/p/<token>) to extract direct HLS + MP4 fallback streams
+            // and full episode lists (window.__PD2).
+            val playerIframeUrl = Pd2PayloadParser.findPlayerIframeUrl(html, targetUrl)
+            if (playerIframeUrl != null) {
+                val playerPair = fetchPlayerHtmlSafe(playerIframeUrl, referer = targetUrl)
+                if (playerPair != null) {
+                    val (effectivePlayerUrl, playerHtml) = playerPair
+                    val pd2 = Pd2PayloadParser.parseFromHtml(playerHtml, effectivePlayerUrl)
+                    if (pd2 != null && !pd2.notReady) {
+                        if (pd2.isSeries && pd2.seasons.isNotEmpty()) {
+                            val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
+                            val firstEpStreams = pd2.seasons.first().episodes.firstOrNull()?.streams.orEmpty()
+                            val mergedStreams = (firstEpStreams + detail.streams).distinctBy { it.url }
+                            return@withContext Result.success(
+                                detail.copy(
+                                    item = detail.item.copy(mediaType = WatchMediaType.SERIES),
+                                    seasons = pd2.seasons,
+                                    streams = mergedStreams,
+                                    subtitles = mergedSubs
+                                )
+                            )
+                        } else if (pd2.movieStreams.isNotEmpty()) {
+                            val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
+                            val mergedStreams = (pd2.movieStreams + detail.streams).distinctBy { it.url }
+                            return@withContext Result.success(
+                                detail.copy(
+                                    streams = mergedStreams,
+                                    subtitles = mergedSubs
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            Result.success(detail)
         }
 
     override suspend fun resolvePlayableStream(
@@ -265,6 +302,36 @@ class MovieLinkBdSource(
             }
             if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
             return resp.body
+        }
+        return null
+    }
+
+    private fun fetchPlayerHtmlSafe(url: String, referer: String?): Pair<String, String>? {
+        var currentUrl = url
+        var currentReferer = referer
+        val visited = mutableSetOf<String>()
+        var hops = 0
+        while (hops < MAX_FETCH_REDIRECTS) {
+            if (!visited.add(currentUrl)) return null
+            val host = SafeUrlValidator.extractHost(currentUrl)
+            if (!SafeUrlValidator.isSafeHttpsUrl(currentUrl) || !SafeUrlValidator.resolvesToPublicAddress(host)) {
+                return null
+            }
+            val resp = runCatching { streamResolver.fetchProbe(currentUrl, currentReferer) }.getOrNull()
+                ?: return null
+            if (resp.statusCode in 300..399 && !resp.locationHeader.isNullOrBlank()) {
+                val next = SafeUrlValidator.resolveAgainst(currentUrl, resp.locationHeader) ?: return null
+                currentReferer = currentUrl
+                currentUrl = next
+                hops++
+                continue
+            }
+            val effectiveUrl = resp.finalUrl.ifBlank { currentUrl }
+            if (resolver.isChallengePage(resp.statusCode, resp.body)) {
+                return null
+            }
+            if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
+            return effectiveUrl to resp.body
         }
         return null
     }
