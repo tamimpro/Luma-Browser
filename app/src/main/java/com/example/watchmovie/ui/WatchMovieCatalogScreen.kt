@@ -309,11 +309,15 @@ fun WatchMovieCatalogScreen(
                     }
                 }
             }
-            if (!shownAny && selectedCategory != null) {
+            if (!shownAny) {
                 item {
                     EmptyCatalogMessage(
-                        title = "No titles in ${selectedCategory.title}",
-                        subtitle = "No matching items were found in this section right now. Try All or refresh."
+                        title = selectedCategory?.let { "No titles in ${it.title}" } ?: "Catalog unavailable right now",
+                        subtitle = if (selectedCategory != null) {
+                            "No matching items were found in this section right now. Try All or refresh."
+                        } else {
+                            "Pull to retry or tap Play URL to stream a direct HTTPS video."
+                        }
                     )
                 }
             }

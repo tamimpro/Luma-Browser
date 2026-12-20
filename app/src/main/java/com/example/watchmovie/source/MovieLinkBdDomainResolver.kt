@@ -109,12 +109,13 @@ class MovieLinkBdDomainResolver(
             }
 
             val anchorCount = ANCHOR_HREF_REGEX.findAll(body).count()
-            if (finalOrigin != null && anchorCount >= 8) {
+            val entryOrigin = SafeUrlValidator.extractOrigin(entryUrl)
+            if (finalOrigin != null && !finalOrigin.equals(entryOrigin, ignoreCase = true) && anchorCount >= 8) {
                 return DomainResolutionStatus.Resolved(
                     baseUrl = finalOrigin,
                     host = SafeUrlValidator.extractHost(finalOrigin),
                     verifiedAtMs = nowMs,
-                    redirectedFromEntry = !finalOrigin.equals(SafeUrlValidator.extractOrigin(entryUrl), ignoreCase = true)
+                    redirectedFromEntry = true
                 )
             }
 
@@ -165,13 +166,17 @@ class MovieLinkBdDomainResolver(
         if (isChallengePage(resp.statusCode, resp.body)) return null
         if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
         val finalOrigin = SafeUrlValidator.extractOrigin(resp.finalUrl.ifBlank { candidateUrl }) ?: return null
-        if (looksLikeMovieLibraryPage(resp.body) || ANCHOR_HREF_REGEX.findAll(resp.body).count() >= 6) {
+        if (looksLikeMovieLibraryPage(resp.body)) {
             return DomainResolutionStatus.Resolved(
                 baseUrl = finalOrigin,
                 host = SafeUrlValidator.extractHost(finalOrigin),
                 verifiedAtMs = nowMs,
                 redirectedFromEntry = !finalOrigin.equals(SafeUrlValidator.extractOrigin(entryUrl), ignoreCase = true)
             )
+        }
+        val embeddedNext = extractNextRedirectFromHtml(resp.finalUrl.ifBlank { candidateUrl }, resp.body)
+        if (embeddedNext != null && embeddedNext != candidateUrl) {
+            return tryVerifyDirectCatalog(embeddedNext, nowMs)
         }
         return null
     }
@@ -240,6 +245,12 @@ class MovieLinkBdDomainResolver(
     }
 
     fun looksLikeMovieLibraryPage(html: String): Boolean {
+        val movieCards = MOVIE_CARD_MARKER_REGEX.findAll(html).count()
+        if (movieCards >= 2) return true
+
+        val detailLinks = DETAIL_LINK_MARKER_REGEX.findAll(html).count()
+        if (detailLinks >= 3) return true
+
         val lower = html.lowercase(Locale.US)
         val indicators = listOf(
             "dual audio", "bangla", "1080p", "720p", "web-dl", "movie", "series", "season", "episode", "hdrip", "bollywood", "hollywood"
@@ -247,7 +258,7 @@ class MovieLinkBdDomainResolver(
         val hits = indicators.count { lower.contains(it) }
         val articles = ARTICLE_MARKER_REGEX.findAll(html).count()
         val images = IMG_SRC_MARKER_REGEX.findAll(html).count()
-        return (hits >= 3 && (articles >= 2 || images >= 4)) || hits >= 5
+        return hits >= 2 && (articles >= 2 || (images >= 4 && detailLinks >= 2))
     }
 
     private fun isLikelyMirrorUrl(url: String, currentHost: String): Boolean {
@@ -289,7 +300,15 @@ class MovieLinkBdDomainResolver(
         )
         private val TAG_STRIP_REGEX = Regex("""<[^>]+>""")
         private val ANCHOR_HREF_REGEX = Regex("""<a\s[^>]*href=""", RegexOption.IGNORE_CASE)
-        private val ARTICLE_MARKER_REGEX = Regex("""<article\b|class\s*=\s*["'][^"']*(?:movie|ml-item|poster|film|item|card|post)""", RegexOption.IGNORE_CASE)
+        private val MOVIE_CARD_MARKER_REGEX = Regex(
+            """<div\b[^>]*class\s*=\s*["'][^"']*\b(?:movie-card|ml-item|film-item|poster-card)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val DETAIL_LINK_MARKER_REGEX = Regex(
+            """href\s*=\s*["'][^"']*/(?:movie|series|drama|anime)/[A-Za-z0-9_-]{6,}""",
+            RegexOption.IGNORE_CASE
+        )
+        private val ARTICLE_MARKER_REGEX = Regex("""<article\b""", RegexOption.IGNORE_CASE)
         private val IMG_SRC_MARKER_REGEX = Regex("""<img\b[^>]+(?:data-src|data-lazy-src|srcset|src)\s*=""", RegexOption.IGNORE_CASE)
 
         fun defaultHttpFetch(url: String): HttpFetchResult {

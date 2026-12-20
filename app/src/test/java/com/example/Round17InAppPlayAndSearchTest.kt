@@ -314,4 +314,123 @@ class Round17InAppPlayAndSearchTest {
         assertEquals(18, BuildConfig.VERSION_CODE)
         assertEquals("1.1.16", BuildConfig.VERSION_NAME)
     }
+
+    @Test
+    fun `domain resolver ignores keyword-heavy guide page and follows live cta mirror`() {
+        val guideHtml = """
+            <html>
+              <head><title>MovieLinkBD.com - Official Guide</title></head>
+              <body>
+                <p>Latest Bangla, Hindi, Dual Audio, 1080p, 720p, WEB-DL, Bollywood, Hollywood movies and series.</p>
+                <a class="cta" href="https://live999.movielinkbd.cx">Visit MovieLinkBD</a>
+              </body>
+            </html>
+        """.trimIndent()
+        val liveHtml = """
+            <html><body>
+              <div class="movie-cards-container">
+                <div class="movie-card" data-cat="movie">
+                  <div class="image-container"><a href="/movie/mKs_abcdef123456"><img data-src="https://img.example.org/1.jpg" src="data:image/svg+xml,%3Csvg/%3E" alt="Movie 1" /></a></div>
+                  <div class="content"><a href="/movie/mKs_abcdef123456" class="title">Movie One (2026)</a></div>
+                </div>
+                <div class="movie-card" data-cat="series">
+                  <div class="image-container"><a href="/series/mKs_ghijkl789012"><img data-src="https://img.example.org/2.jpg" src="data:image/svg+xml,%3Csvg/%3E" alt="Series 2" /></a></div>
+                  <div class="content"><a href="/series/mKs_ghijkl789012" class="title">Series Two (2026) S01</a></div>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+
+        val resolver = com.example.watchmovie.source.MovieLinkBdDomainResolver(
+            entryUrl = "https://movielinkbd.com/",
+            fallbackCatalogUrl = null,
+            httpFetcher = { url ->
+                when (url) {
+                    "https://movielinkbd.com/" -> com.example.watchmovie.source.HttpFetchResult(
+                        200, url, null, "text/html", guideHtml
+                    )
+                    "https://live999.movielinkbd.cx" -> com.example.watchmovie.source.HttpFetchResult(
+                        200, url, null, "text/html", liveHtml
+                    )
+                    else -> error("Unexpected url $url")
+                }
+            },
+            publicAddressChecker = { true }
+        )
+
+        val status = resolver.resolve(nowMs = 999L)
+        assertTrue(status is com.example.watchmovie.model.DomainResolutionStatus.Resolved)
+        val resolved = status as com.example.watchmovie.model.DomainResolutionStatus.Resolved
+        assertEquals("https://live999.movielinkbd.cx/", resolved.baseUrl)
+        assertTrue(resolved.redirectedFromEntry)
+    }
+
+    @Test
+    fun `html parser extracts real nested movie-card blocks for movies and series`() {
+        val html = """
+            <div class="movie-cards-container">
+              <div class="movie-card" data-pin="1" data-cat="movie">
+                <div class="image-container">
+                  <a href="/movie/mKs_rfekl44ta5ozekkop55i2zfkym">
+                    <img class="b-lazy mlbd-img" data-src="https://img.example.org/poster1.jpg" src="data:image/svg+xml,%3Csvg/%3E" alt="Avengers: Doomsday (2026)" />
+                  </a>
+                  <div class="badge-group"><span class="badge pin-badge">PINNED</span></div>
+                  <span class="quality">WEB-DL</span>
+                  <span class="language">Dual [Hindi&ndash;English]</span>
+                  <span class="type type-movie">Movie</span>
+                </div>
+                <div class="content">
+                  <div class="upload-time">2 days ago</div>
+                  <a href="/movie/mKs_rfekl44ta5ozekkop55i2zfkym" class="title">Avengers: Doomsday (2026)</a>
+                </div>
+              </div>
+              <div class="movie-card" data-cat="series">
+                <div class="image-container">
+                  <a href="/series/mKs_z7pncw4uu5iwbdpdtt3pbfkwb4">
+                    <img class="b-lazy mlbd-img" data-src="https://img.example.org/poster2.jpg" src="data:image/svg+xml,%3Csvg/%3E" alt="Dark (2017) S02" />
+                  </a>
+                  <span class="quality">1080p</span>
+                  <span class="language">Bangla Dubbed</span>
+                  <span class="type type-series">Series</span>
+                </div>
+                <div class="content">
+                  <a href="/series/mKs_z7pncw4uu5iwbdpdtt3pbfkwb4" class="title">Dark (2017) S02</a>
+                </div>
+              </div>
+            </div>
+        """.trimIndent()
+
+        val items = MovieLinkBdHtmlParser.parseListingItems(html, "https://live999.movielinkbd.cx/")
+        assertEquals(2, items.size)
+
+        val movie = items[0]
+        assertEquals("Avengers: Doomsday (2026)", movie.title)
+        assertEquals("https://img.example.org/poster1.jpg", movie.posterUrl)
+        assertEquals("https://live999.movielinkbd.cx/movie/mKs_rfekl44ta5ozekkop55i2zfkym", movie.detailUrl)
+        assertEquals("WEB-DL", movie.quality)
+        assertEquals(com.example.watchmovie.model.WatchMediaType.MOVIE, movie.mediaType)
+
+        val series = items[1]
+        assertEquals("Dark (2017) S02", series.title)
+        assertEquals("https://img.example.org/poster2.jpg", series.posterUrl)
+        assertEquals("1080p", series.quality)
+        assertEquals("Bangla Dubbed", series.language)
+        assertEquals(com.example.watchmovie.model.WatchMediaType.SERIES, series.mediaType)
+    }
+
+    @Test
+    fun `source catalog screen shows empty state when categories map is empty`() {
+        val root = projectRoot()
+        val catalogSrc = File(root, "app/src/main/java/com/example/watchmovie/ui/WatchMovieCatalogScreen.kt").readText()
+        assertFalse(
+            "Empty state must not be gated only on selectedCategory != null",
+            catalogSrc.contains("if (!shownAny && selectedCategory != null)")
+        )
+        assertTrue(catalogSrc.contains("if (!shownAny)"))
+
+        val sourceSrc = File(root, "app/src/main/java/com/example/watchmovie/source/MovieLinkBdSource.kt").readText()
+        assertTrue(sourceSrc.contains("if (mergedItems.isEmpty())"))
+        assertTrue(sourceSrc.contains("search?q="))
+        assertTrue(sourceSrc.contains("MAX_FETCH_REDIRECTS"))
+    }
 }

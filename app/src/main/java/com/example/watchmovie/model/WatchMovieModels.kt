@@ -27,82 +27,82 @@ enum class WatchCategory(
         id = "popular_bangla_movies",
         title = "Popular Bangla Movies",
         shortChipLabel = "Bangla Movies",
-        pathHints = listOf("category/bangla-movies/", "category/bangla/", "category/bengali/", "genre/bangla/"),
+        pathHints = listOf("language/bangla", "category/bangla-movies/", "category/bangla/", "category/bengali/", "genre/bangla/"),
         isBanglaPriority = true
     ),
     BANGLA_DUBBED(
         id = "bangla_dubbed",
         title = "Bangla Dubbed Movies",
         shortChipLabel = "Bangla Dubbed",
-        pathHints = listOf("category/bangla-dubbed/", "category/bengali-dubbed/", "tag/bangla-dubbed/"),
+        pathHints = listOf("language/bangla-dubbed", "category/bangla-dubbed/", "category/bengali-dubbed/", "tag/bangla-dubbed/"),
         isBanglaPriority = true
     ),
     BANGLA_SERIES(
         id = "bangla_series",
         title = "Bangla Series",
         shortChipLabel = "Bangla Series",
-        pathHints = listOf("category/bangla-web-series/", "category/bangla-series/", "category/natok/"),
+        pathHints = listOf("type/series", "category/bangla-web-series/", "category/bangla-series/", "category/natok/"),
         isBanglaPriority = true
     ),
     OTT(
         id = "ott",
         title = "OTT Originals",
         shortChipLabel = "OTT",
-        pathHints = listOf("category/hoichoi/", "category/chorki/", "category/ott/", "category/netflix/", "category/web-series/")
+        pathHints = listOf("ott/hoichoi", "ott/chorki", "ott/bongo", "category/hoichoi/", "category/chorki/", "category/ott/", "category/netflix/", "category/web-series/")
     ),
     HINDI_MOVIES(
         id = "hindi_movies",
         title = "Hindi Movies",
         shortChipLabel = "Hindi",
-        pathHints = listOf("category/hindi-movies/", "category/bollywood/", "category/hindi/")
+        pathHints = listOf("language/hindi", "category/hindi-movies/", "category/bollywood/", "category/hindi/")
     ),
     SOUTH_INDIAN(
         id = "south_indian",
         title = "South Indian Movies",
         shortChipLabel = "South Indian",
-        pathHints = listOf("category/south-indian/", "category/south-hindi-dubbed/", "category/tamil/", "category/telugu/")
+        pathHints = listOf("southIndian", "category/south-indian/", "category/south-hindi-dubbed/", "category/tamil/", "category/telugu/")
     ),
     ENGLISH_MOVIES(
         id = "english_movies",
         title = "English Movies",
         shortChipLabel = "English",
-        pathHints = listOf("category/hollywood/", "category/english-movies/", "category/english/")
+        pathHints = listOf("language/english", "type/movies", "category/hollywood/", "category/english-movies/", "category/english/")
     ),
     DUAL_AUDIO(
         id = "dual_audio",
         title = "Dual Audio",
         shortChipLabel = "Dual Audio",
-        pathHints = listOf("category/dual-audio/", "tag/dual-audio/")
+        pathHints = listOf("language/dual-audio", "category/dual-audio/", "tag/dual-audio/")
     ),
     KOREAN_DRAMAS(
         id = "korean_dramas",
         title = "Korean Dramas",
         shortChipLabel = "K-Drama",
-        pathHints = listOf("category/korean-drama/", "category/k-drama/", "category/korean/")
+        pathHints = listOf("drama", "category/korean-drama/", "category/k-drama/", "category/korean/")
     ),
     ANIME(
         id = "anime",
         title = "Anime",
         shortChipLabel = "Anime",
-        pathHints = listOf("category/anime/", "category/cartoon/", "genre/anime/")
+        pathHints = listOf("anime", "genre/animation", "category/anime/", "category/cartoon/", "genre/anime/")
     ),
     TRENDING(
         id = "trending",
         title = "Trending",
         shortChipLabel = "Trending",
-        pathHints = listOf("trending/", "category/trending/", "")
+        pathHints = listOf("", "ongoing", "trending/", "category/trending/")
     ),
     RECENTLY_ADDED(
         id = "recently_added",
         title = "Recently Added",
         shortChipLabel = "Recent",
-        pathHints = listOf("", "page/1/")
+        pathHints = listOf("new", "", "page/1/")
     ),
     TOP_RATED(
         id = "top_rated",
         title = "Top Rated",
         shortChipLabel = "Top Rated",
-        pathHints = listOf("category/imdb-top/", "top-rated/", "category/popular/")
+        pathHints = listOf("type/movies", "category/imdb-top/", "top-rated/", "category/popular/")
     );
 
     companion object {

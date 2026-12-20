@@ -13,6 +13,7 @@ import com.example.watchmovie.model.WatchStreamSource
 import com.example.watchmovie.model.WatchSubtitleSource
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure Kotlin HTML parser for WordPress-style movie & series libraries (like MovieLinkBD).
@@ -30,7 +31,19 @@ object MovieLinkBdHtmlParser {
     private val BG_IMAGE_REGEX = Regex("""background-image\s*:\s*url\(\s*["']?([^"')]+)["']?\s*\)""", RegexOption.IGNORE_CASE)
     private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+(?:src|data-src|data-litespeed-src)\s*=\s*["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val DATA_LINK_BTN_REGEX = Regex("""<(?:button|a|div)[^>]+data-(?:url|link|embed)\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</(?:button|a|div)>""", RegexOption.IGNORE_CASE)
-    private val ATTR_REGEX_MAP = mutableMapOf<String, Regex>()
+    private val MOVIE_CARD_OPEN_REGEX = Regex(
+        """<div\b[^>]*class\s*=\s*["'][^"']*\bmovie-card\b[^"']*["'][^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CARD_TITLE_ANCHOR_REGEX = Regex(
+        """<a\b[^>]*class\s*=\s*["'][^"']*\btitle\b[^"']*["'][^>]*>([\s\S]*?)</a>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CARD_SPAN_CLASS_REGEX = Regex(
+        """<span\b[^>]*class\s*=\s*["'][^"']*\b(quality|language|type)\b[^"']*["'][^>]*>([\s\S]*?)</span>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ATTR_REGEX_MAP = ConcurrentHashMap<String, Regex>()
     private val TAG_STRIP_REGEX = Regex("""<[^>]+>""")
     private val WHITESPACE_REGEX = Regex("""\s+""")
     private val YEAR_REGEX = Regex("""\b(19\d{2}|20\d{2})\b""")
@@ -64,7 +77,9 @@ object MovieLinkBdHtmlParser {
     ): List<WatchMediaItem> {
         if (html.isBlank()) return emptyList()
         val sourceHost = SafeUrlValidator.extractHost(baseUrl)
-        val blocks = ARTICLE_BLOCK_REGEX.findAll(html).map { it.value }.toList()
+        val movieCardBlocks = extractMovieCardBlocks(html)
+        val blocks = movieCardBlocks
+            .ifEmpty { ARTICLE_BLOCK_REGEX.findAll(html).map { it.value }.toList() }
             .ifEmpty { CARD_DIV_REGEX.findAll(html).map { it.value }.toList() }
 
         val results = LinkedHashMap<String, WatchMediaItem>()
@@ -257,6 +272,25 @@ object MovieLinkBdHtmlParser {
         return segments
     }
 
+    private fun extractMovieCardBlocks(html: String): List<String> {
+        val matches = MOVIE_CARD_OPEN_REGEX.findAll(html).toList()
+        if (matches.isEmpty()) return emptyList()
+        val blocks = ArrayList<String>(matches.size)
+        for (i in matches.indices) {
+            val start = matches[i].range.first
+            val rawEnd = if (i + 1 < matches.size) matches[i + 1].range.first else minOf(html.length, start + 4000)
+            val slice = html.substring(start, minOf(rawEnd, start + 4000))
+            // Cut off before closing scripts/footers if last card in container.
+            val endCutoff = listOf("</section", "</main", "</footer", "<script")
+                .map { marker -> slice.indexOf(marker, startIndex = 1, ignoreCase = true) }
+                .filter { it > 0 }
+                .minOrNull() ?: slice.length
+            val trimmed = slice.substring(0, endCutoff)
+            if (trimmed.length >= 40) blocks.add(trimmed)
+        }
+        return blocks
+    }
+
     private fun parseCardBlock(
         block: String,
         baseUrl: String,
@@ -268,17 +302,56 @@ object MovieLinkBdHtmlParser {
             ?: return null
         if (!isLikelyDetailPageUrl(detailUrl, sourceHost)) return null
         val poster = extractBestImageUrl(block, baseUrl).orEmpty()
-        val rawTitle = extractTagText(block, "h2")
+        val cardTitleAnchor = CARD_TITLE_ANCHOR_REGEX.find(block)?.groupValues?.getOrNull(1)?.let(::cleanText)
+        val rawTitle = cardTitleAnchor?.takeIf { it.length >= 2 }
+            ?: extractTagText(block, "h2")
             ?: extractTagText(block, "h3")
             ?: extractTitleFromAnchor(anchor.value, anchor.groupValues[2])
         if (rawTitle.length < 2) return null
-        return buildItem(
+
+        val spanHints = mutableMapOf<String, String>()
+        CARD_SPAN_CLASS_REGEX.findAll(block).forEach { m ->
+            val cls = m.groupValues[1].lowercase(Locale.US)
+            val txt = cleanText(m.groupValues[2])
+            if (txt.isNotBlank()) spanHints.putIfAbsent(cls, txt)
+        }
+        val extraMeta = buildString {
+            append(cleanText(block))
+            spanHints["quality"]?.let { append(' ').append(it) }
+            spanHints["language"]?.let { append(' ').append(it) }
+            spanHints["type"]?.let { append(' ').append(it) }
+            if (block.contains("data-cat=\"series\"", ignoreCase = true) ||
+                block.contains("type-series", ignoreCase = true) ||
+                detailUrl.contains("/series/", ignoreCase = true)
+            ) {
+                append(" series")
+            }
+        }
+
+        val item = buildItem(
             title = rawTitle,
             detailUrl = detailUrl,
             sourceHost = sourceHost,
             posterUrl = poster,
-            rawMetaText = cleanText(block),
+            rawMetaText = extraMeta,
             defaultCategory = defaultCategory
+        )
+        val resolvedQuality = item.quality.ifBlank { spanHints["quality"].orEmpty().take(18) }
+        val resolvedLanguage = item.language.ifBlank { spanHints["language"].orEmpty().take(28) }
+        val resolvedType = if (
+            block.contains("data-cat=\"series\"", ignoreCase = true) ||
+            block.contains("type-series", ignoreCase = true) ||
+            detailUrl.contains("/series/", ignoreCase = true) ||
+            spanHints["type"]?.contains("series", ignoreCase = true) == true
+        ) {
+            WatchMediaType.SERIES
+        } else {
+            item.mediaType
+        }
+        return item.copy(
+            quality = resolvedQuality,
+            language = resolvedLanguage,
+            mediaType = resolvedType
         )
     }
 
@@ -645,11 +718,13 @@ object MovieLinkBdHtmlParser {
         val lower = url.lowercase(Locale.US)
         val skipPaths = listOf(
             "/category/", "/tag/", "/author/", "/page/", "/genre/",
+            "/language/", "/type/", "/ott/", "/search", "/adult18plus",
             "/wp-content/", "/wp-admin/", "/wp-login", "/feed", "#",
             "/privacy-policy", "/dmca", "/contact", "/about", "/terms"
         )
         if (skipPaths.any { lower.contains(it) }) return false
         val path = lower.substringAfter(host).trim('/')
+        if (path in setOf("new", "ongoing", "drama", "anime", "ott", "southindian", "movies", "series")) return false
         return path.length >= 2
     }
 

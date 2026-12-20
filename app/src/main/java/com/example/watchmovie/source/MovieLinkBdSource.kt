@@ -123,6 +123,8 @@ class MovieLinkBdSource(
                 WatchCategory.OTT,
                 WatchCategory.HINDI_MOVIES,
                 WatchCategory.SOUTH_INDIAN,
+                WatchCategory.ENGLISH_MOVIES,
+                WatchCategory.DUAL_AUDIO,
                 WatchCategory.KOREAN_DRAMAS,
                 WatchCategory.ANIME
             )
@@ -135,6 +137,14 @@ class MovieLinkBdSource(
             }
 
             val mergedItems = (homeItems + extraByCategory.values.flatten()).distinctBy { it.id }
+            if (mergedItems.isEmpty()) {
+                return@withContext Result.failure(
+                    WatchSourceException(
+                        "Unable to load movies right now. Please retry.",
+                        lastResolution
+                    )
+                )
+            }
             val categorized = MovieLinkBdHtmlParser.categorizeCatalog(mergedItems, extraByCategory)
             val hero = categorized[WatchCategory.POPULAR_BANGLA_MOVIES]?.firstOrNull()
                 ?: categorized[WatchCategory.BANGLA_DUBBED]?.firstOrNull()
@@ -180,9 +190,9 @@ class MovieLinkBdSource(
             val encoded = URLEncoder.encode(clean, Charsets.UTF_8.name())
             val slug = URLEncoder.encode(clean.replace(Regex("""\s+"""), "+"), Charsets.UTF_8.name())
             val searchCandidates = if (page > 1) {
-                listOf("page/$page/?s=$encoded", "search/$encoded/page/$page/")
+                listOf("search?q=$encoded&page=$page", "page/$page/?s=$encoded", "search/$encoded/page/$page/")
             } else {
-                listOf("?s=$encoded", "search/$encoded/", "?s=$slug")
+                listOf("search?q=$encoded", "?s=$encoded", "search/$encoded/", "?s=$slug")
             }.distinct()
 
             var anySucceeded = false
@@ -229,25 +239,39 @@ class MovieLinkBdSource(
     }
 
     private fun fetchHtmlSafe(url: String): String? {
-        val host = SafeUrlValidator.extractHost(url)
-        if (!SafeUrlValidator.isSafeHttpsUrl(url) || !SafeUrlValidator.resolvesToPublicAddress(host)) {
-            return null
+        var currentUrl = url
+        val visited = mutableSetOf<String>()
+        var hops = 0
+        while (hops < MAX_FETCH_REDIRECTS) {
+            if (!visited.add(currentUrl)) return null
+            val host = SafeUrlValidator.extractHost(currentUrl)
+            if (!SafeUrlValidator.isSafeHttpsUrl(currentUrl) || !SafeUrlValidator.resolvesToPublicAddress(host)) {
+                return null
+            }
+            val resp = runCatching { httpFetcher(currentUrl) }.getOrNull() ?: return null
+            if (resp.statusCode in 300..399 && !resp.locationHeader.isNullOrBlank()) {
+                val next = SafeUrlValidator.resolveAgainst(currentUrl, resp.locationHeader) ?: return null
+                currentUrl = next
+                hops++
+                continue
+            }
+            if (resolver.isChallengePage(resp.statusCode, resp.body)) {
+                lastResolution = DomainResolutionStatus.ChallengeRequired(
+                    targetUrl = resp.finalUrl.ifBlank { currentUrl },
+                    reason = "Service verification required. Please retry shortly.",
+                    cachedBaseUrl = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl
+                )
+                return null
+            }
+            if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
+            return resp.body
         }
-        val resp = runCatching { httpFetcher(url) }.getOrNull() ?: return null
-        if (resolver.isChallengePage(resp.statusCode, resp.body)) {
-            lastResolution = DomainResolutionStatus.ChallengeRequired(
-                targetUrl = resp.finalUrl.ifBlank { url },
-                reason = "Service verification required. Please retry shortly.",
-                cachedBaseUrl = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl
-            )
-            return null
-        }
-        if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
-        return resp.body
+        return null
     }
 
     companion object {
         private const val CATALOG_TTL_MS = 5 * 60 * 1000L
+        private const val MAX_FETCH_REDIRECTS = 5
     }
 }
 
