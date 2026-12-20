@@ -15,8 +15,12 @@ import com.example.core.AddressBarFocusPolicy
 import com.example.core.AddressBarScrollPolicy
 import com.example.core.AddressBarScrollState
 import com.example.core.AddressBarState
+import com.example.core.AodVisualPolicy
 import com.example.core.AstronomyCalculator
 import com.example.core.AstronomySnapshot
+import com.example.core.AudioCapabilities
+import com.example.core.AudioEqPreset
+import com.example.core.AudioQualityPolicy
 import com.example.core.BlockedPopupEntry
 import com.example.core.BlockedPopupReason
 import com.example.core.BrowserSettings
@@ -253,6 +257,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _entryUpdatePromptRelease = MutableStateFlow<ReleaseAssetInfo?>(null)
     val entryUpdatePromptRelease: StateFlow<ReleaseAssetInfo?> = _entryUpdatePromptRelease.asStateFlow()
 
+    val audioCapabilities: StateFlow<AudioCapabilities> =
+        com.example.media.AudioOutputController.capabilities
+
     private val isColdStartSession: Boolean = !ColdStartOpeningTracker.hasPlayedOpening
     private var entryPromptDismissedThisSession: Boolean = false
     private var lastUpdatePromptDismissedMs: Long = 0L
@@ -485,6 +492,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            settingsStore.migrateLegacyForcedDarkIfNeeded()
             settingsStore.settingsFlow.collect { latest ->
                 _settings.value = latest
                 if (!settingsReady.isCompleted) {
@@ -492,6 +500,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     _settingsLoaded.value = true
                 }
                 GeckoEngineManager.applySettingsLive(latest)
+                com.example.media.AudioOutputController.applySettings(app, latest)
                 // Warm up primary + backup DoH endpoints early without blocking homepage rendering.
                 GeckoEngineManager.warmUpSecureDnsAsync(latest)
                 _clusterState.value.tabs
@@ -1614,6 +1623,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // Panels & Shortcuts
     fun setActivePanel(panel: ActivePanel) {
+        if (panel != ActivePanel.None && _fullscreenState.value.isFullscreen) {
+            val prevFsTabId = _fullscreenState.value.fullscreenTabId
+            explicitFullscreenExitRequested = true
+            exitFullscreen { FullscreenStateMachine.onExitButton(it) }
+            if (prevFsTabId != null) {
+                SafeUtils.safeRun("Fullscreen") {
+                    sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
+                }
+            }
+            explicitFullscreenExitRequested = false
+        }
         if (panel is ActivePanel.TabSwitcher) {
             captureActiveThumbnail()
         }
@@ -1785,6 +1805,80 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setConfirmBeforeExit(enabled: Boolean) {
         _settings.value = _settings.value.copy(confirmBeforeExit = enabled)
         viewModelScope.launch { settingsStore.setConfirmBeforeExit(enabled) }
+    }
+
+    fun setPreferMaxAudioQuality(enabled: Boolean) {
+        val next = _settings.value.copy(preferMaxAudioQuality = enabled)
+        _settings.value = next
+        viewModelScope.launch { settingsStore.setPreferMaxAudioQuality(enabled) }
+    }
+
+    fun setAudioEqEnabled(enabled: Boolean) {
+        val next = _settings.value.copy(audioEqEnabled = enabled)
+        _settings.value = next
+        com.example.media.AudioOutputController.applySettings(app, next)
+        viewModelScope.launch { settingsStore.setAudioEqEnabled(enabled) }
+    }
+
+    fun setAudioEqPreset(preset: AudioEqPreset) {
+        val bands = if (preset == AudioEqPreset.CUSTOM) _settings.value.audioEqBandLevelsDb else preset.bandLevelsDb
+        val next = _settings.value.copy(audioEqPreset = preset, audioEqBandLevelsDb = bands)
+        _settings.value = next
+        com.example.media.AudioOutputController.applySettings(app, next)
+        viewModelScope.launch { settingsStore.setAudioEqPreset(preset) }
+    }
+
+    fun setAudioEqBandLevel(index: Int, db: Int) {
+        val current = AudioQualityPolicy.normalizeBands(_settings.value.audioEqBandLevelsDb).toMutableList()
+        if (index !in current.indices) return
+        current[index] = AudioQualityPolicy.clampBandDb(db)
+        val inferred = AudioQualityPolicy.inferPresetForBands(current)
+        val next = _settings.value.copy(audioEqBandLevelsDb = current, audioEqPreset = inferred)
+        _settings.value = next
+        com.example.media.AudioOutputController.applySettings(app, next)
+        viewModelScope.launch { settingsStore.setAudioEqBands(current) }
+    }
+
+    fun setAudioLoudnessEnabled(enabled: Boolean) {
+        val next = _settings.value.copy(audioLoudnessEnabled = enabled)
+        _settings.value = next
+        com.example.media.AudioOutputController.applySettings(app, next)
+        viewModelScope.launch { settingsStore.setAudioLoudnessEnabled(enabled) }
+    }
+
+    fun setAudioLoudnessGainMb(mb: Int) {
+        val clamped = AudioQualityPolicy.clampLoudnessMb(mb)
+        val next = _settings.value.copy(audioLoudnessGainMb = clamped)
+        _settings.value = next
+        com.example.media.AudioOutputController.applySettings(app, next)
+        viewModelScope.launch { settingsStore.setAudioLoudnessGainMb(clamped) }
+    }
+
+    fun setSpatialAudioEnabled(enabled: Boolean) {
+        val supported = com.example.media.AudioOutputController.capabilities.value.spatialSupported
+        val effective = enabled && supported
+        val next = _settings.value.copy(spatialAudioEnabled = effective)
+        _settings.value = next
+        viewModelScope.launch { settingsStore.setSpatialAudioEnabled(effective) }
+    }
+
+    fun setAodAudioVisualEnabled(enabled: Boolean) {
+        val next = _settings.value.copy(aodAudioVisualEnabled = enabled)
+        _settings.value = next
+        viewModelScope.launch { settingsStore.setAodAudioVisualEnabled(enabled) }
+    }
+
+    fun resetThemeDefaults() {
+        val next = _settings.value.copy(
+            themeMode = LumaThemeMode.NEBULA,
+            siteDarkModes = emptyMap(),
+            forceDarkDisabledHosts = emptySet(),
+            defaultTextZoomPercent = 100
+        )
+        _settings.value = next
+        GeckoEngineManager.applySettingsLive(next)
+        viewModelScope.launch { settingsStore.resetThemeDefaults() }
+        showToast("Theme reset to Nebula")
     }
 
     fun setBackgroundPlayEnabled(enabled: Boolean) {
@@ -2131,6 +2225,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun onScreenLocked() {
         screenWasLocked = true
         val tab = activeTab()
+        val isYoutubeActive = tab != null && !tab.isHomepage && GoogleDomainPolicy.isYoutubeHost(tab.url)
         if (tab != null && !tab.isHomepage && !tab.isFtpPage) {
             val fs = _fullscreenVideoState.value
             if (fs.tabId == tab.id && fs.hasActiveVideo) {
@@ -2142,6 +2237,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     isPlaying = fs.isPlaying
                 )
             }
+        }
+        val media = com.example.media.MediaPlaybackBridge.mediaInfo.value
+        val pm = app.getSystemService(android.os.PowerManager::class.java)
+        val shouldShowAod = AodVisualPolicy.shouldShowAodVisual(
+            settingEnabled = _settings.value.aodAudioVisualEnabled,
+            isPlaying = media.isPlaying || _fullscreenVideoState.value.isPlaying,
+            isYoutubeActive = isYoutubeActive,
+            isScreenOffOrLocked = true,
+            isPowerSaveActive = pm?.isPowerSaveMode == true
+        )
+        if (shouldShowAod) {
+            com.example.media.AodVisualActivity.launchIfAllowed(app)
         }
     }
 
@@ -2214,7 +2321,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 sessionManager.getExistingSession(activeId)?.exitFullScreen()
             }
         }
-        exitFullscreen { FullscreenStateMachine.onAppResumed(it) }
+        exitFullscreen { FullscreenStateMachine.onExitedPictureInPicture(it) }
     }
 
     fun onAppResumed() {
@@ -2352,6 +2459,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setFullscreenVideoControlsLocked(locked: Boolean) {
         _fullscreenVideoState.value = _fullscreenVideoState.value.copy(isControlsLocked = locked)
     }
+
+    var preFullscreenSnapshotProvider: (() -> com.example.core.PreFullscreenOrientationSnapshot)? = null
 
     private fun exitFullscreen(reducer: (FullscreenState) -> FullscreenTransition) {
         val wasFullscreen = _fullscreenState.value.isFullscreen
@@ -2623,13 +2732,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onGeckoFullscreen(tabId: String, entered: Boolean) {
+        val snapshot = if (entered) {
+            preFullscreenSnapshotProvider?.invoke()
+        } else {
+            null
+        }
         val transition = FullscreenStateMachine.onGeckoFullScreenChangedGuarded(
             current = _fullscreenState.value,
             tabId = tabId,
             activeTabId = _clusterState.value.activeTabId,
             entered = entered,
             settingsOverlayWasOpen = fullscreenOverlayOpen,
-            explicitExitRequested = explicitFullscreenExitRequested
+            explicitExitRequested = explicitFullscreenExitRequested,
+            currentSnapshot = snapshot
         )
         if (!entered && transition.state.isFullscreen && transition.effect == com.example.core.FullscreenEffect.None) {
             // Stay in fullscreen when closing an in-player settings overlay.

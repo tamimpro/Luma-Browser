@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.speech.RecognizerIntent
 import android.util.Rational
+import android.view.OrientationEventListener
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -115,9 +116,11 @@ import com.example.core.BackPressContext
 import com.example.core.DisplayRefreshRateController
 import com.example.core.ExitProtectionPolicy
 import com.example.core.FullscreenEffect
+import com.example.core.FullscreenOrientation
 import com.example.core.FullscreenStateMachine
 import com.example.core.PageSecurityState
 import com.example.core.PopupBlockerPolicy
+import com.example.core.PreFullscreenOrientationSnapshot
 import com.example.core.SafeUtils
 import com.example.core.UrlUtils
 import com.example.data.ShortcutEntity
@@ -165,6 +168,7 @@ import com.example.ui.screens.TabSwitcherScreen
 import com.example.ui.theme.LumaBrowserTheme
 import com.example.update.AppUpdateState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -177,6 +181,8 @@ class MainActivity : ComponentActivity() {
     private var powerSaveReceiverRegistered = false
     private var screenOffReceiverRegistered = false
     private var thermalStatusListener: Any? = null
+    private var orientationRestoreJob: Job? = null
+    private var portraitHoldListener: OrientationEventListener? = null
 
     private val powerSaveReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -208,6 +214,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         DisplayRefreshRateController.applyOptimalRefreshRate(this)
         registerRefreshRateEnvironmentListeners()
+        com.example.media.AudioOutputController.ensureInitialized(this)
+        viewModel.preFullscreenSnapshotProvider = { capturePreFullscreenSnapshot() }
         applyBrandTaskDescription()
         handleIncomingIntent(intent)
 
@@ -282,7 +290,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingOrientationRestore()
         unregisterRefreshRateEnvironmentListeners()
+        viewModel.preFullscreenSnapshotProvider = null
         super.onDestroy()
     }
 
@@ -446,11 +456,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun capturePreFullscreenSnapshot(): PreFullscreenOrientationSnapshot {
+        val currentOrientation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            FullscreenOrientation.LANDSCAPE
+        } else {
+            FullscreenOrientation.PORTRAIT
+        }
+        return PreFullscreenOrientationSnapshot(
+            orientation = currentOrientation,
+            requestedOrientation = requestedOrientation,
+            isInMultiWindow = isInMultiWindowMode
+        )
+    }
+
+    private fun cancelPendingOrientationRestore() {
+        orientationRestoreJob?.cancel()
+        orientationRestoreJob = null
+        SafeUtils.safeRun("FullscreenOrientation") {
+            portraitHoldListener?.disable()
+        }
+        portraitHoldListener = null
+    }
+
     private fun applyFullscreenEffect(effect: FullscreenEffect) {
         when (effect) {
             is FullscreenEffect.ApplyFullscreen -> {
+                cancelPendingOrientationRestore()
                 SafeUtils.safeRun("FullscreenEffect") {
-                    requestedOrientation = FullscreenStateMachine.toAndroidOrientation(effect.orientation)
+                    if (!effect.skipOrientationLock && !isInMultiWindowMode) {
+                        requestedOrientation = FullscreenStateMachine.toAndroidOrientation(effect.orientation)
+                    }
                     if (effect.keepScreenOn) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     }
@@ -462,19 +497,49 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            is FullscreenEffect.SnapPortraitThenRelease -> {
+            is FullscreenEffect.RestoreOrientation -> {
+                cancelPendingOrientationRestore()
                 SafeUtils.safeRun("FullscreenEffect") {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
                     controller.show(WindowInsetsCompat.Type.systemBars())
-                    // Snap to portrait first so watch pages never stay stretched, then release sensor rotation.
+                    window.decorView.post {
+                        window.decorView.requestApplyInsets()
+                        window.decorView.requestLayout()
+                    }
+                    if (effect.skipOrientationLock || isInMultiWindowMode) {
+                        return@safeRun
+                    }
+                    if (!effect.holdTargetUntilUprightOrSettle) {
+                        requestedOrientation = effect.restoredRequestedOrientation
+                        return@safeRun
+                    }
+                    // Pre-fullscreen was portrait with sensor/unspecified mode: hold portrait cleanly so
+                    // exiting YouTube fullscreen while holding the phone sideways never stays stuck in landscape.
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 }
-                lifecycleScope.launch {
-                    delay(260)
-                    if (!viewModel.fullscreenState.value.isFullscreen) {
-                        SafeUtils.safeRun("FullscreenEffect") {
-                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (effect.holdTargetUntilUprightOrSettle && !effect.skipOrientationLock && !isInMultiWindowMode) {
+                    val restoredReq = effect.restoredRequestedOrientation
+                    orientationRestoreJob = lifecycleScope.launch {
+                        delay(420L)
+                        if (viewModel.fullscreenState.value.isFullscreen) return@launch
+                        SafeUtils.safeRun("FullscreenOrientation") {
+                            val listener = object : OrientationEventListener(this@MainActivity) {
+                                override fun onOrientationChanged(orientation: Int) {
+                                    if (orientation == ORIENTATION_UNKNOWN) return
+                                    // Release back to sensor rotation only once the device is upright portrait.
+                                    if (orientation in 0..32 || orientation in 328..359) {
+                                        cancelPendingOrientationRestore()
+                                        if (!viewModel.fullscreenState.value.isFullscreen && !isInMultiWindowMode) {
+                                            requestedOrientation = restoredReq
+                                        }
+                                    }
+                                }
+                            }
+                            if (listener.canDetectOrientation()) {
+                                portraitHoldListener = listener
+                                listener.enable()
+                            }
                         }
                     }
                 }
@@ -631,6 +696,7 @@ private fun LumaBrowserRoot(
     val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
     val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
     val siteSettings by viewModel.siteSettings.collectAsStateWithLifecycle()
+    val audioCapabilities by viewModel.audioCapabilities.collectAsStateWithLifecycle()
     val addons by viewModel.addons.collectAsStateWithLifecycle()
     val pendingAddonInstall by viewModel.pendingAddonInstall.collectAsStateWithLifecycle()
 
@@ -1420,6 +1486,16 @@ private fun LumaBrowserRoot(
                             onSetBackgroundPlay = { enabled -> viewModel.setBackgroundPlayEnabled(enabled) },
                             onSetBackgroundCrossfade = { enabled -> viewModel.setBackgroundCrossfadeEnabled(enabled) },
                             onSetBackgroundCrossfadeSeconds = { sec -> viewModel.setBackgroundCrossfadeSeconds(sec) },
+                            audioCapabilities = audioCapabilities,
+                            onSetPreferMaxAudioQuality = { enabled -> viewModel.setPreferMaxAudioQuality(enabled) },
+                            onSetAudioEqEnabled = { enabled -> viewModel.setAudioEqEnabled(enabled) },
+                            onSelectAudioEqPreset = { preset -> viewModel.setAudioEqPreset(preset) },
+                            onSetAudioEqBand = { idx, db -> viewModel.setAudioEqBandLevel(idx, db) },
+                            onSetAudioLoudnessEnabled = { enabled -> viewModel.setAudioLoudnessEnabled(enabled) },
+                            onSetAudioLoudnessGainMb = { mb -> viewModel.setAudioLoudnessGainMb(mb) },
+                            onSetSpatialAudioEnabled = { enabled -> viewModel.setSpatialAudioEnabled(enabled) },
+                            onSetAodAudioVisualEnabled = { enabled -> viewModel.setAodAudioVisualEnabled(enabled) },
+                            onResetThemeDefaults = { viewModel.resetThemeDefaults() },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },

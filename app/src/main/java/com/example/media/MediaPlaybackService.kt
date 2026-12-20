@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.media.AudioAttributes
@@ -92,6 +94,17 @@ class MediaPlaybackService : Service() {
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
+    private var noisyReceiverRegistered = false
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                SafeUtils.safeRun("MediaService") {
+                    MediaPlaybackBridge.onPauseCommand?.invoke()
+                }
+            }
+        }
+    }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
@@ -110,6 +123,18 @@ class MediaPlaybackService : Service() {
         super.onCreate()
         createNotificationChannel()
         audioManager = getSystemService(AudioManager::class.java)
+        AudioOutputController.ensureInitialized(this)
+        if (!noisyReceiverRegistered) {
+            SafeUtils.safeRun("MediaService") {
+                ContextCompat.registerReceiver(
+                    this,
+                    becomingNoisyReceiver,
+                    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                noisyReceiverRegistered = true
+            }
+        }
         mediaSession = MediaSession(this, "LumaMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
@@ -310,7 +335,7 @@ class MediaPlaybackService : Service() {
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
                 .setAcceptsDelayedFocusGain(true)
@@ -345,6 +370,12 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        if (noisyReceiverRegistered) {
+            SafeUtils.safeRun("MediaService") {
+                unregisterReceiver(becomingNoisyReceiver)
+            }
+            noisyReceiverRegistered = false
+        }
         abandonAudioFocus()
         SafeUtils.safeRun("MediaService") {
             mediaSession?.isActive = false

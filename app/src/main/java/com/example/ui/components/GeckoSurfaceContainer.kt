@@ -248,6 +248,32 @@ fun GeckoSurfaceContainer(
                 }
             }
 
+            // Ensure WebView always reflows and clears any black bars/stale sizing after exiting fullscreen.
+            var wasFullscreen by remember { mutableStateOf(isFullscreen) }
+            LaunchedEffect(isFullscreen) {
+                val gv = mountedGeckoView
+                if (wasFullscreen && !isFullscreen && gv != null) {
+                    SafeUtils.safeRun("GeckoSurfaceReflow") {
+                        gv.post {
+                            gv.requestApplyInsets()
+                            gv.requestLayout()
+                            gv.invalidate()
+                        }
+                    }
+                    kotlinx.coroutines.delay(220L)
+                    if (!isFullscreen) {
+                        SafeUtils.safeRun("GeckoSurfaceReflow") {
+                            gv.post {
+                                gv.requestApplyInsets()
+                                gv.requestLayout()
+                                gv.invalidate()
+                            }
+                        }
+                    }
+                }
+                wasFullscreen = isFullscreen
+            }
+
             AndroidView(
                 factory = { ctx ->
                     val host = LumaGeckoTouchHost(ctx)

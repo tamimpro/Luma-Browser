@@ -71,6 +71,14 @@ class SettingsStore(context: Context) {
         val BACKGROUND_CROSSFADE_ENABLED = booleanPreferencesKey("background_crossfade_enabled")
         val BACKGROUND_CROSSFADE_SECONDS = intPreferencesKey("background_crossfade_seconds")
         val CONFIRM_BEFORE_EXIT = booleanPreferencesKey("confirm_before_exit")
+        val PREFER_MAX_AUDIO_QUALITY = booleanPreferencesKey("prefer_max_audio_quality")
+        val AUDIO_EQ_ENABLED = booleanPreferencesKey("audio_eq_enabled")
+        val AUDIO_EQ_PRESET = stringPreferencesKey("audio_eq_preset")
+        val AUDIO_EQ_BANDS = stringPreferencesKey("audio_eq_bands")
+        val AUDIO_LOUDNESS_ENABLED = booleanPreferencesKey("audio_loudness_enabled")
+        val AUDIO_LOUDNESS_GAIN_MB = intPreferencesKey("audio_loudness_gain_mb")
+        val SPATIAL_AUDIO_ENABLED = booleanPreferencesKey("spatial_audio_enabled")
+        val AOD_AUDIO_VISUAL_ENABLED = booleanPreferencesKey("aod_audio_visual_enabled")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -112,7 +120,17 @@ class SettingsStore(context: Context) {
                         com.example.core.CrossfadeConfig.MIN_LEAD_SECONDS,
                         com.example.core.CrossfadeConfig.MAX_LEAD_SECONDS
                     ),
-                confirmBeforeExit = prefs[Keys.CONFIRM_BEFORE_EXIT] ?: true
+                confirmBeforeExit = prefs[Keys.CONFIRM_BEFORE_EXIT] ?: true,
+                preferMaxAudioQuality = prefs[Keys.PREFER_MAX_AUDIO_QUALITY] ?: true,
+                audioEqEnabled = prefs[Keys.AUDIO_EQ_ENABLED] ?: false,
+                audioEqPreset = com.example.core.AudioEqPreset.fromId(prefs[Keys.AUDIO_EQ_PRESET]),
+                audioEqBandLevelsDb = com.example.core.AudioQualityPolicy.decodeBands(prefs[Keys.AUDIO_EQ_BANDS]),
+                audioLoudnessEnabled = prefs[Keys.AUDIO_LOUDNESS_ENABLED] ?: false,
+                audioLoudnessGainMb = com.example.core.AudioQualityPolicy.clampLoudnessMb(
+                    prefs[Keys.AUDIO_LOUDNESS_GAIN_MB] ?: com.example.core.AudioQualityPolicy.DEFAULT_LOUDNESS_MB
+                ),
+                spatialAudioEnabled = prefs[Keys.SPATIAL_AUDIO_ENABLED] ?: false,
+                aodAudioVisualEnabled = prefs[Keys.AOD_AUDIO_VISUAL_ENABLED] ?: true
             )
         }
 
@@ -308,5 +326,69 @@ class SettingsStore(context: Context) {
 
     suspend fun setConfirmBeforeExit(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.CONFIRM_BEFORE_EXIT] = enabled }
+    }
+
+    suspend fun setPreferMaxAudioQuality(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.PREFER_MAX_AUDIO_QUALITY] = enabled }
+    }
+
+    suspend fun setAudioEqEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.AUDIO_EQ_ENABLED] = enabled }
+    }
+
+    suspend fun setAudioEqPreset(preset: com.example.core.AudioEqPreset) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { prefs ->
+            prefs[Keys.AUDIO_EQ_PRESET] = preset.id
+            if (preset != com.example.core.AudioEqPreset.CUSTOM) {
+                prefs[Keys.AUDIO_EQ_BANDS] = com.example.core.AudioQualityPolicy.encodeBands(preset.bandLevelsDb)
+            }
+        }
+    }
+
+    suspend fun setAudioEqBands(bands: List<Int>) = SafeUtils.safeRun("SettingsStore") {
+        val normalized = com.example.core.AudioQualityPolicy.normalizeBands(bands)
+        val inferred = com.example.core.AudioQualityPolicy.inferPresetForBands(normalized)
+        dataStore.edit { prefs ->
+            prefs[Keys.AUDIO_EQ_BANDS] = com.example.core.AudioQualityPolicy.encodeBands(normalized)
+            prefs[Keys.AUDIO_EQ_PRESET] = inferred.id
+        }
+    }
+
+    suspend fun setAudioLoudnessEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.AUDIO_LOUDNESS_ENABLED] = enabled }
+    }
+
+    suspend fun setAudioLoudnessGainMb(mb: Int) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit {
+            it[Keys.AUDIO_LOUDNESS_GAIN_MB] = com.example.core.AudioQualityPolicy.clampLoudnessMb(mb)
+        }
+    }
+
+    suspend fun setSpatialAudioEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.SPATIAL_AUDIO_ENABLED] = enabled }
+    }
+
+    suspend fun setAodAudioVisualEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.AOD_AUDIO_VISUAL_ENABLED] = enabled }
+    }
+
+    /** Cleans up any legacy `"host=forced"` entries stored by v1.0.13 without altering other settings. */
+    suspend fun migrateLegacyForcedDarkIfNeeded() = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.SITE_DARK_MODES] ?: return@edit
+            if (com.example.core.DarkWebsitePolicy.hasLegacyForcedEntries(current)) {
+                prefs[Keys.SITE_DARK_MODES] = com.example.core.DarkWebsitePolicy.migrateLegacyForcedEntries(current)
+            }
+        }
+    }
+
+    /** Resets theme & display defaults to v1.0.14 baseline (Nebula theme, no site dark overrides). */
+    suspend fun resetThemeDefaults() = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = LumaThemeMode.NEBULA.id
+            prefs.remove(Keys.SITE_DARK_MODES)
+            prefs.remove(Keys.FORCE_DARK_DISABLED_HOSTS)
+            prefs[Keys.TEXT_ZOOM] = 100
+        }
     }
 }

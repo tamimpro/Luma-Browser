@@ -80,7 +80,10 @@ class FullscreenStateMachineTest {
             assertEquals(FullscreenOrientation.PORTRAIT, t.state.orientation)
             assertFalse(t.state.chromeHidden)
             assertFalse(t.state.keepScreenOn)
-            assertEquals(FullscreenEffect.SnapPortraitThenRelease, t.effect)
+            assertTrue("Expected RestoreOrientation, got ${t.effect}", t.effect is FullscreenEffect.RestoreOrientation)
+            val restore = t.effect as FullscreenEffect.RestoreOrientation
+            assertEquals(FullscreenOrientation.PORTRAIT, restore.targetOrientation)
+            assertTrue(restore.holdTargetUntilUprightOrSettle)
 
             // Idempotent repeat exit
             val repeat = FullscreenStateMachine.exitFullscreen(t.state)

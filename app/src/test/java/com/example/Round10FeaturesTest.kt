@@ -69,8 +69,8 @@ class Round10FeaturesTest {
                 disabledHosts = disabled
             )
         )
-        // Other sites still get smart forced dark
-        assertTrue(
+        // Forced website darkening was completely removed in v1.0.14.
+        assertFalse(
             DarkWebsitePolicy.shouldApplySmartDarkToHost(
                 urlOrHost = "https://wikipedia.org/wiki/Moon",
                 themeMode = LumaThemeMode.DEEP_SPACE,

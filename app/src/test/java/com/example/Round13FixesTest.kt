@@ -106,7 +106,10 @@ class Round13FixesTest {
         )
         assertFalse(exited.state.isFullscreen)
         assertEquals(FullscreenOrientation.PORTRAIT, exited.state.orientation)
-        assertEquals(FullscreenEffect.SnapPortraitThenRelease, exited.effect)
+        assertTrue(exited.effect is FullscreenEffect.RestoreOrientation)
+        val restore = exited.effect as FullscreenEffect.RestoreOrientation
+        assertEquals(FullscreenOrientation.PORTRAIT, restore.targetOrientation)
+        assertTrue(restore.holdTargetUntilUprightOrSettle)
     }
 
     @Test
@@ -289,9 +292,9 @@ class Round13FixesTest {
     }
 
     @Test
-    fun `version bump is 1_0_13 versionCode 14`() {
+    fun `version bump is 1_0_14 versionCode 15`() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(14, BuildConfig.VERSION_CODE)
-        assertEquals("1.0.13", BuildConfig.VERSION_NAME)
+        assertEquals(15, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.14", BuildConfig.VERSION_NAME)
     }
 }

@@ -320,7 +320,8 @@ function applyPrivacyConfig(msg) {
       Object.keys(msg.siteDarkModes).forEach((k) => {
         const clean = canonicalHost(String(k));
         const v = String(msg.siteDarkModes[k] || "").toLowerCase();
-        if (clean && (v === "native" || v === "forced" || v === "off")) {
+        // Legacy "forced" migrates safely to "auto" (omitted) — never force-darken any website.
+        if (clean && (v === "native" || v === "off")) {
           nextModes[clean] = v;
         }
       });

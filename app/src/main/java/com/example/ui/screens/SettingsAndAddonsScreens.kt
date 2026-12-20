@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -69,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +82,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.core.AodVisualPolicy
+import com.example.core.AudioCapabilities
+import com.example.core.AudioEqPreset
+import com.example.core.AudioQualityPolicy
 import com.example.core.BrowserSettings
 import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
@@ -139,6 +149,16 @@ fun SettingsScreen(
     onSetBackgroundPlay: (Boolean) -> Unit = {},
     onSetBackgroundCrossfade: (Boolean) -> Unit = {},
     onSetBackgroundCrossfadeSeconds: (Int) -> Unit = {},
+    audioCapabilities: AudioCapabilities = AudioCapabilities(),
+    onSetPreferMaxAudioQuality: (Boolean) -> Unit = {},
+    onSetAudioEqEnabled: (Boolean) -> Unit = {},
+    onSelectAudioEqPreset: (AudioEqPreset) -> Unit = {},
+    onSetAudioEqBand: (Int, Int) -> Unit = { _, _ -> },
+    onSetAudioLoudnessEnabled: (Boolean) -> Unit = {},
+    onSetAudioLoudnessGainMb: (Int) -> Unit = {},
+    onSetSpatialAudioEnabled: (Boolean) -> Unit = {},
+    onSetAodAudioVisualEnabled: (Boolean) -> Unit = {},
+    onResetThemeDefaults: () -> Unit = {},
     onOpenAddons: () -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit
@@ -723,7 +743,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Dark and artwork themes use each site's native dark mode when supported, and smart contrast-safe forced dark on light pages (bright text, dark cards, readable forms, brand-preserving buttons, untouched images/videos). You can override any site with Auto / Native / Forced / Off from the lock icon menu.",
+                        text = "Sites that support native dark mode automatically use their own dark styling. Sites without native dark mode stay in their original appearance (no forced darkening). You can override any site with Auto / Native / Off from the lock icon menu. New installs and theme reset default to Nebula.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -804,6 +824,16 @@ fun SettingsScreen(
                         Text("50%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("100% (Default)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         Text("150%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onResetThemeDefaults,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reset_theme_defaults_button")
+                    ) {
+                        Text("Reset theme defaults (Nebula)")
                     }
                 }
             }
@@ -989,6 +1019,266 @@ fun SettingsScreen(
                             text = "Single-session GeckoView transition: one active media stream per tab (fades out, navigates to prefetched video, and fades in — not simultaneous dual-stream decoding).",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    val ctx = LocalContext.current
+                    val isPowerSave = remember(ctx) {
+                        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm?.isPowerSaveMode == true
+                    }
+                    val aodCapable = remember { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Lock-screen ambient visual",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = AodVisualPolicy.platformSupportSummary(
+                                    aodAvailable = aodCapable,
+                                    powerSaveActive = isPowerSave
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.aodAudioVisualEnabled,
+                            enabled = settings.backgroundPlayEnabled,
+                            onCheckedChange = onSetAodAudioVisualEnabled,
+                            modifier = Modifier.testTag("aod_visual_switch")
+                        )
+                    }
+                }
+            }
+
+            item {
+                SettingsSectionCard(
+                    title = "Audio Output Quality",
+                    icon = Icons.Rounded.GraphicEq
+                ) {
+                    val routeDetail = if (audioCapabilities.activeRouteName.isNotBlank()) {
+                        "${audioCapabilities.activeRoute.label} (${audioCapabilities.activeRouteName})"
+                    } else {
+                        audioCapabilities.activeRoute.label
+                    }
+                    Text(
+                        text = "Active output: $routeDetail",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("audio_active_route_label")
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = AudioQualityPolicy.HONEST_SOURCE_DISCLOSURE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (audioCapabilities.statusNote.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = audioCapabilities.statusNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Prefer maximum source quality",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Avoids downgrading audio tracks where sites expose multiple bitrates.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.preferMaxAudioQuality,
+                            onCheckedChange = onSetPreferMaxAudioQuality,
+                            modifier = Modifier.testTag("prefer_max_audio_quality_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "5-band equalizer",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Shapes frequency response via Android audio effects when permitted.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.audioEqEnabled,
+                            onCheckedChange = onSetAudioEqEnabled,
+                            modifier = Modifier.testTag("audio_eq_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AudioEqPreset.entries.forEach { preset ->
+                            val selected = settings.audioEqPreset == preset
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectAudioEqPreset(preset) },
+                                enabled = settings.audioEqEnabled,
+                                label = { Text(preset.label) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("audio_eq_preset_${preset.id}")
+                            )
+                        }
+                    }
+
+                    val normalizedBands = remember(settings.audioEqBandLevelsDb) {
+                        AudioQualityPolicy.normalizeBands(settings.audioEqBandLevelsDb)
+                    }
+                    AudioQualityPolicy.BAND_LABELS.forEachIndexed { idx, label ->
+                        val dbVal = normalizedBands[idx]
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    AudioQualityPolicy.formatDb(dbVal),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (settings.audioEqEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            Slider(
+                                value = dbVal.toFloat(),
+                                onValueChange = { raw ->
+                                    onSetAudioEqBand(idx, raw.roundToInt())
+                                },
+                                valueRange = AudioQualityPolicy.MIN_BAND_DB.toFloat()..
+                                    AudioQualityPolicy.MAX_BAND_DB.toFloat(),
+                                steps = (AudioQualityPolicy.MAX_BAND_DB - AudioQualityPolicy.MIN_BAND_DB) - 1,
+                                enabled = settings.audioEqEnabled,
+                                modifier = Modifier.testTag("audio_eq_band_slider_$idx")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Loudness boost",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Gentle gain boost for quiet videos (${AudioQualityPolicy.formatLoudnessDb(settings.audioLoudnessGainMb)}).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.audioLoudnessEnabled,
+                            onCheckedChange = onSetAudioLoudnessEnabled,
+                            modifier = Modifier.testTag("audio_loudness_switch")
+                        )
+                    }
+                    Slider(
+                        value = AudioQualityPolicy.clampLoudnessMb(settings.audioLoudnessGainMb).toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw / 50f).roundToInt() * 50)
+                                .coerceIn(AudioQualityPolicy.MIN_LOUDNESS_MB, AudioQualityPolicy.MAX_LOUDNESS_MB)
+                            onSetAudioLoudnessGainMb(snapped)
+                        },
+                        valueRange = AudioQualityPolicy.MIN_LOUDNESS_MB.toFloat()..
+                            AudioQualityPolicy.MAX_LOUDNESS_MB.toFloat(),
+                        enabled = settings.audioLoudnessEnabled,
+                        modifier = Modifier.testTag("audio_loudness_slider")
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Spatial audio",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = if (audioCapabilities.spatialSupported) {
+                                    "Supported by this device. Off by default; applies when enabled and supported by the output route."
+                                } else {
+                                    "Not supported by this device or Android version."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = audioCapabilities.spatialSupported && settings.spatialAudioEnabled,
+                            enabled = audioCapabilities.spatialSupported,
+                            onCheckedChange = onSetSpatialAudioEnabled,
+                            modifier = Modifier.testTag("spatial_audio_switch")
                         )
                     }
                 }

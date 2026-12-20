@@ -74,6 +74,15 @@
             android:process=":crash_recovery"
             android:theme="@style/Theme.LumaBrowser" />
 
+        <activity
+            android:name=".media.AodVisualActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.LumaBrowser" />
+
         <service
             android:name=".media.MediaPlaybackService"
             android:exported="false"

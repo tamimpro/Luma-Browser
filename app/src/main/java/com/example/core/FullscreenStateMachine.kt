@@ -15,23 +15,41 @@ data class VideoAspect(
     val isLandscape: Boolean get() = isValid && width.toFloat() / height.toFloat() > 1.05f
 }
 
+/**
+ * Snapshot of the Activity's orientation state captured right before entering fullscreen,
+ * used on exit so the app always returns to the exact pre-fullscreen orientation mode.
+ */
+data class PreFullscreenOrientationSnapshot(
+    val orientation: FullscreenOrientation = FullscreenOrientation.PORTRAIT,
+    val requestedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+    val isInMultiWindow: Boolean = false
+)
+
 data class FullscreenState(
     val isFullscreen: Boolean = false,
     val fullscreenTabId: String? = null,
     val orientation: FullscreenOrientation = FullscreenOrientation.PORTRAIT,
     val chromeHidden: Boolean = false,
     val keepScreenOn: Boolean = false,
-    val storedAspectByTab: Map<String, VideoAspect> = emptyMap()
+    val storedAspectByTab: Map<String, VideoAspect> = emptyMap(),
+    val preFullscreenSnapshot: PreFullscreenOrientationSnapshot? = null
 )
 
 sealed interface FullscreenEffect {
     data class ApplyFullscreen(
         val orientation: FullscreenOrientation,
         val hideSystemBars: Boolean,
-        val keepScreenOn: Boolean
+        val keepScreenOn: Boolean,
+        val skipOrientationLock: Boolean = false
     ) : FullscreenEffect
 
-    data object SnapPortraitThenRelease : FullscreenEffect
+    data class RestoreOrientation(
+        val targetOrientation: FullscreenOrientation,
+        val restoredRequestedOrientation: Int,
+        val holdTargetUntilUprightOrSettle: Boolean,
+        val skipOrientationLock: Boolean = false
+    ) : FullscreenEffect
+
     data object None : FullscreenEffect
 }
 
@@ -43,20 +61,43 @@ data class FullscreenTransition(
 /**
  * Single source of truth state machine for fullscreen video across all websites.
  * Only GeckoView ContentDelegate.onFullScreen may enter fullscreen, and only for the active tab.
- * Video aspect reports are stored per tab and never rotate the screen outside fullscreen.
+ * Captures the exact pre-fullscreen orientation snapshot on entry and restores it cleanly on exit,
+ * preventing stale landscape locks across repeated enter/exit, Back, Settings, PiP, and split-screen.
  */
 object FullscreenStateMachine {
+
+    fun isExplicitOrientationLock(requestedOrientation: Int): Boolean {
+        return when (requestedOrientation) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR,
+            ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR,
+            ActivityInfo.SCREEN_ORIENTATION_USER,
+            ActivityInfo.SCREEN_ORIENTATION_FULL_USER -> false
+            else -> true
+        }
+    }
 
     fun onGeckoFullScreenChanged(
         current: FullscreenState,
         tabId: String,
         activeTabId: String?,
-        entered: Boolean
+        entered: Boolean,
+        currentSnapshot: PreFullscreenOrientationSnapshot? = null
     ): FullscreenTransition {
         if (entered) {
             if (tabId != activeTabId) {
                 // Ignore fullscreen requests from background tabs.
                 return FullscreenTransition(current, FullscreenEffect.None)
+            }
+            // Preserve the original snapshot if already in fullscreen (e.g., aspect update or re-entry).
+            val snapshot = if (current.isFullscreen && current.preFullscreenSnapshot != null) {
+                current.preFullscreenSnapshot
+            } else {
+                currentSnapshot ?: PreFullscreenOrientationSnapshot(
+                    orientation = FullscreenOrientation.PORTRAIT,
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                    isInMultiWindow = false
+                )
             }
             val aspect = current.storedAspectByTab[tabId]
             val targetOrientation = if (aspect?.isLandscape == true) {
@@ -69,14 +110,16 @@ object FullscreenStateMachine {
                 fullscreenTabId = tabId,
                 orientation = targetOrientation,
                 chromeHidden = true,
-                keepScreenOn = true
+                keepScreenOn = true,
+                preFullscreenSnapshot = snapshot
             )
             return FullscreenTransition(
                 state = next,
                 effect = FullscreenEffect.ApplyFullscreen(
                     orientation = targetOrientation,
                     hideSystemBars = true,
-                    keepScreenOn = true
+                    keepScreenOn = true,
+                    skipOrientationLock = snapshot.isInMultiWindow
                 )
             )
         } else {
@@ -114,11 +157,13 @@ object FullscreenStateMachine {
             orientation = targetOrientation,
             storedAspectByTab = updatedMap
         )
+        val skipLock = current.preFullscreenSnapshot?.isInMultiWindow == true
         val effect = if (targetOrientation != current.orientation) {
             FullscreenEffect.ApplyFullscreen(
                 orientation = targetOrientation,
                 hideSystemBars = true,
-                keepScreenOn = true
+                keepScreenOn = true,
+                skipOrientationLock = skipLock
             )
         } else {
             FullscreenEffect.None
@@ -150,33 +195,50 @@ object FullscreenStateMachine {
 
     fun onEnterPictureInPicture(current: FullscreenState): FullscreenTransition = exitFullscreen(current)
 
+    fun onExitedPictureInPicture(current: FullscreenState): FullscreenTransition = exitFullscreen(current)
+
     fun onAppResumed(current: FullscreenState): FullscreenTransition {
-        return if (!current.isFullscreen) {
-            FullscreenTransition(
-                state = current.copy(
-                    orientation = FullscreenOrientation.PORTRAIT,
-                    chromeHidden = false,
-                    keepScreenOn = false
-                ),
-                effect = FullscreenEffect.SnapPortraitThenRelease
-            )
-        } else {
-            FullscreenTransition(current, FullscreenEffect.None)
+        // Only clear stale fullscreen locks; never clobber a non-fullscreen user's orientation.
+        if (current.isFullscreen || current.chromeHidden || current.keepScreenOn || current.preFullscreenSnapshot != null) {
+            return exitFullscreen(current)
         }
+        return FullscreenTransition(current, FullscreenEffect.None)
     }
 
-    fun exitFullscreen(current: FullscreenState): FullscreenTransition {
-        if (!current.isFullscreen && !current.chromeHidden && !current.keepScreenOn) {
+    fun exitFullscreen(
+        current: FullscreenState,
+        isInMultiWindowNow: Boolean = false
+    ): FullscreenTransition {
+        if (!current.isFullscreen && !current.chromeHidden && !current.keepScreenOn && current.preFullscreenSnapshot == null) {
             return FullscreenTransition(current, FullscreenEffect.None)
         }
+        val snapshot = current.preFullscreenSnapshot
+        val targetOrientation = snapshot?.orientation ?: FullscreenOrientation.PORTRAIT
+        val restoredReq = snapshot?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val skipLock = isInMultiWindowNow || snapshot?.isInMultiWindow == true
+        // If user had sensor/unspecified orientation and was in portrait before fullscreen,
+        // hold portrait cleanly on exit until upright so tilting in hand does not snap back to landscape.
+        val holdUntilUpright = !skipLock &&
+            !isExplicitOrientationLock(restoredReq) &&
+            targetOrientation == FullscreenOrientation.PORTRAIT
+
         val next = current.copy(
             isFullscreen = false,
             fullscreenTabId = null,
-            orientation = FullscreenOrientation.PORTRAIT,
+            orientation = targetOrientation,
             chromeHidden = false,
-            keepScreenOn = false
+            keepScreenOn = false,
+            preFullscreenSnapshot = null
         )
-        return FullscreenTransition(next, FullscreenEffect.SnapPortraitThenRelease)
+        return FullscreenTransition(
+            state = next,
+            effect = FullscreenEffect.RestoreOrientation(
+                targetOrientation = targetOrientation,
+                restoredRequestedOrientation = restoredReq,
+                holdTargetUntilUprightOrSettle = holdUntilUpright,
+                skipOrientationLock = skipLock
+            )
+        )
     }
 
     fun onGeckoFullScreenChangedGuarded(
@@ -185,14 +247,21 @@ object FullscreenStateMachine {
         activeTabId: String?,
         entered: Boolean,
         settingsOverlayWasOpen: Boolean,
-        explicitExitRequested: Boolean
+        explicitExitRequested: Boolean,
+        currentSnapshot: PreFullscreenOrientationSnapshot? = null
     ): FullscreenTransition {
         if (!entered && current.isFullscreen && settingsOverlayWasOpen && !explicitExitRequested) {
             // Dismissing an in-player settings overlay (e.g. YouTube menu/bottom sheet) must never
             // kick the user out of fullscreen or flip orientation.
             return FullscreenTransition(current, FullscreenEffect.None)
         }
-        return onGeckoFullScreenChanged(current, tabId, activeTabId, entered)
+        return onGeckoFullScreenChanged(
+            current = current,
+            tabId = tabId,
+            activeTabId = activeTabId,
+            entered = entered,
+            currentSnapshot = currentSnapshot
+        )
     }
 
     /**

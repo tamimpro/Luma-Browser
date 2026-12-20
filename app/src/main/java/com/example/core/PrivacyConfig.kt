@@ -122,7 +122,7 @@ enum class LumaThemeMode(
     DYNAMIC("dynamic", "Dynamic Wallpaper", "Matches system theme");
 
     companion object {
-        fun fromId(id: String?): LumaThemeMode = entries.firstOrNull { it.id == id } ?: DEEP_SPACE
+        fun fromId(id: String?): LumaThemeMode = entries.firstOrNull { it.id == id } ?: NEBULA
     }
 }
 
@@ -135,7 +135,7 @@ data class BrowserSettings(
     val httpsOnlyEnabled: Boolean = true,
     val blockPopupsEnabled: Boolean = true,
     val popupAllowedSites: Set<String> = emptySet(),
-    val themeMode: LumaThemeMode = LumaThemeMode.DEEP_SPACE,
+    val themeMode: LumaThemeMode = LumaThemeMode.NEBULA,
     val defaultTextZoomPercent: Int = 100,
     val entryUpdatePromptsEnabled: Boolean = true,
     val forceDarkDisabledHosts: Set<String> = emptySet(),
@@ -147,7 +147,15 @@ data class BrowserSettings(
     val backgroundPlayEnabled: Boolean = true,
     val backgroundCrossfadeEnabled: Boolean = true,
     val backgroundCrossfadeSeconds: Int = CrossfadeConfig.DEFAULT_LEAD_SECONDS,
-    val confirmBeforeExit: Boolean = true
+    val confirmBeforeExit: Boolean = true,
+    val preferMaxAudioQuality: Boolean = true,
+    val audioEqEnabled: Boolean = false,
+    val audioEqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val audioEqBandLevelsDb: List<Int> = AudioEqPreset.FLAT.bandLevelsDb,
+    val audioLoudnessEnabled: Boolean = false,
+    val audioLoudnessGainMb: Int = AudioQualityPolicy.DEFAULT_LOUDNESS_MB,
+    val spatialAudioEnabled: Boolean = false,
+    val aodAudioVisualEnabled: Boolean = true
 ) {
     val effectiveDohUri: String
         get() = when (dohProvider) {
