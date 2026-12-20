@@ -47,8 +47,11 @@ import com.example.core.TabGroup
 import com.example.core.TabGroupManager
 import com.example.core.TabTrackerCountState
 import com.example.core.TabTrackerCounter
+import com.example.core.ResumeRecoveryAction
 import com.example.core.UnblockNavigationPolicy
 import com.example.core.UrlUtils
+import com.example.core.VideoProbeResult
+import com.example.core.VideoRecoveryPolicy
 import com.example.crash.CrashHandler
 import com.example.data.BookmarkEntity
 import com.example.data.DownloadEntity
@@ -277,6 +280,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var updateDownloadJob: Job? = null
     private var updateDownloadCancelFlag: AtomicBoolean? = null
 
+    private val _surfaceRecoveryToken = MutableStateFlow(0)
+    val surfaceRecoveryToken: StateFlow<Int> = _surfaceRecoveryToken.asStateFlow()
+
+    private var backgroundedAtMs: Long = 0L
+    private var screenWasLocked: Boolean = false
+    private var hadMemoryPressure: Boolean = false
+    private val memoryPressureTabIds = mutableSetOf<String>()
+
     private var geckoViewRef: WeakReference<GeckoView>? = null
     private var suggestionJob: Job? = null
 
@@ -347,6 +358,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             updatedAtMs = System.currentTimeMillis()
                         )
                     }
+                }
+            }
+        }
+        GeckoEngineManager.onVideoProbeListener = { json ->
+            viewModelScope.launch {
+                val tab = activeTab() ?: return@launch
+                if (tab.isHomepage || tab.isFtpPage) return@launch
+                val probe = VideoProbeResult(
+                    tabId = tab.id,
+                    hasVideo = json.optBoolean("hasVideo", false),
+                    videoWidth = json.optInt("videoWidth", 0),
+                    readyState = json.optInt("readyState", 0),
+                    hasError = json.optBoolean("hasError", false),
+                    currentTimeSec = json.optDouble("currentTime", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                    paused = json.optBoolean("paused", true)
+                )
+                val snapshot = sessionManager.getVideoSnapshot(tab.id)
+                val shouldReload = VideoRecoveryPolicy.shouldReloadAfterProbe(
+                    snapshot = snapshot,
+                    probe = probe,
+                    recentAutoRestores = sessionManager.recentAutoRestores(tab.id),
+                    nowMs = System.currentTimeMillis()
+                )
+                if (shouldReload) {
+                    sessionManager.recreateAndRestoreTab(tab, snapshot)
+                } else if (snapshot != null && snapshot.wasPlaying && probe.paused && probe.hasVideo) {
+                    GeckoEngineManager.sendVideoCommand(
+                        command = "restore_time",
+                        value = snapshot.positionSec.takeIf { it > 0.5 },
+                        wasPlaying = true
+                    )
                 }
             }
         }
@@ -959,6 +1001,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _activePanel.value = ActivePanel.None
             return
         }
+        val departingTab = activeTab()
+        if (departingTab != null && !departingTab.isHomepage && !departingTab.isFtpPage) {
+            val fs = _fullscreenVideoState.value
+            if (fs.tabId == departingTab.id && fs.hasActiveVideo) {
+                sessionManager.saveVideoSnapshot(
+                    tabId = departingTab.id,
+                    url = departingTab.url,
+                    positionSec = fs.currentTimeSec,
+                    durationSec = fs.durationSec,
+                    isPlaying = fs.isPlaying
+                )
+            }
+        }
         captureActiveThumbnail()
         val currentIdx = _clusterState.value.tabs.indexOfFirst { it.id == _clusterState.value.activeTabId }
         val nextIdx = _clusterState.value.tabs.indexOfFirst { it.id == tabId }
@@ -993,8 +1048,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (!_ftpStatesByTab.value.containsKey(next.id)) {
                 openFtpUrlInTab(next.id, next.url, recordHistoryStep = false)
             }
-        } else if (next != null && !next.isHomepage && sessionManager.getExistingSession(next.id) == null) {
-            loadUrlWhenSettingsReady(next, next.url, setActive = true)
+        } else if (next != null && !next.isHomepage) {
+            val hadPressureForTab = memoryPressureTabIds.remove(next.id)
+            val snapshot = sessionManager.getVideoSnapshot(next.id)
+            val recoveryAction = VideoRecoveryPolicy.decideOnTabActivated(
+                sessionExists = sessionManager.getExistingSession(next.id) != null,
+                sessionOpen = sessionManager.isSessionOpen(next.id),
+                hasCrashedOrKilled = next.hasCrashed || sessionManager.isTabOsKilled(next.id),
+                isHomepage = next.isHomepage,
+                isFtpPage = next.isFtpPage,
+                hadMemoryPressureSinceDeactivated = hadPressureForTab,
+                hasMediaSnapshot = snapshot != null,
+                recentAutoRestores = sessionManager.recentAutoRestores(next.id),
+                nowMs = System.currentTimeMillis()
+            )
+            when (recoveryAction) {
+                ResumeRecoveryAction.RECREATE_SESSION_AND_RESTORE -> {
+                    if (sessionManager.getExistingSession(next.id) == null && snapshot == null) {
+                        loadUrlWhenSettingsReady(next, next.url, setActive = true)
+                    } else {
+                        sessionManager.recreateAndRestoreTab(next, snapshot)
+                        _surfaceRecoveryToken.value += 1
+                    }
+                }
+                ResumeRecoveryAction.REBIND_SURFACE_AND_PROBE -> {
+                    triggerSurfaceRebindAndProbe(next.id, snapshot)
+                }
+                ResumeRecoveryAction.NONE -> Unit
+            }
         }
         persistNormalTabs()
     }
@@ -1958,7 +2039,69 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun onScreenLocked() {
+        screenWasLocked = true
+        val tab = activeTab()
+        if (tab != null && !tab.isHomepage && !tab.isFtpPage) {
+            val fs = _fullscreenVideoState.value
+            if (fs.tabId == tab.id && fs.hasActiveVideo) {
+                sessionManager.saveVideoSnapshot(
+                    tabId = tab.id,
+                    url = tab.url,
+                    positionSec = fs.currentTimeSec,
+                    durationSec = fs.durationSec,
+                    isPlaying = fs.isPlaying
+                )
+            }
+        }
+    }
+
+    fun onMemoryPressure(trimLevel: Int) {
+        if (!VideoRecoveryPolicy.isHeavyMemoryPressure(trimLevel)) return
+        hadMemoryPressure = true
+        _clusterState.value.tabs.forEach { tab ->
+            if (!tab.isHomepage && !tab.isFtpPage) {
+                memoryPressureTabIds.add(tab.id)
+            }
+        }
+    }
+
+    private fun triggerSurfaceRebindAndProbe(
+        tabId: String,
+        snapshot: com.example.core.VideoRecoverySnapshot?
+    ) {
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(120L)
+            if (_clusterState.value.activeTabId != tabId) return@launch
+            _surfaceRecoveryToken.value += 1
+            sessionManager.setActiveTab(tabId)
+            kotlinx.coroutines.delay(220L)
+            if (_clusterState.value.activeTabId != tabId) return@launch
+            GeckoEngineManager.sendVideoCommand(
+                command = "recover_video",
+                value = snapshot?.positionSec?.takeIf { it > 0.5 },
+                wasPlaying = snapshot?.wasPlaying
+            )
+        }
+    }
+
     fun onAppBackgrounded() {
+        backgroundedAtMs = System.currentTimeMillis()
+        val tab = activeTab()
+        if (tab != null && !tab.isHomepage && !tab.isFtpPage) {
+            val fs = _fullscreenVideoState.value
+            if (fs.tabId == tab.id && fs.hasActiveVideo) {
+                sessionManager.saveVideoSnapshot(
+                    tabId = tab.id,
+                    url = tab.url,
+                    positionSec = fs.currentTimeSec,
+                    durationSec = fs.durationSec,
+                    isPlaying = fs.isPlaying
+                )
+            } else {
+                sessionManager.saveVideoSnapshot(tabId = tab.id, url = tab.url)
+            }
+        }
         val prevFsTabId = _fullscreenState.value.fullscreenTabId
         exitFullscreen { FullscreenStateMachine.onAppBackgrounded(it) }
         if (prevFsTabId != null) {
@@ -1986,6 +2129,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val transition = FullscreenStateMachine.onAppResumed(_fullscreenState.value)
         _fullscreenState.value = transition.state
         _fullscreenEffectEvents.tryEmit(transition)
+
+        val now = System.currentTimeMillis()
+        val bgDurationMs = if (backgroundedAtMs > 0L) (now - backgroundedAtMs).coerceAtLeast(0L) else 0L
+        val locked = screenWasLocked
+        val pressured = hadMemoryPressure
+        backgroundedAtMs = 0L
+        screenWasLocked = false
+        hadMemoryPressure = false
+
+        val tab = activeTab() ?: return
+        if (tab.isHomepage || tab.isFtpPage) return
+        if (pressured) memoryPressureTabIds.remove(tab.id)
+
+        val snapshot = sessionManager.getVideoSnapshot(tab.id)
+        val action = VideoRecoveryPolicy.decideOnResume(
+            sessionExists = sessionManager.getExistingSession(tab.id) != null,
+            sessionOpen = sessionManager.isSessionOpen(tab.id),
+            hasCrashedOrKilled = tab.hasCrashed || sessionManager.isTabOsKilled(tab.id),
+            isHomepage = tab.isHomepage,
+            isFtpPage = tab.isFtpPage,
+            backgroundDurationMs = bgDurationMs,
+            screenWasLocked = locked,
+            hadMemoryPressure = pressured,
+            hasMediaSnapshot = snapshot != null || _fullscreenVideoState.value.hasActiveVideo,
+            isYoutubePage = GoogleDomainPolicy.isYoutubeHost(tab.url),
+            recentAutoRestores = sessionManager.recentAutoRestores(tab.id),
+            nowMs = now
+        )
+        when (action) {
+            ResumeRecoveryAction.RECREATE_SESSION_AND_RESTORE -> {
+                sessionManager.recreateAndRestoreTab(tab, snapshot)
+                _surfaceRecoveryToken.value += 1
+            }
+            ResumeRecoveryAction.REBIND_SURFACE_AND_PROBE -> {
+                triggerSurfaceRebindAndProbe(tab.id, snapshot)
+            }
+            ResumeRecoveryAction.NONE -> Unit
+        }
     }
 
     // URL bar scroll & reveal controls
@@ -2527,6 +2708,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         GeckoEngineManager.onAdBlockedListener = null
         GeckoEngineManager.onVideoStateListener = null
         GeckoEngineManager.onVideoCommandAckListener = null
+        GeckoEngineManager.onVideoProbeListener = null
         GeckoEngineManager.onRememberedDohChangedListener = null
         GeckoEngineManager.onPageScrollMetricsListener = null
         GeckoEngineManager.onRedirectStubDetectedListener = null

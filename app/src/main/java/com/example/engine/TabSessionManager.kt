@@ -22,6 +22,8 @@ import com.example.core.SiteControlRule
 import com.example.core.SmartBypassAction
 import com.example.core.UnblockNavigationPolicy
 import com.example.core.UrlUtils
+import com.example.core.VideoRecoveryPolicy
+import com.example.core.VideoRecoverySnapshot
 import com.example.data.BrowserRepository
 import com.example.data.SitePermissionType
 import com.example.media.MediaPlaybackBridge
@@ -105,6 +107,12 @@ class TabSessionManager(
         val playbackTimeSec: Double
     )
 
+    private data class PendingVideoRestore(
+        val url: String,
+        val positionSec: Double,
+        val wasPlaying: Boolean
+    )
+
     private val sessions = mutableMapOf<String, GeckoSession>()
     private val mediaSessions = mutableMapOf<String, MediaSession>()
     private val allowHttpOnceHosts = mutableSetOf<String>()
@@ -115,7 +123,12 @@ class TabSessionManager(
     private val lastHistoryJobByTab = mutableMapOf<String, Job>()
     private val allowedNewSessionHintsByTab = mutableMapOf<String, AllowedNewSessionHint>()
     private val slippedVideoRedirectByTab = ConcurrentHashMap<String, SlippedVideoRedirect>()
-    private val pendingVideoRestoreByTab = ConcurrentHashMap<String, Pair<String, Double>>()
+    private val pendingVideoRestoreByTab = ConcurrentHashMap<String, PendingVideoRestore>()
+    private val savedSessionStates = ConcurrentHashMap<String, GeckoSession.SessionState>()
+    private val videoSnapshotsByTab = ConcurrentHashMap<String, VideoRecoverySnapshot>()
+    private val osKilledTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val recentAutoRestoresByTab = ConcurrentHashMap<String, List<Long>>()
+    private val pendingSmartBypassByTab = ConcurrentHashMap<String, Runnable>()
     private val popupInitialCommittedByTab = mutableSetOf<String>()
     private val popupUserNavDepthByTab = mutableMapOf<String, Int>()
     private val pendingPopupUserNavByTab = mutableSetOf<String>()
@@ -129,6 +142,84 @@ class TabSessionManager(
 
     fun clearPrivatePermissions() {
         privateSessionPermissions.clear()
+    }
+
+    fun getVideoSnapshot(tabId: String): VideoRecoverySnapshot? = videoSnapshotsByTab[tabId]
+
+    fun saveVideoSnapshot(
+        tabId: String,
+        url: String,
+        positionSec: Double? = null,
+        durationSec: Double? = null,
+        isPlaying: Boolean? = null
+    ) {
+        if (url.isBlank() || !UrlUtils.isHttpOrHttps(url)) return
+        val merged = VideoRecoveryPolicy.mergeSnapshot(
+            existing = videoSnapshotsByTab[tabId],
+            tabId = tabId,
+            url = url,
+            positionSec = positionSec,
+            durationSec = durationSec,
+            isPlaying = isPlaying,
+            nowMs = System.currentTimeMillis()
+        )
+        videoSnapshotsByTab[tabId] = merged
+    }
+
+    fun isSessionOpen(tabId: String): Boolean {
+        val session = sessions[tabId] ?: return false
+        return SafeUtils.safeCall("TabSessionManager", false) { session.isOpen }
+    }
+
+    fun isTabOsKilled(tabId: String): Boolean = osKilledTabIds.contains(tabId)
+
+    fun recentAutoRestores(tabId: String): List<Long> = recentAutoRestoresByTab[tabId].orEmpty()
+
+    fun cancelPendingSmartBypass(tabId: String) {
+        pendingSmartBypassByTab.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    fun recreateAndRestoreTab(
+        tab: BrowserTab,
+        snapshot: VideoRecoverySnapshot? = videoSnapshotsByTab[tab.id]
+    ): GeckoSession? {
+        val now = System.currentTimeMillis()
+        val updated = VideoRecoveryPolicy.recordAutoRestoreTimestamp(recentAutoRestoresByTab[tab.id].orEmpty(), now)
+        recentAutoRestoresByTab[tab.id] = updated
+        osKilledTabIds.remove(tab.id)
+
+        val oldSession = sessions.remove(tab.id)
+        mediaSessions.remove(tab.id)
+        cancelPendingSmartBypass(tab.id)
+        SafeUtils.safeRun("TabSessionManager") {
+            oldSession?.close()
+        }
+
+        val restoreTargetUrl = snapshot?.url?.takeIf { UrlUtils.isHttpOrHttps(it) } ?: tab.url
+        if (snapshot != null && (snapshot.hasRecoverablePosition || snapshot.wasPlaying)) {
+            pendingVideoRestoreByTab[tab.id] = PendingVideoRestore(
+                url = restoreTargetUrl,
+                positionSec = snapshot.positionSec.coerceAtLeast(0.0),
+                wasPlaying = snapshot.wasPlaying
+            )
+        }
+
+        callbacks.onTabMetaUpdated(tab.id) { it.copy(hasCrashed = false, isLoading = true) }
+        val newSession = getOrCreateSession(tab.copy(hasCrashed = false)) ?: return null
+        val savedState = if (!tab.isPrivate) savedSessionStates[tab.id] else null
+        SafeUtils.safeRun("TabSessionManager") {
+            applyPolicyToSession(tab.id, tab.isPrivate, newSession, restoreTargetUrl)
+            if (savedState != null) {
+                newSession.restoreState(savedState)
+            } else if (UrlUtils.isHttpOrHttps(restoreTargetUrl)) {
+                newSession.loadUri(restoreTargetUrl)
+            }
+            newSession.setActive(callbacks.isActiveTab(tab.id))
+            if (callbacks.isActiveTab(tab.id)) {
+                newSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            }
+        }
+        return newSession
     }
 
     fun getExistingSession(tabId: String): GeckoSession? = sessions[tabId]
@@ -373,7 +464,11 @@ class TabSessionManager(
                     callbacks.onRememberRedirectAdDomain(slipped.sourceHost, slipped.slippedHost)
                 }
                 if (slipped.playbackTimeSec > 0.0) {
-                    pendingVideoRestoreByTab[tabId] = slipped.sourceUrl to slipped.playbackTimeSec
+                    pendingVideoRestoreByTab[tabId] = PendingVideoRestore(
+                        url = slipped.sourceUrl,
+                        positionSec = slipped.playbackTimeSec,
+                        wasPlaying = true
+                    )
                 }
                 val session = sessions[tabId]
                 val tab = callbacks.currentTab(tabId)
@@ -514,11 +609,17 @@ class TabSessionManager(
             MediaPlaybackBridge.stopService(context)
         }
         pendingSeekFallbackByTab.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        cancelPendingSmartBypass(tabId)
         lastCapturedUrlByTab.remove(tabId)
         lastCommittedUrlByTab.remove(tabId)
         titleMatchedUrlByTab.remove(tabId)
         lastHistoryJobByTab.remove(tabId)
         allowedNewSessionHintsByTab.remove(tabId)
+        savedSessionStates.remove(tabId)
+        videoSnapshotsByTab.remove(tabId)
+        pendingVideoRestoreByTab.remove(tabId)
+        osKilledTabIds.remove(tabId)
+        recentAutoRestoresByTab.remove(tabId)
         popupInitialCommittedByTab.remove(tabId)
         popupUserNavDepthByTab.remove(tabId)
         pendingPopupUserNavByTab.remove(tabId)
@@ -608,16 +709,27 @@ class TabSessionManager(
         blockedTargetUrl: String
     ): Boolean {
         val lastTap = GeckoEngineManager.latestUserTapContext()
+        val tapId = lastTap?.tapId ?: 0L
+        val alreadyHonored = GeckoEngineManager.isTapDestinationHonored(tapId)
         val action = PopupBlockerPolicy.resolveSmartBypass(
             sourcePageUrl = sourcePageUrl,
             blockedTargetUrl = blockedTargetUrl,
-            lastTap = lastTap
+            lastTap = lastTap,
+            tapAlreadyHonored = alreadyHonored
         )
         if (action !is SmartBypassAction.NavigateToRememberedLink) return false
-        if (lastTap != null) {
-            GeckoEngineManager.consumeUserTapContext(lastTap.timestampMs)
-        }
-        mainHandler.post {
+        cancelPendingSmartBypass(tabId)
+        val runner = Runnable {
+            pendingSmartBypassByTab.remove(tabId)
+            if (tapId > 0L && GeckoEngineManager.isTapDestinationHonored(tapId)) {
+                return@Runnable
+            }
+            if (tapId > 0L) {
+                GeckoEngineManager.markTapDestinationHonored(tapId)
+            }
+            if (lastTap != null) {
+                GeckoEngineManager.consumeUserTapContext(lastTap.timestampMs)
+            }
             SafeUtils.safeRun("TabSessionManager") {
                 val tab = callbacks.currentTab(tabId)
                 val siteRule = callbacks.siteRuleForUrl(action.url)
@@ -629,6 +741,14 @@ class TabSessionManager(
                         .referrer(session)
                 )
             }
+        }
+        if (tapId > 0L) {
+            // Brief window so a legitimate <a target="_blank"> or button navigation arriving right
+            // after a blocked ad popup cancels this fallback and opens cleanly once without double load.
+            pendingSmartBypassByTab[tabId] = runner
+            mainHandler.postDelayed(runner, 120L)
+        } else {
+            mainHandler.post(runner)
         }
         return true
     }
@@ -745,6 +865,8 @@ class TabSessionManager(
                     // New-window requests (target=_blank / window.open)
                     if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
                         val effectiveNewUri = RedirectResolver.unwrapKnownRedirectUrl(uri) ?: uri
+                        val lastTap = GeckoEngineManager.latestUserTapContext()
+                        val tapId = lastTap?.tapId ?: 0L
                         when (
                             val popupDecision = PopupBlockerPolicy.evaluateNewWindow(
                                 sourcePageUrl = currentPageUrl,
@@ -752,7 +874,8 @@ class TabSessionManager(
                                 hasUserGesture = request.hasUserGesture,
                                 blockPopupsEnabled = settings.blockPopupsEnabled,
                                 allowedSites = settings.popupAllowedSites,
-                                lastTap = GeckoEngineManager.latestUserTapContext()
+                                lastTap = lastTap,
+                                tapAlreadyHonored = GeckoEngineManager.isTapDestinationHonored(tapId)
                             )
                         ) {
                             is PopupDecision.Block -> {
@@ -761,6 +884,10 @@ class TabSessionManager(
                                 return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                             }
                             PopupDecision.Allow -> {
+                                cancelPendingSmartBypass(tabId)
+                                if (tapId > 0L) {
+                                    GeckoEngineManager.markTapDestinationHonored(tapId)
+                                }
                                 allowedNewSessionHintsByTab[tabId] = AllowedNewSessionHint(
                                     uri = uri,
                                     hasUserGesture = request.hasUserGesture,
@@ -795,6 +922,11 @@ class TabSessionManager(
                             trySmartPopupBypass(tabId, session, currentPageUrl, uri)
                             return@safeCall GeckoResult.fromValue(AllowOrDeny.DENY)
                         }
+                    }
+
+                    // A genuine allowed same-tab navigation supersedes any delayed smart-bypass fallback.
+                    if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT && !request.isRedirect) {
+                        cancelPendingSmartBypass(tabId)
                     }
 
                     // Track user-created navigation inside popup tabs (distinguished from automatic redirects)
@@ -1004,6 +1136,7 @@ class TabSessionManager(
                             }
                         }
 
+                        val tapId = lastTap?.tapId ?: 0L
                         val popupDecision = PopupBlockerPolicy.evaluateNewWindow(
                             sourcePageUrl = parentUrl,
                             targetUrl = uri,
@@ -1011,12 +1144,17 @@ class TabSessionManager(
                             blockPopupsEnabled = settings.blockPopupsEnabled,
                             allowedSites = settings.popupAllowedSites,
                             lastTap = lastTap,
-                            nowMs = now
+                            nowMs = now,
+                            tapAlreadyHonored = GeckoEngineManager.isTapDestinationHonored(tapId)
                         )
                         if (popupDecision is PopupDecision.Block) {
                             callbacks.onPopupBlocked(tabId, sourceHost, uri, popupDecision.reason)
                             trySmartPopupBypass(tabId, session, parentUrl, uri)
                             return@safeCall GeckoResult.fromValue(null)
+                        }
+                        cancelPendingSmartBypass(tabId)
+                        if (tapId > 0L) {
+                            GeckoEngineManager.markTapDestinationHonored(tapId)
                         }
                     }
 
@@ -1200,13 +1338,25 @@ class TabSessionManager(
                     }
                     val pendingRestore = pendingVideoRestoreByTab[tabId]
                     if (success && pendingRestore != null &&
-                        PopupBlockerPolicy.isSameSite(pendingRestore.first, currentUrl)
+                        PopupBlockerPolicy.isSameSite(pendingRestore.url, currentUrl)
                     ) {
                         pendingVideoRestoreByTab.remove(tabId)
-                        val restoreSec = pendingRestore.second
-                        if (restoreSec > 0.0) {
+                        if (pendingRestore.positionSec > 0.0 || pendingRestore.wasPlaying) {
                             mainHandler.postDelayed({
-                                GeckoEngineManager.sendVideoCommand("restore_time", restoreSec)
+                                val sent = GeckoEngineManager.sendVideoCommand(
+                                    command = "restore_time",
+                                    value = pendingRestore.positionSec.takeIf { it > 0.0 },
+                                    wasPlaying = pendingRestore.wasPlaying
+                                )
+                                if (!sent) {
+                                    val ms = mediaSessions[tabId]
+                                    if (ms != null) {
+                                        if (pendingRestore.positionSec > 0.0) {
+                                            ms.seekTo(pendingRestore.positionSec, false)
+                                        }
+                                        if (pendingRestore.wasPlaying) ms.play() else ms.pause()
+                                    }
+                                }
                             }, 450L)
                         }
                     }
@@ -1260,6 +1410,15 @@ class TabSessionManager(
                             hasMixedContentWarning = updatedSec.hasMixedContentWarning
                         )
                     }
+                }
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState
+            ) {
+                if (!isPrivate) {
+                    savedSessionStates[tabId] = sessionState
                 }
             }
         }
@@ -1334,12 +1493,15 @@ class TabSessionManager(
 
             override fun onCrash(session: GeckoSession) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.currentTab(tabId)?.url?.let { saveVideoSnapshot(tabId, it) }
                     callbacks.onTabMetaUpdated(tabId) { it.copy(hasCrashed = true, isLoading = false) }
                 }
             }
 
             override fun onKill(session: GeckoSession) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    osKilledTabIds.add(tabId)
+                    callbacks.currentTab(tabId)?.url?.let { saveVideoSnapshot(tabId, it) }
                     callbacks.onTabMetaUpdated(tabId) { it.copy(hasCrashed = true, isLoading = false) }
                 }
             }
@@ -1800,6 +1962,7 @@ class TabSessionManager(
                 SafeUtils.safeRun("TabSessionManager") {
                     mediaSessions[tabId] = mediaSession
                     bindMediaCommands(mediaSession)
+                    callbacks.currentTab(tabId)?.url?.let { saveVideoSnapshot(tabId, it, isPlaying = true) }
                     MediaPlaybackBridge.startOrUpdateService(
                         context,
                         MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = true, isActive = true)
@@ -1811,6 +1974,7 @@ class TabSessionManager(
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
                     mediaSessions[tabId] = mediaSession
+                    callbacks.currentTab(tabId)?.url?.let { saveVideoSnapshot(tabId, it, isPlaying = false) }
                     if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
                         bindMediaCommands(mediaSession)
                         MediaPlaybackBridge.startOrUpdateService(
@@ -1824,6 +1988,7 @@ class TabSessionManager(
 
             override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    callbacks.currentTab(tabId)?.url?.let { saveVideoSnapshot(tabId, it, isPlaying = false) }
                     if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
                         MediaPlaybackBridge.stopService(context)
                     }
@@ -1840,6 +2005,9 @@ class TabSessionManager(
                     val dur = state.duration.takeIf { it.isFinite() && it > 0.0 }
                     val pos = state.position.takeIf { it.isFinite() && it >= 0.0 }
                     val rate = state.playbackRate.toFloat().takeIf { it.isFinite() && it > 0f }
+                    callbacks.currentTab(tabId)?.url?.let {
+                        saveVideoSnapshot(tabId, it, positionSec = pos, durationSec = dur)
+                    }
                     if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
                         val curInfo = MediaPlaybackBridge.mediaInfo.value
                         MediaPlaybackBridge.startOrUpdateService(

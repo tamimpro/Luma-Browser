@@ -475,7 +475,8 @@ try {
         action: "video_command",
         command: msg.command || "",
         value: msg.value,
-        qualityId: msg.qualityId || ""
+        qualityId: msg.qualityId || "",
+        wasPlaying: (typeof msg.wasPlaying === "boolean") ? msg.wasPlaying : undefined
       });
     } else if (msg.action === "fullscreen_state") {
       sendToActiveTabs({
@@ -502,6 +503,7 @@ try {
         msg.type === "user_tap_context" ||
         msg.type === "ad_blocked" ||
         msg.type === "video_command_ack" ||
+        msg.type === "video_probe_result" ||
         msg.type === "page_scroll_metrics" ||
         msg.type === "redirect_stub_detected"
       ) {

@@ -39,7 +39,10 @@ data class UserTapContext(
     val isAuthOrPaymentTarget: Boolean = false,
     val targetBlank: Boolean = false,
     val isVideoPlayerTap: Boolean = false,
-    val videoCurrentTimeSec: Double = -1.0
+    val videoCurrentTimeSec: Double = -1.0,
+    val isContinueOrDownloadButton: Boolean = false,
+    val tapId: Long = 0L,
+    val recoveredFromOverlay: Boolean = false
 )
 
 sealed interface PopupDecision {
@@ -645,7 +648,8 @@ object PopupBlockerPolicy {
         blockPopupsEnabled: Boolean,
         allowedSites: Set<String>,
         lastTap: UserTapContext?,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        tapAlreadyHonored: Boolean = false
     ): PopupDecision {
         val effectiveTarget = RedirectResolver.unwrapKnownRedirectUrl(targetUrl) ?: targetUrl
 
@@ -653,6 +657,14 @@ object PopupBlockerPolicy {
         // unless the user explicitly allowlisted this site's popups.
         val siteAllowed = isSitePopupAllowed(sourcePageUrl, allowedSites)
         if ((isBlockedAdOrPopupDomain(targetUrl) || isBlockedAdOrPopupDomain(effectiveTarget)) && !siteAllowed) {
+            return PopupDecision.Block(BlockedPopupReason.AD_DOMAIN)
+        }
+
+        // Previously learned redirect-ad domains for this site stay blocked as popups too.
+        if (!siteAllowed &&
+            !isSameSite(sourcePageUrl, effectiveTarget) &&
+            isRememberedRedirectDomain(sourcePageUrl, effectiveTarget)
+        ) {
             return PopupDecision.Block(BlockedPopupReason.AD_DOMAIN)
         }
 
@@ -668,14 +680,33 @@ object PopupBlockerPolicy {
         val freshTap = lastTap?.takeIf { (nowMs - it.timestampMs) in 0..USER_TAP_VALID_WINDOW_MS }
 
         // Invisible overlay trap detected at tap target.
+        // If we recovered a genuine, clean, non-ad visible link directly underneath the overlay
+        // AND the requested target literally matches that recovered href AND this tap has not been
+        // honored yet, allow the user's real link once while blocking any ad popups.
         if (freshTap != null && freshTap.isOverlayTrap) {
+            val recoveredHrefClean = freshTap.href.isNotBlank() &&
+                !isBlockedAdOrPopupDomain(freshTap.href) &&
+                !isRememberedRedirectDomain(sourcePageUrl, effectiveTarget)
+            val targetMatchesRecovered = recoveredHrefClean &&
+                (hrefMatchesTarget(freshTap.href, effectiveTarget) || hrefMatchesTarget(freshTap.href, targetUrl))
+            if (freshTap.recoveredFromOverlay && freshTap.isVisibleLink && targetMatchesRecovered) {
+                return if (tapAlreadyHonored) {
+                    PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
+                } else {
+                    PopupDecision.Allow
+                }
+            }
             return PopupDecision.Block(BlockedPopupReason.OVERLAY_TRAP)
         }
 
         // Genuine tap on a visible <a href="..."> link (including redirect wrappers like google.com/url).
         if (freshTap != null && freshTap.isVisibleLink && !freshTap.isOverlayTrap) {
             if (hrefMatchesTarget(freshTap.href, effectiveTarget) || hrefMatchesTarget(freshTap.href, targetUrl)) {
-                return PopupDecision.Allow
+                return if (tapAlreadyHonored) {
+                    PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
+                } else {
+                    PopupDecision.Allow
+                }
             }
             // User tapped a visible link to one URL, but script hijacked window.open to a different domain.
             val unwrappedHref = RedirectResolver.unwrapKnownRedirectUrl(freshTap.href) ?: freshTap.href
@@ -685,16 +716,41 @@ object PopupBlockerPolicy {
             ) {
                 return PopupDecision.Block(BlockedPopupReason.OVERLAY_TRAP)
             }
-            return PopupDecision.Allow
+            return if (tapAlreadyHonored) {
+                PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
+            } else {
+                PopupDecision.Allow
+            }
         }
 
-        // User tapped a visible interactive button (e.g. "Sign in with Google", payment checkout, same-site tool).
+        // User tapped a visible interactive button (e.g. "Sign in with Google", payment checkout, same-site tool,
+        // or an explicit Download / Continue intermediate-chain button on file-sharing pages).
         if (freshTap != null && freshTap.isInteractiveButton && !freshTap.isOverlayTrap) {
             if (freshTap.isAuthOrPaymentTarget ||
                 isTrustedAuthOrPaymentUrl(effectiveTarget) ||
                 isSameSite(sourcePageUrl, effectiveTarget)
             ) {
                 return PopupDecision.Allow
+            }
+            if (freshTap.isDownloadTarget || freshTap.isContinueOrDownloadButton) {
+                if (freshTap.href.isNotBlank()) {
+                    val matchesButtonHref = !isBlockedAdOrPopupDomain(freshTap.href) &&
+                        !isRememberedRedirectDomain(sourcePageUrl, effectiveTarget) &&
+                        (hrefMatchesTarget(freshTap.href, effectiveTarget) || hrefMatchesTarget(freshTap.href, targetUrl))
+                    return when {
+                        matchesButtonHref && !tapAlreadyHonored -> PopupDecision.Allow
+                        tapAlreadyHonored -> PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
+                        else -> PopupDecision.Block(BlockedPopupReason.OVERLAY_TRAP)
+                    }
+                }
+                return if (!tapAlreadyHonored &&
+                    !isBlockedAdOrPopupDomain(effectiveTarget) &&
+                    !isRememberedRedirectDomain(sourcePageUrl, effectiveTarget)
+                ) {
+                    PopupDecision.Allow
+                } else {
+                    PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
+                }
             }
             return PopupDecision.Block(BlockedPopupReason.SCRIPT_OR_TIMER)
         }
@@ -804,8 +860,12 @@ object PopupBlockerPolicy {
         sourcePageUrl: String,
         blockedTargetUrl: String,
         lastTap: UserTapContext?,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        tapAlreadyHonored: Boolean = false
     ): SmartBypassAction {
+        if (tapAlreadyHonored) {
+            return SmartBypassAction.StayOnPage
+        }
         val freshTap = lastTap?.takeIf {
             (nowMs - it.timestampMs) in 0..USER_TAP_VALID_WINDOW_MS
         }
@@ -828,7 +888,8 @@ object PopupBlockerPolicy {
             if (rememberedHref.isNotBlank() &&
                 UrlUtils.isHttpOrHttps(rememberedHref) &&
                 !isBlockedAdOrPopupDomain(rememberedHref) &&
-                (freshTap.isVisibleLink || freshTap.isDownloadTarget)
+                !isRememberedRedirectDomain(sourcePageUrl, rememberedHref) &&
+                (freshTap.isVisibleLink || freshTap.isDownloadTarget || freshTap.isContinueOrDownloadButton)
             ) {
                 val sameAsBlocked = rememberedHref.equals(blockedTargetUrl.trim(), ignoreCase = true)
                 val isWrapperRecovery = RedirectResolver.isKnownRedirectWrapperUrl(blockedTargetUrl) ||
@@ -850,6 +911,7 @@ object PopupBlockerPolicy {
         val unwrappedBlocked = RedirectResolver.unwrapKnownRedirectUrl(blockedTargetUrl)
         if (!unwrappedBlocked.isNullOrBlank() &&
             !isBlockedAdOrPopupDomain(unwrappedBlocked) &&
+            !isRememberedRedirectDomain(sourcePageUrl, unwrappedBlocked) &&
             !urlsEqualIgnoringFragment(unwrappedBlocked, sourcePageUrl)
         ) {
             return SmartBypassAction.NavigateToRememberedLink(

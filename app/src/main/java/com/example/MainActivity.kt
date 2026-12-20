@@ -171,12 +171,21 @@ class MainActivity : ComponentActivity() {
     private val viewModel: BrowserViewModel by viewModels()
     private var isInPipMode by mutableStateOf(false)
     private var powerSaveReceiverRegistered = false
+    private var screenOffReceiverRegistered = false
     private var thermalStatusListener: Any? = null
 
     private val powerSaveReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) {
                 DisplayRefreshRateController.applyOptimalRefreshRate(this@MainActivity)
+            }
+        }
+    }
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                viewModel.onScreenLocked()
             }
         }
     }
@@ -279,6 +288,15 @@ class MainActivity : ComponentActivity() {
                 )
                 powerSaveReceiverRegistered = true
             }
+            if (!screenOffReceiverRegistered) {
+                ContextCompat.registerReceiver(
+                    this,
+                    screenOffReceiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                screenOffReceiverRegistered = true
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalStatusListener == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
                 if (pm != null) {
@@ -300,6 +318,10 @@ class MainActivity : ComponentActivity() {
                 unregisterReceiver(powerSaveReceiver)
                 powerSaveReceiverRegistered = false
             }
+            if (screenOffReceiverRegistered) {
+                unregisterReceiver(screenOffReceiver)
+                screenOffReceiverRegistered = false
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val listener = thermalStatusListener as? PowerManager.OnThermalStatusChangedListener
                 if (listener != null) {
@@ -309,6 +331,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        viewModel.onMemoryPressure(level)
     }
 
     override fun onStop() {
@@ -547,6 +574,7 @@ private fun LumaBrowserRoot(
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val fullscreenState by viewModel.fullscreenState.collectAsStateWithLifecycle()
     val fullscreenVideoState by viewModel.fullscreenVideoState.collectAsStateWithLifecycle()
+    val surfaceRecoveryToken by viewModel.surfaceRecoveryToken.collectAsStateWithLifecycle()
     val addressBarVisible by viewModel.addressBarVisible.collectAsStateWithLifecycle()
     val activePanel by viewModel.activePanel.collectAsStateWithLifecycle()
     val showFindBar by viewModel.showFindBar.collectAsStateWithLifecycle()
@@ -836,6 +864,7 @@ private fun LumaBrowserRoot(
                         isFullscreen = fullscreenState.isFullscreen,
                         isInPip = isInPipMode,
                         fullscreenVideoState = fullscreenVideoState,
+                        surfaceRecoveryToken = surfaceRecoveryToken,
                         settingsReady = settingsLoaded,
                         sessionManager = viewModel.sessionManager,
                         onAttachGeckoView = { viewModel.attachGeckoView(it) },

@@ -74,6 +74,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.core.BrowserTab
+import com.example.core.FullscreenOverlayPlacement
+import com.example.core.FullscreenOverlayPolicy
 import com.example.core.FullscreenVideoState
 import com.example.core.SafeUtils
 import com.example.engine.EngineStatus
@@ -99,6 +101,7 @@ fun GeckoSurfaceContainer(
     isFullscreen: Boolean,
     isInPip: Boolean,
     fullscreenVideoState: FullscreenVideoState = FullscreenVideoState(),
+    surfaceRecoveryToken: Int = 0,
     settingsReady: Boolean,
     sessionManager: TabSessionManager,
     onAttachGeckoView: (GeckoView?) -> Unit,
@@ -218,8 +221,28 @@ fun GeckoSurfaceContainer(
                 }
             }
         } else {
-            val session: GeckoSession? = remember(activeTab.id, engineStatus, settingsReady) {
+            val session: GeckoSession? = remember(activeTab.id, activeTab.hasCrashed, engineStatus, settingsReady, surfaceRecoveryToken) {
                 if (settingsReady) sessionManager.getOrCreateSession(activeTab) else null
+            }
+            var mountedGeckoView by remember { mutableStateOf<GeckoView?>(null) }
+
+            // Cleanly rebind compositor surface after long backgrounding, screen lock, or memory pressure
+            // without closing the session or losing tab history/JS state.
+            LaunchedEffect(surfaceRecoveryToken) {
+                if (surfaceRecoveryToken <= 0) return@LaunchedEffect
+                val gv = mountedGeckoView ?: return@LaunchedEffect
+                val activeSession = session ?: return@LaunchedEffect
+                SafeUtils.safeRun("GeckoSurfaceRecovery") {
+                    if (activeSession.isOpen) {
+                        gv.coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
+                        gv.releaseSession()
+                        gv.setSession(activeSession)
+                        activeSession.setActive(true)
+                        activeSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                        gv.invalidate()
+                        gv.requestLayout()
+                    }
+                }
             }
 
             AndroidView(
@@ -237,6 +260,7 @@ fun GeckoSurfaceContainer(
                         setVerticalClipping(if (bottomInsetPx > 0 && !isFullscreen && !isInPip) -bottomInsetPx else 0)
                     }
                     host.addView(gv)
+                    mountedGeckoView = gv
                     onAttachGeckoView(gv)
                     host
                 },
@@ -266,6 +290,7 @@ fun GeckoSurfaceContainer(
                             if (dir < 0) onGoBack() else if (dir > 0) onGoForward()
                         }
                         if (gv != null) {
+                            mountedGeckoView = gv
                             val effectiveBottomInset = if (!isFullscreen && !isInPip) bottomInsetPx.coerceAtLeast(0) else 0
                             gv.setDynamicToolbarMaxHeight(effectiveBottomInset)
                             gv.setVerticalClipping(if (effectiveBottomInset > 0) -effectiveBottomInset else 0)
@@ -401,49 +426,59 @@ fun GeckoSurfaceContainer(
                 }
             }
 
-            if (isFullscreen && !isInPip && fullscreenVideoState.showNativeOverlay) {
-                FullscreenVideoControlsOverlay(
-                    state = fullscreenVideoState,
-                    onTogglePlayPause = onToggleVideoPlayPause,
-                    onSeekTo = onSeekVideoTo,
-                    onSeekBy = onSeekVideoBy,
-                    onSetPlaybackRate = onSetVideoRate,
-                    onSelectQuality = onSelectVideoQuality,
-                    onPrevious = onPreviousVideo,
-                    onNext = onNextVideo,
-                    onSetLocked = onSetVideoControlsLocked,
-                    onExitFullscreen = onExitFullscreen,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                AnimatedVisibility(
-                    visible = isFullscreen && !isInPip,
-                    enter = fadeIn(LumaMotion.spec(reducedMotion, 200)) +
-                        scaleIn(initialScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 200)),
-                    exit = fadeOut(LumaMotion.spec(reducedMotion, 160)) +
-                        scaleOut(targetScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 160)),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .displayCutoutPadding()
-                        .padding(top = 12.dp, end = 12.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.5f)
+            val overlayPlacement = FullscreenOverlayPolicy.resolvePlacement(
+                isFullscreen = isFullscreen,
+                isInPip = isInPip,
+                activeTabUrl = activeTab.url,
+                videoState = fullscreenVideoState
+            )
+            when (overlayPlacement) {
+                FullscreenOverlayPlacement.HIDDEN -> Unit
+                FullscreenOverlayPlacement.NATIVE_CONTROLS -> {
+                    FullscreenVideoControlsOverlay(
+                        state = fullscreenVideoState,
+                        onTogglePlayPause = onToggleVideoPlayPause,
+                        onSeekTo = onSeekVideoTo,
+                        onSeekBy = onSeekVideoBy,
+                        onSetPlaybackRate = onSetVideoRate,
+                        onSelectQuality = onSelectVideoQuality,
+                        onPrevious = onPreviousVideo,
+                        onNext = onNextVideo,
+                        onSetLocked = onSetVideoControlsLocked,
+                        onExitFullscreen = onExitFullscreen,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                FullscreenOverlayPlacement.GENERIC_FALLBACK_TOP_CENTER -> {
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = fadeIn(LumaMotion.spec(reducedMotion, 200)) +
+                            scaleIn(initialScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 200)),
+                        exit = fadeOut(LumaMotion.spec(reducedMotion, 160)) +
+                            scaleOut(targetScale = 0.9f, animationSpec = LumaMotion.spec(reducedMotion, 160)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(top = 10.dp)
                     ) {
-                        IconButton(
-                            onClick = onExitFullscreen,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("exit_fullscreen_button")
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.45f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FullscreenExit,
-                                contentDescription = "Exit fullscreen",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            IconButton(
+                                onClick = onExitFullscreen,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("exit_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FullscreenExit,
+                                    contentDescription = "Exit fullscreen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }

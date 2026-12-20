@@ -118,11 +118,16 @@ object GeckoEngineManager {
     @Volatile
     private var lastUserTapContext: UserTapContext? = null
 
+    private val honoredTapIds = java.util.Collections.synchronizedList(mutableListOf<Long>())
+
     @Volatile
     var onAdBlockedListener: ((pageUrl: String, blockedUrl: String, kind: String) -> Unit)? = null
 
     @Volatile
     var onVideoStateListener: ((JSONObject) -> Unit)? = null
+
+    @Volatile
+    var onVideoProbeListener: ((JSONObject) -> Unit)? = null
 
     @Volatile
     var onVideoCommandAckListener: ((command: String, handled: Boolean, currentTimeSec: Double) -> Unit)? = null
@@ -139,7 +144,38 @@ object GeckoEngineManager {
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
 
     internal fun recordUserTapContext(context: UserTapContext) {
-        lastUserTapContext = context
+        val prev = lastUserTapContext
+        val resolvedTapId = if (context.tapId > 0L) {
+            context.tapId
+        } else if (prev != null &&
+            (context.timestampMs - prev.timestampMs) in 0..150L &&
+            prev.pageUrl == context.pageUrl
+        ) {
+            prev.tapId
+        } else {
+            context.timestampMs
+        }
+        val normalized = if (context.tapId == resolvedTapId) context else context.copy(tapId = resolvedTapId)
+        lastUserTapContext = normalized
+    }
+
+    fun markTapDestinationHonored(tapId: Long) {
+        if (tapId <= 0L) return
+        synchronized(honoredTapIds) {
+            if (!honoredTapIds.contains(tapId)) {
+                honoredTapIds.add(tapId)
+                while (honoredTapIds.size > 12) {
+                    honoredTapIds.removeAt(0)
+                }
+            }
+        }
+    }
+
+    fun isTapDestinationHonored(tapId: Long): Boolean {
+        if (tapId <= 0L) return false
+        synchronized(honoredTapIds) {
+            return honoredTapIds.contains(tapId)
+        }
     }
 
     fun consumeUserTapContext(timestampMs: Long) {
@@ -729,7 +765,12 @@ object GeckoEngineManager {
         }
     }
 
-    fun sendVideoCommand(command: String, value: Double? = null, qualityId: String? = null): Boolean {
+    fun sendVideoCommand(
+        command: String,
+        value: Double? = null,
+        qualityId: String? = null,
+        wasPlaying: Boolean? = null
+    ): Boolean {
         val port = helperPort ?: return false
         return SafeUtils.safeCall(TAG, false) {
             val payload = JSONObject()
@@ -740,6 +781,9 @@ object GeckoEngineManager {
             }
             if (!qualityId.isNullOrBlank()) {
                 payload.put("qualityId", qualityId)
+            }
+            if (wasPlaying != null) {
+                payload.put("wasPlaying", wasPlaying)
             }
             port.postMessage(payload)
             true
@@ -998,7 +1042,10 @@ object GeckoEngineManager {
                                                                     isAuthOrPaymentTarget = obj.optBoolean("isAuthOrPaymentTarget", false),
                                                                     targetBlank = obj.optBoolean("targetBlank", false),
                                                                     isVideoPlayerTap = obj.optBoolean("isVideoPlayerTap", false),
-                                                                    videoCurrentTimeSec = obj.optDouble("videoCurrentTimeSec", -1.0)
+                                                                    videoCurrentTimeSec = obj.optDouble("videoCurrentTimeSec", -1.0),
+                                                                    isContinueOrDownloadButton = obj.optBoolean("isContinueOrDownloadButton", false),
+                                                                    tapId = obj.optLong("tapId", 0L),
+                                                                    recoveredFromOverlay = obj.optBoolean("recoveredFromOverlay", false)
                                                                 )
                                                             )
                                                         }
@@ -1011,6 +1058,9 @@ object GeckoEngineManager {
                                                         }
                                                         "video_state" -> {
                                                             onVideoStateListener?.invoke(obj)
+                                                        }
+                                                        "video_probe_result" -> {
+                                                            onVideoProbeListener?.invoke(obj)
                                                         }
                                                         "video_command_ack" -> {
                                                             onVideoCommandAckListener?.invoke(

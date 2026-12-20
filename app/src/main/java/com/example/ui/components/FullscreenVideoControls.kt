@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -90,11 +92,13 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.core.FullscreenOverlayPolicy
 import com.example.core.FullscreenVideoState
 import com.example.core.SafeUtils
 import kotlinx.coroutines.delay
@@ -218,6 +222,19 @@ fun FullscreenVideoControlsOverlay(
     ) {
         val widthPx = constraints.maxWidth.coerceAtLeast(1).toFloat()
         val heightPx = constraints.maxHeight.coerceAtLeast(1).toFloat()
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val cutoutInsets = WindowInsets.displayCutout
+        val hasCutout = cutoutInsets.getTop(density) > 0 ||
+            cutoutInsets.getBottom(density) > 0 ||
+            cutoutInsets.getLeft(density, layoutDirection) > 0 ||
+            cutoutInsets.getRight(density, layoutDirection) > 0
+        val safeMargins = remember(widthPx > heightPx, hasCutout) {
+            FullscreenOverlayPolicy.safeMargins(
+                isLandscape = widthPx > heightPx,
+                hasDisplayCutout = hasCutout
+            )
+        }
 
         // Full-surface gesture layer: single tap toggle, double-tap +/-10s, vertical swipe brightness/volume
         Box(
@@ -392,7 +409,7 @@ fun FullscreenVideoControlsOverlay(
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .displayCutoutPadding()
-                .padding(top = 18.dp)
+                .padding(top = safeMargins.topDp.dp + 8.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -448,7 +465,7 @@ fun FullscreenVideoControlsOverlay(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .displayCutoutPadding()
-                .padding(bottom = 24.dp)
+                .padding(bottom = safeMargins.bottomDp.dp + 12.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -511,7 +528,7 @@ fun FullscreenVideoControlsOverlay(
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .displayCutoutPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = safeMargins.horizontalDp.dp, vertical = safeMargins.topDp.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -699,7 +716,7 @@ fun FullscreenVideoControlsOverlay(
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .displayCutoutPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = safeMargins.horizontalDp.dp, vertical = safeMargins.bottomDp.dp)
                 ) {
                     if (state.showSeekBar) {
                         VideoSeekBarWithBuffer(

@@ -242,3 +242,69 @@ data class FullscreenVideoState(
         }
     }
 }
+
+enum class FullscreenOverlayPlacement {
+    /** Do not draw any browser overlay in fullscreen (e.g., YouTube provides its own complete controls). */
+    HIDDEN,
+    /** Draw the full auto-hiding native fullscreen video controls overlay with safe cutout margins. */
+    NATIVE_CONTROLS,
+    /** Draw a compact, safe-margin exit pill at TopCenter (never TopEnd/BottomEnd) when no video metadata is active. */
+    GENERIC_FALLBACK_TOP_CENTER
+}
+
+data class FullscreenOverlaySafeMargins(
+    val horizontalDp: Int,
+    val topDp: Int,
+    val bottomDp: Int
+)
+
+/**
+ * Pure policy deciding whether and where browser fullscreen chrome may appear so it never
+ * overlaps YouTube's autoplay/CC/settings/fullscreen cluster or generic site player controls
+ * in portrait or landscape, including notch/cutout displays.
+ */
+object FullscreenOverlayPolicy {
+
+    fun isYoutubeFullscreenContext(activeTabUrl: String, videoState: FullscreenVideoState): Boolean {
+        return videoState.isYoutubeHost ||
+            GoogleDomainPolicy.isYoutubeHost(activeTabUrl) ||
+            GoogleDomainPolicy.isYoutubeHost(videoState.tabUrl) ||
+            GoogleDomainPolicy.isYoutubeHost(videoState.pageUrl)
+    }
+
+    fun resolvePlacement(
+        isFullscreen: Boolean,
+        isInPip: Boolean,
+        activeTabUrl: String,
+        videoState: FullscreenVideoState
+    ): FullscreenOverlayPlacement {
+        if (!isFullscreen || isInPip) return FullscreenOverlayPlacement.HIDDEN
+        if (isYoutubeFullscreenContext(activeTabUrl, videoState)) {
+            return FullscreenOverlayPlacement.HIDDEN
+        }
+        return if (videoState.showNativeOverlay) {
+            FullscreenOverlayPlacement.NATIVE_CONTROLS
+        } else {
+            FullscreenOverlayPlacement.GENERIC_FALLBACK_TOP_CENTER
+        }
+    }
+
+    fun safeMargins(
+        isLandscape: Boolean,
+        hasDisplayCutout: Boolean
+    ): FullscreenOverlaySafeMargins {
+        val horizontal = when {
+            isLandscape && hasDisplayCutout -> 28
+            isLandscape -> 24
+            else -> 16
+        }
+        val top = if (hasDisplayCutout) 14 else 10
+        val bottom = if (isLandscape) 12 else 14
+        return FullscreenOverlaySafeMargins(
+            horizontalDp = horizontal,
+            topDp = top,
+            bottomDp = bottom
+        )
+    }
+}
+

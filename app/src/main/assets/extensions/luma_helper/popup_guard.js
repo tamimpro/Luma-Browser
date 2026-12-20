@@ -135,6 +135,7 @@
 
     var DOWNLOAD_EXT_RE = /\.(apk|zip|rar|7z|tar|gz|bz2|xz|pdf|mp4|mkv|webm|avi|mp3|flac|wav|m4a|exe|msi|dmg|iso|deb|rpm|epub|doc|docx|xls|xlsx|ppt|pptx)(\?|#|$)/i;
     var DOWNLOAD_TEXT_RE = /\b(download|get file|direct link|save file|free download|start download|mirror)\b/i;
+    var CONTINUE_TEXT_RE = /\b(download|continue|get\s*link|proceed|next\s*step|verify\s*link|unlock\s*link|direct\s*link|go\s*to\s*download|server\s*\d+|slow\s*download|fast\s*download|cloud\s*download|g-?drive|mega|mediafire|telegram\s*file|generate\s*link|click\s*here\s*to\s*continue)\b/i;
     var AUTH_PAYMENT_RE = /\b(sign in|log in|login|signin|oauth|continue with google|continue with apple|checkout|pay now|payment|billing|bkash|nagad|stripe|paypal|upload|choose file)\b/i;
     var PLAYER_CLASS_RE = /(?:vjs-|jw-|plyr|video-?js|player-?controls|shaka-|hls-|video-?player|media-?player|artplayer|dplayer)/i;
     var PLAYER_CONTROL_RE = /(?:control|play|pause|seek|progress|scrub|volume|mute|fullscreen|caption|subtitle|quality|speed|settings|time|duration|skip|next|prev)/i;
@@ -155,16 +156,21 @@
 
         var pos = style.position;
         var coversMost = (rect.width >= vw * 0.42 && rect.height >= vh * 0.42);
-        if ((pos === "fixed" || pos === "absolute") && coversMost) {
+        var coversButton = (rect.width >= 32 && rect.height >= 24 && (el.tagName === "DIV" || el.tagName === "SPAN" || el.tagName === "A"));
+        if (pos === "fixed" || pos === "absolute") {
           var z = parseInt(style.zIndex, 10);
           var text = (el.textContent || "").trim();
           var hasVisibleMedia = !!el.querySelector("img, video, svg, picture, canvas, input, form");
           var bg = (style.backgroundColor || "").replace(/\s+/g, "");
           var isTransparentBg = bg === "transparent" || bg === "rgba(0,0,0,0)" || (!isNaN(opacity) && opacity < 0.12);
-          if (!hasVisibleMedia && text.length === 0 && (isTransparentBg || (!isNaN(z) && z >= 50))) {
-            return true;
-          }
-          if ((!isNaN(z) && z >= 999) && !hasVisibleMedia && text.length === 0) {
+          if (coversMost) {
+            if (!hasVisibleMedia && text.length === 0 && (isTransparentBg || (!isNaN(z) && z >= 50))) {
+              return true;
+            }
+            if ((!isNaN(z) && z >= 999) && !hasVisibleMedia && text.length === 0) {
+              return true;
+            }
+          } else if (coversButton && !hasVisibleMedia && text.length === 0 && isTransparentBg && !isNaN(z) && z >= 10) {
             return true;
           }
         }
@@ -265,6 +271,28 @@
         cur = cur.parentElement;
         depth++;
       }
+      // Handle compact wrapper buttons like <div class="dl-btn"><a href="...">Download</a></div>
+      try {
+        var vw = window.innerWidth || 360;
+        var wrap = startEl;
+        var wDepth = 0;
+        while (wrap && wrap.nodeType === 1 && wDepth < 2) {
+          if (wrap === document.body || wrap === document.documentElement) break;
+          var wRect = wrap.getBoundingClientRect();
+          if (wRect.width > 4 && wRect.width < vw * 0.85 && wRect.height > 4 && wRect.height < 140) {
+            var inner = wrap.querySelectorAll("a[href]");
+            if (inner.length === 1) {
+              var candidate = inner[0];
+              var cHref = resolveAnchorHref(candidate);
+              if (cHref && !isKnownAdUrl(cHref) && !candidate.hasAttribute("data-luma-ad-hidden")) {
+                return candidate;
+              }
+            }
+          }
+          wrap = wrap.parentElement;
+          wDepth++;
+        }
+      } catch (_) {}
       return null;
     }
 
@@ -390,7 +418,24 @@
       return false;
     }
 
+    function isContinueOrDownloadButton(anchor, button, href) {
+      if (href && isKnownAdUrl(href)) return false;
+      var el = button || anchor;
+      if (!el || el.nodeType !== 1) return false;
+      if (el.hasAttribute && el.hasAttribute("data-luma-ad-hidden")) return false;
+      var clsAndId = ((typeof el.className === "string" ? el.className : "") + " " + (el.id || ""));
+      if (typeof AD_ATTR_RE !== "undefined" && AD_ATTR_RE.test(clsAndId)) return false;
+      var label = ((el.textContent || "") + " " + (el.getAttribute ? (el.getAttribute("aria-label") || "") : "")).trim().slice(0, 140);
+      if (!label) return false;
+      if (typeof GAMBLING_CTA_RE !== "undefined" && GAMBLING_CTA_RE.test(label)) return false;
+      return CONTINUE_TEXT_RE.test(label);
+    }
+
     var lastTapSentAt = 0;
+    var tapIdCounter = 0;
+    var activeBurstTapId = 0;
+    var activeBurstAt = 0;
+    var activeBurstPageUrl = "";
     function reportTrustedTap(event) {
       try {
         if (!event || !event.isTrusted) return;
@@ -398,6 +443,15 @@
         if (!target || target.nodeType !== 1) return;
 
         var now = Date.now();
+        var pageUrlNow = window.location.href || "";
+        if (now - activeBurstAt > 150 || activeBurstPageUrl !== pageUrlNow) {
+          tapIdCounter += 1;
+          activeBurstTapId = (now * 10) + (tapIdCounter % 10);
+          activeBurstAt = now;
+          activeBurstPageUrl = pageUrlNow;
+        }
+        var currentTapId = activeBurstTapId;
+
         var clientX = typeof event.clientX === "number" ? event.clientX : (event.touches && event.touches[0] ? event.touches[0].clientX : null);
         var clientY = typeof event.clientY === "number" ? event.clientY : (event.touches && event.touches[0] ? event.touches[0].clientY : null);
 
@@ -464,24 +518,28 @@
         var videoCurrentTimeSec = (videoAtTap && Number.isFinite(videoAtTap.currentTime)) ? videoAtTap.currentTime : -1;
 
         var isDownload = isDownloadElement(anchor, button, rawHref);
+        var isContinueOrDownload = isContinueOrDownloadButton(anchor, button, rawHref);
         var isAuthOrPayment = isAuthOrPaymentElement(anchor, button, rawHref);
         var targetBlank = !!(anchor && (anchor.getAttribute("target") || "").toLowerCase() === "_blank");
 
-        if (now - lastTapSentAt < 35 && !rawHref && !isVideoPlayerTap) return;
+        if (now - lastTapSentAt < 35 && !rawHref && !isVideoPlayerTap && !isContinueOrDownload && !recoveredFromUnderOverlay) return;
         lastTapSentAt = now;
 
         browser.runtime.sendMessage({
           type: "user_tap_context",
-          pageUrl: window.location.href || "",
+          pageUrl: pageUrlNow,
           href: rawHref,
           isVisibleLink: isVisibleLink,
           isOverlayTrap: overlay,
           isInteractiveButton: isButton,
           isDownloadTarget: isDownload,
+          isContinueOrDownloadButton: isContinueOrDownload,
           isAuthOrPaymentTarget: isAuthOrPayment,
           targetBlank: targetBlank,
           isVideoPlayerTap: isVideoPlayerTap,
           videoCurrentTimeSec: videoCurrentTimeSec,
+          tapId: currentTapId,
+          recoveredFromOverlay: recoveredFromUnderOverlay,
           timestampMs: now
         }).catch(function () {});
       } catch (_) {}
@@ -1895,7 +1953,21 @@
         }
         if (msg.action !== "video_command") return;
         var video = findActiveVideoElement();
-        if (!video) return;
+        if (!video) {
+          if (msg.command === "recover_video") {
+            browser.runtime.sendMessage({
+              type: "video_probe_result",
+              pageUrl: window.location.href || "",
+              hasVideo: false,
+              videoWidth: 0,
+              readyState: 0,
+              hasError: false,
+              currentTime: 0,
+              paused: true
+            }).catch(function () {});
+          }
+          return;
+        }
         bindVideoElement(video);
         var handled = true;
         try {
@@ -1953,18 +2025,39 @@
               break;
             }
             case "restore_time":
-              if (typeof msg.value === "number" && msg.value > 0) {
-                var targetSec = msg.value;
-                var applyRestore = function () {
-                  performRealSeek(video, targetSec);
-                };
-                if (video.readyState >= 1) {
-                  applyRestore();
-                } else {
-                  video.addEventListener("loadedmetadata", applyRestore, { once: true });
+            case "recover_video": {
+              var restoreSec = (typeof msg.value === "number" && Number.isFinite(msg.value) && msg.value > 0) ? msg.value : -1;
+              var wantPlaying = (typeof msg.wasPlaying === "boolean") ? msg.wasPlaying : null;
+              var applyRecovery = function () {
+                if (restoreSec > 0 && Math.abs((video.currentTime || 0) - restoreSec) > 1.0) {
+                  performRealSeek(video, restoreSec);
                 }
+                if (wantPlaying === true && video.paused) {
+                  var p = video.play();
+                  if (p && typeof p.catch === "function") p.catch(function () {});
+                } else if (wantPlaying === false && !video.paused) {
+                  video.pause();
+                }
+              };
+              if (video.readyState >= 1) {
+                applyRecovery();
+              } else if (restoreSec > 0 || wantPlaying !== null) {
+                video.addEventListener("loadedmetadata", applyRecovery, { once: true });
+              }
+              if (msg.command === "recover_video") {
+                browser.runtime.sendMessage({
+                  type: "video_probe_result",
+                  pageUrl: window.location.href || "",
+                  hasVideo: true,
+                  videoWidth: Number(video.videoWidth) || 0,
+                  readyState: Number(video.readyState) || 0,
+                  hasError: !!video.error,
+                  currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+                  paused: !!video.paused
+                }).catch(function () {});
               }
               break;
+            }
             case "request_state":
               break;
             default:
