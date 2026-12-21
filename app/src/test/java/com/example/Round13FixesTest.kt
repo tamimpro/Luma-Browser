@@ -292,9 +292,9 @@ class Round13FixesTest {
     }
 
     @Test
-    fun `version bump is 1_1_17 versionCode 19`() {
+    fun `version bump is 1_1_18 versionCode 20`() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(19, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.17", BuildConfig.VERSION_NAME)
+        assertEquals(20, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.18", BuildConfig.VERSION_NAME)
     }
 }

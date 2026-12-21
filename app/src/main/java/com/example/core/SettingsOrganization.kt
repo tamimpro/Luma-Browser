@@ -5,27 +5,91 @@ import java.util.Locale
 enum class SettingsGroup(
     val id: String,
     val title: String,
-    val chipLabel: String
+    val shortSummary: String
 ) {
-    GENERAL("general", "General", "General"),
-    APPEARANCE("appearance", "Appearance", "Appearance"),
-    PRIVACY_SECURITY("privacy_security", "Privacy and Security", "Privacy"),
-    MEDIA_DOWNLOADS("media_downloads", "Media and Downloads", "Media"),
-    UPDATES_ABOUT("updates_about", "Updates and About", "Updates")
+    GENERAL(
+        id = "general",
+        title = "General",
+        shortSummary = "Search engine, exit warning, add-ons"
+    ),
+    APPEARANCE(
+        id = "appearance",
+        title = "Appearance",
+        shortSummary = "Themes, dark mode, text size"
+    ),
+    PRIVACY_SECURITY(
+        id = "privacy_security",
+        title = "Privacy and Security",
+        shortSummary = "Protection, DNS, WebRTC, permissions"
+    ),
+    MEDIA_DOWNLOADS(
+        id = "media_downloads",
+        title = "Media and Downloads",
+        shortSummary = "Background audio, EQ, AOD, downloads"
+    ),
+    UPDATES_ABOUT(
+        id = "updates_about",
+        title = "Updates and About",
+        shortSummary = "Updates, version, GeckoView engine"
+    )
+}
+
+enum class SettingsSection(
+    val id: String,
+    val group: SettingsGroup,
+    val title: String,
+    val isDanger: Boolean = false
+) {
+    // General
+    GEN_SEARCH("gen_search", SettingsGroup.GENERAL, "Search"),
+    GEN_BEHAVIOUR("gen_behaviour", SettingsGroup.GENERAL, "Browser & Extensions"),
+    GEN_INFO("gen_info", SettingsGroup.GENERAL, "App Behaviour (Read-only)"),
+
+    // Appearance
+    APP_THEME("app_theme", SettingsGroup.APPEARANCE, "Theme"),
+    APP_DISPLAY("app_display", SettingsGroup.APPEARANCE, "Webpage Display"),
+    APP_INFO("app_info", SettingsGroup.APPEARANCE, "Toolbar Behaviour (Read-only)"),
+    APP_DANGER("app_danger", SettingsGroup.APPEARANCE, "Danger Zone", isDanger = true),
+
+    // Privacy and Security
+    PRIV_PROTECTION("priv_protection", SettingsGroup.PRIVACY_SECURITY, "Protection & HTTPS"),
+    PRIV_NETWORK("priv_network", SettingsGroup.PRIVACY_SECURITY, "Secure DNS & Network"),
+    PRIV_POPUPS("priv_popups", SettingsGroup.PRIVACY_SECURITY, "Popups & Redirects"),
+    PRIV_PERMISSIONS("priv_permissions", SettingsGroup.PRIVACY_SECURITY, "Site Permissions & Controls"),
+    PRIV_DANGER("priv_danger", SettingsGroup.PRIVACY_SECURITY, "Danger Zone", isDanger = true),
+
+    // Media and Downloads
+    MEDIA_PLAYBACK("media_playback", SettingsGroup.MEDIA_DOWNLOADS, "Playback"),
+    MEDIA_AUDIO("media_audio", SettingsGroup.MEDIA_DOWNLOADS, "Audio Output"),
+    MEDIA_DOWNLOADS_SEC("media_downloads", SettingsGroup.MEDIA_DOWNLOADS, "Downloads"),
+    MEDIA_INFO("media_info", SettingsGroup.MEDIA_DOWNLOADS, "Storage Path (Read-only)"),
+
+    // Updates and About
+    UPD_ACTIONS("upd_actions", SettingsGroup.UPDATES_ABOUT, "Updates"),
+    UPD_ABOUT("upd_about", SettingsGroup.UPDATES_ABOUT, "About & Engine"),
+    UPD_INFO("upd_info", SettingsGroup.UPDATES_ABOUT, "Version Details (Read-only)")
 }
 
 data class SettingsItemMeta(
     val id: String,
     val group: SettingsGroup,
+    val section: SettingsSection,
     val title: String,
     val description: String,
     val keywords: List<String> = emptyList(),
+    val isReadOnly: Boolean = false,
     val isDestructive: Boolean = false
 )
 
+data class SettingsSearchResult(
+    val item: SettingsItemMeta,
+    val currentValue: String,
+    val rank: Int
+)
+
 /**
- * Single source of truth for the organized Browser Settings hierarchy and live search matching.
- * Pure Kotlin so all grouping, labeling, and search logic can be verified in JVM unit tests.
+ * Single source of truth for the multi-page Browser Settings hierarchy and ranked search.
+ * Pure Kotlin so grouping, accuracy, and ranking can be verified in JVM unit tests.
  */
 object SettingsCatalog {
 
@@ -41,74 +105,92 @@ object SettingsCatalog {
         SettingsItemMeta(
             id = "search_engine",
             group = SettingsGroup.GENERAL,
+            section = SettingsSection.GEN_SEARCH,
             title = "Search engine",
-            description = "Default engine used when searching from the address bar.",
-            keywords = listOf("google", "duckduckgo", "brave", "bing", "ecosia", "query", "search")
-        ),
-        SettingsItemMeta(
-            id = "homepage_startup",
-            group = SettingsGroup.GENERAL,
-            title = "Homepage and startup",
-            description = "Opens your saved tabs on launch and Luma New Tab for new tabs.",
-            keywords = listOf("home", "homepage", "startup", "restore", "tabs", "new tab", "launch")
-        ),
-        SettingsItemMeta(
-            id = "language",
-            group = SettingsGroup.GENERAL,
-            title = "Language",
-            description = "Uses your Android device language for browser menus and prompts.",
-            keywords = listOf("locale", "region", "translate", "language")
+            description = "Default engine for address bar searches.",
+            keywords = listOf("google", "duckduckgo", "brave", "startpage", "wikipedia", "query", "search", "default")
         ),
         SettingsItemMeta(
             id = "confirm_before_exit",
             group = SettingsGroup.GENERAL,
+            section = SettingsSection.GEN_BEHAVIOUR,
             title = "Confirm before exiting",
-            description = "Show a warning before closing when pressing Back on the last screen.",
+            description = "Warn before closing when pressing Back on the last screen.",
             keywords = listOf("exit", "quit", "back", "warning", "accidental", "close")
         ),
         SettingsItemMeta(
             id = "firefox_addons",
             group = SettingsGroup.GENERAL,
+            section = SettingsSection.GEN_BEHAVIOUR,
             title = "Firefox Add-ons",
-            description = "Install and manage GeckoView browser extensions such as uBlock Origin.",
+            description = "Install and manage GeckoView extensions.",
             keywords = listOf("extensions", "addon", "add-on", "ublock", "xpi", "plugin")
+        ),
+        SettingsItemMeta(
+            id = "homepage_startup",
+            group = SettingsGroup.GENERAL,
+            section = SettingsSection.GEN_INFO,
+            title = "Homepage and startup",
+            description = "Fixed: restores open normal tabs; new tabs open Luma New Tab.",
+            keywords = listOf("home", "homepage", "startup", "restore", "tabs", "new tab", "launch"),
+            isReadOnly = true
+        ),
+        SettingsItemMeta(
+            id = "language",
+            group = SettingsGroup.GENERAL,
+            section = SettingsSection.GEN_INFO,
+            title = "Language",
+            description = "Follows your Android device language automatically.",
+            keywords = listOf("locale", "region", "language", "system"),
+            isReadOnly = true
         ),
 
         // Appearance
         SettingsItemMeta(
             id = "theme_picker",
             group = SettingsGroup.APPEARANCE,
+            section = SettingsSection.APP_THEME,
             title = "Theme",
-            description = "Choose Nebula cosmic artwork or classic and system color palettes.",
-            keywords = listOf("nebula", "cosmos", "aurora", "light", "dark", "amoled", "dynamic", "wallpaper", "color")
-        ),
-        SettingsItemMeta(
-            id = "site_dark_mode",
-            group = SettingsGroup.APPEARANCE,
-            title = "Dark mode behaviour",
-            description = "Uses each website's native dark mode with no forced darkening.",
-            keywords = listOf("dark", "forced", "native", "night", "per-site", "override")
+            description = "9 built-in cosmic, classic, and system themes.",
+            keywords = listOf(
+                "nebula", "galaxy", "planet", "planet surface", "deep space",
+                "deep space station", "aurora", "aurora sky", "lunar", "lunar light",
+                "amoled", "amoled black", "dynamic", "dynamic wallpaper",
+                "artwork", "light", "dark", "palette", "color", "theme"
+            )
         ),
         SettingsItemMeta(
             id = "text_size",
             group = SettingsGroup.APPEARANCE,
+            section = SettingsSection.APP_DISPLAY,
             title = "Default text size",
             description = "Scale webpage text between 50% and 150%.",
             keywords = listOf("font", "zoom", "size", "scale", "readability", "large")
         ),
         SettingsItemMeta(
+            id = "site_dark_mode",
+            group = SettingsGroup.APPEARANCE,
+            section = SettingsSection.APP_DISPLAY,
+            title = "Dark mode behaviour",
+            description = "Uses sites' native dark mode with no forced darkening.",
+            keywords = listOf("dark", "forced", "native", "night", "per-site", "override")
+        ),
+        SettingsItemMeta(
             id = "toolbar_url_bar",
             group = SettingsGroup.APPEARANCE,
+            section = SettingsSection.APP_INFO,
             title = "Toolbar and URL bar behaviour",
-            description = "Bars hide smoothly on scroll and tapping the address bar selects the full URL.",
-            keywords = listOf("toolbar", "url", "address", "hide", "scroll", "select", "bar")
+            description = "Fixed: bars hide on scroll; tap selects full URL.",
+            keywords = listOf("toolbar", "url", "address", "hide", "scroll", "select", "bar"),
+            isReadOnly = true
         ),
         SettingsItemMeta(
             id = "reset_theme_defaults",
             group = SettingsGroup.APPEARANCE,
+            section = SettingsSection.APP_DANGER,
             title = "Reset theme defaults",
-            description = "Restore Nebula theme, 100% text size, and clear per-site dark overrides.",
-            keywords = listOf("reset", "default", "nebula", "restore"),
+            description = "Restores Nebula theme, 100% text size, and clears dark overrides.",
+            keywords = listOf("reset", "default", "nebula", "restore", "danger"),
             isDestructive = true
         ),
 
@@ -116,58 +198,66 @@ object SettingsCatalog {
         SettingsItemMeta(
             id = "privacy_level",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_PROTECTION,
             title = "Privacy level",
-            description = "Control tracker blocking, ad protection, and fingerprinting defenses.",
+            description = "Tracker blocking, ad defense, and fingerprinting protection.",
             keywords = listOf("strict", "balanced", "tracking", "adblock", "ads", "fingerprint", "shield")
         ),
         SettingsItemMeta(
             id = "https_only",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_PROTECTION,
             title = "HTTPS-Only Mode",
-            description = "Upgrades HTTP links to HTTPS and blocks active mixed content.",
+            description = "Upgrades HTTP to HTTPS and blocks active mixed content.",
             keywords = listOf("ssl", "tls", "secure", "http", "mixed content", "encryption")
         ),
         SettingsItemMeta(
             id = "secure_dns",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_NETWORK,
             title = "Secure DNS (DoH and ECH)",
-            description = "DNS-over-HTTPS with IP bootstrap and Encrypted Client Hello when supported.",
-            keywords = listOf("dns", "doh", "ech", "cloudflare", "quad9", "adguard", "custom", "privacy")
+            description = "DoH-only resolver (Cloudflare, Quad9, NextDNS, Custom, or Off).",
+            keywords = listOf("dns", "doh", "ech", "cloudflare", "quad9", "nextdns", "custom", "off", "resolver", "privacy")
         ),
         SettingsItemMeta(
             id = "webrtc",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_NETWORK,
             title = "WebRTC (video calls)",
-            description = "Off by default to avoid exposing local IP addresses through peer connections.",
+            description = "Off by default to prevent peer connections exposing your IP.",
             keywords = listOf("ip", "leak", "video", "call", "rtc", "peer")
         ),
         SettingsItemMeta(
             id = "popups",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_POPUPS,
             title = "Popups and redirects",
-            description = "Block script and ad popups while allowing real link taps and logins.",
-            keywords = listOf("popup", "redirect", "allow", "block", "overlay")
+            description = "Blocks script and ad popups while allowing real link taps.",
+            keywords = listOf("popup", "redirect", "allow", "block", "overlay", "allowlist")
         ),
         SettingsItemMeta(
             id = "site_permissions",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_PERMISSIONS,
             title = "Site permissions",
-            description = "Default ask/allow/block policies and remembered per-site decisions.",
-            keywords = listOf("location", "camera", "microphone", "notifications", "permission", "allow", "deny")
+            description = "Default Ask/Allow/Block rules and remembered site decisions.",
+            keywords = listOf("location", "camera", "microphone", "notifications", "permission", "ask", "allow", "block", "deny")
         ),
         SettingsItemMeta(
             id = "site_controls",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_PERMISSIONS,
             title = "Per-site controls",
-            description = "Override cookies, tracking protection, and desktop mode for specific hosts.",
+            description = "Cookies, tracking policy, and desktop mode per host.",
             keywords = listOf("cookies", "desktop", "tracking", "google", "youtube", "host", "site")
         ),
         SettingsItemMeta(
             id = "clear_data",
             group = SettingsGroup.PRIVACY_SECURITY,
+            section = SettingsSection.PRIV_DANGER,
             title = "Clear browsing data",
-            description = "Permanently remove history, cookies, cache, or offline site storage.",
-            keywords = listOf("delete", "wipe", "clear", "history", "cookies", "cache", "storage", "danger"),
+            description = "Deletes history, cookies, cache, or offline site storage.",
+            keywords = listOf("delete", "wipe", "clear", "history", "cookies", "cache", "storage", "danger", "remove"),
             isDestructive = true
         ),
 
@@ -175,86 +265,149 @@ object SettingsCatalog {
         SettingsItemMeta(
             id = "background_play",
             group = SettingsGroup.MEDIA_DOWNLOADS,
+            section = SettingsSection.MEDIA_PLAYBACK,
             title = "Background playback",
-            description = "Keep audio and video playing when switching tabs or locking the screen.",
-            keywords = listOf("audio", "video", "youtube", "background", "screen off", "media")
+            description = "Keep audio playing when switching tabs or locking screen.",
+            keywords = listOf("audio", "video", "youtube", "background", "screen off", "media", "playback")
         ),
         SettingsItemMeta(
             id = "crossfade",
             group = SettingsGroup.MEDIA_DOWNLOADS,
+            section = SettingsSection.MEDIA_PLAYBACK,
             title = "Auto-crossfade next video",
-            description = "Prefetch the next YouTube track and fade audio smoothly across transitions.",
+            description = "Prefetches next track and fades audio out/in between videos.",
             keywords = listOf("fade", "crossfade", "transition", "lead", "seconds", "youtube", "playlist")
-        ),
-        SettingsItemMeta(
-            id = "audio_quality",
-            group = SettingsGroup.MEDIA_DOWNLOADS,
-            title = "Audio output quality",
-            description = "Source quality preference, 5-band equalizer, loudness boost, and spatial audio.",
-            keywords = listOf("eq", "equalizer", "loudness", "boost", "spatial", "bluetooth", "speaker", "headphones", "sound", "quality")
         ),
         SettingsItemMeta(
             id = "aod_vfx",
             group = SettingsGroup.MEDIA_DOWNLOADS,
+            section = SettingsSection.MEDIA_PLAYBACK,
             title = "AOD VFX lock-screen visual",
-            description = "Ambient audio visualization shown on the lock screen during background playback.",
-            keywords = listOf("aod", "vfx", "lock", "ambient", "visual", "screen off", "waveform")
+            description = "Low-power ambient visual while audio plays with screen off.",
+            keywords = listOf("aod", "vfx", "lock", "always on", "ambient", "visual", "screen off", "waveform")
+        ),
+        SettingsItemMeta(
+            id = "audio_quality",
+            group = SettingsGroup.MEDIA_DOWNLOADS,
+            section = SettingsSection.MEDIA_AUDIO,
+            title = "Audio output quality",
+            description = "Max source quality, 5-band EQ (incl. Custom), loudness, spatial.",
+            keywords = listOf(
+                "eq", "equalizer", "flat", "bass", "vocal", "warm", "treble", "custom",
+                "loudness", "boost", "spatial", "bluetooth", "speaker", "headphones", "sound", "quality", "audio"
+            )
         ),
         SettingsItemMeta(
             id = "download_manager",
             group = SettingsGroup.MEDIA_DOWNLOADS,
+            section = SettingsSection.MEDIA_DOWNLOADS_SEC,
             title = "Download manager",
-            description = "View active, paused, completed, and failed downloads.",
+            description = "Open active, paused, completed, and failed downloads.",
             keywords = listOf("download", "downloads", "files", "pause", "resume", "manager")
         ),
         SettingsItemMeta(
             id = "download_location",
             group = SettingsGroup.MEDIA_DOWNLOADS,
+            section = SettingsSection.MEDIA_INFO,
             title = "Download location",
-            description = "Completed files are saved to your device Downloads folder.",
-            keywords = listOf("folder", "path", "storage", "save", "location", "directory")
+            description = "Fixed folder inside your device Downloads directory.",
+            keywords = listOf("folder", "path", "storage", "save", "location", "directory", "download"),
+            isReadOnly = true
         ),
 
         // Updates and About
         SettingsItemMeta(
             id = "check_updates",
             group = SettingsGroup.UPDATES_ABOUT,
+            section = SettingsSection.UPD_ACTIONS,
             title = "Check for updates",
-            description = "Checks the latest direct release version.json and installs over existing data.",
-            keywords = listOf("update", "release", "apk", "download", "upgrade", "version.json")
+            description = "Checks direct release version.json and updates over existing data.",
+            keywords = listOf("update", "updates", "release", "apk", "download", "upgrade", "version.json", "check")
         ),
         SettingsItemMeta(
             id = "update_prompt_toggle",
             group = SettingsGroup.UPDATES_ABOUT,
+            section = SettingsSection.UPD_ACTIONS,
             title = "Update prompt when app opens",
-            description = "Check direct version.json on launch and resume, prompting at most once per open.",
-            keywords = listOf("prompt", "dialog", "notify", "startup", "resume", "auto", "update")
-        ),
-        SettingsItemMeta(
-            id = "app_version",
-            group = SettingsGroup.UPDATES_ABOUT,
-            title = "Version",
-            description = "Installed LumaBrowser version name and version code.",
-            keywords = listOf("version", "build", "versionCode", "package", "id")
-        ),
-        SettingsItemMeta(
-            id = "geckoview_version",
-            group = SettingsGroup.UPDATES_ABOUT,
-            title = "GeckoView version",
-            description = "Mozilla Firefox rendering engine powering LumaBrowser.",
-            keywords = listOf("gecko", "geckoview", "mozilla", "firefox", "engine", "about")
+            description = "Prompts once per open/resume when a newer version is available.",
+            keywords = listOf("prompt", "dialog", "notify", "startup", "resume", "auto", "update", "updates")
         ),
         SettingsItemMeta(
             id = "about_app",
             group = SettingsGroup.UPDATES_ABOUT,
+            section = SettingsSection.UPD_ABOUT,
             title = "About LumaBrowser",
-            description = "View full engine details, version information, and package ID.",
-            keywords = listOf("about", "info", "engine", "package", "credits")
+            description = "Open full engine, version, and package details.",
+            keywords = listOf("about", "info", "engine", "package", "credits", "lumabrowser")
+        ),
+        SettingsItemMeta(
+            id = "app_version",
+            group = SettingsGroup.UPDATES_ABOUT,
+            section = SettingsSection.UPD_INFO,
+            title = "Version",
+            description = "Installed LumaBrowser version name, build code, and package ID.",
+            keywords = listOf("version", "build", "versionCode", "package", "applicationid", "id"),
+            isReadOnly = true
+        ),
+        SettingsItemMeta(
+            id = "geckoview_version",
+            group = SettingsGroup.UPDATES_ABOUT,
+            section = SettingsSection.UPD_INFO,
+            title = "GeckoView version",
+            description = "Mozilla Firefox rendering engine powering LumaBrowser.",
+            keywords = listOf("gecko", "geckoview", "mozilla", "firefox", "engine", "about"),
+            isReadOnly = true
         )
     )
 
     fun itemsInGroup(group: SettingsGroup): List<SettingsItemMeta> =
         items.filter { it.group == group }
+
+    fun itemById(id: String): SettingsItemMeta? =
+        items.firstOrNull { it.id == id }
+
+    fun sectionsInGroup(group: SettingsGroup): List<SettingsSection> =
+        SettingsSection.entries.filter { it.group == group }
+
+    private fun matchRank(
+        item: SettingsItemMeta,
+        tokens: List<String>,
+        currentValue: String
+    ): Int? {
+        val titleLower = item.title.lowercase(Locale.US)
+        val keywordsLower = item.keywords.map { it.lowercase(Locale.US) }
+        val descLower = item.description.lowercase(Locale.US)
+        val groupLower = item.group.title.lowercase(Locale.US)
+        val valueLower = currentValue.lowercase(Locale.US)
+
+        val haystack = buildString {
+            append(titleLower)
+            append(' ')
+            append(descLower)
+            append(' ')
+            append(groupLower)
+            append(' ')
+            append(valueLower)
+            append(' ')
+            keywordsLower.forEach {
+                append(it)
+                append(' ')
+            }
+        }
+        if (!tokens.all { haystack.contains(it) }) return null
+
+        val fullQuery = tokens.joinToString(" ")
+        return when {
+            titleLower == fullQuery -> 0
+            titleLower.startsWith(fullQuery) -> 1
+            tokens.all { titleLower.contains(it) } -> 2
+            keywordsLower.any { it == fullQuery } -> 3
+            tokens.all { t -> keywordsLower.any { kw -> kw.contains(t) } } -> 4
+            tokens.all { valueLower.contains(it) } -> 5
+            tokens.all { descLower.contains(it) } -> 6
+            else -> 7
+        }
+    }
 
     fun matchesQuery(
         item: SettingsItemMeta,
@@ -265,21 +418,27 @@ object SettingsCatalog {
             .split(Regex("""\s+"""))
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return true
-        val haystack = buildString {
-            append(item.title)
-            append(' ')
-            append(item.description)
-            append(' ')
-            append(item.group.title)
-            append(' ')
-            append(currentValue)
-            append(' ')
-            item.keywords.forEach {
-                append(it)
-                append(' ')
-            }
-        }.lowercase(Locale.US)
-        return tokens.all { haystack.contains(it) }
+        return matchRank(item, tokens, currentValue) != null
+    }
+
+    fun search(
+        rawQuery: String,
+        currentValuesById: Map<String, String> = emptyMap()
+    ): List<SettingsSearchResult> {
+        val tokens = rawQuery.trim().lowercase(Locale.US)
+            .split(Regex("""\s+"""))
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+
+        return items.mapNotNull { item ->
+            val currentValue = currentValuesById[item.id].orEmpty()
+            val rank = matchRank(item, tokens, currentValue) ?: return@mapNotNull null
+            SettingsSearchResult(item = item, currentValue = currentValue, rank = rank)
+        }.sortedWith(
+            compareBy<SettingsSearchResult> { it.rank }
+                .thenBy { it.item.group.ordinal }
+                .thenBy { it.item.title.lowercase(Locale.US) }
+        )
     }
 
     fun visibleItemIds(
@@ -287,9 +446,7 @@ object SettingsCatalog {
         currentValuesById: Map<String, String> = emptyMap()
     ): Set<String> {
         if (rawQuery.isBlank()) return items.mapTo(linkedSetOf()) { it.id }
-        return items.filter { item ->
-            matchesQuery(item, rawQuery, currentValuesById[item.id].orEmpty())
-        }.mapTo(linkedSetOf()) { it.id }
+        return search(rawQuery, currentValuesById).mapTo(linkedSetOf()) { it.item.id }
     }
 
     fun visibleGroups(

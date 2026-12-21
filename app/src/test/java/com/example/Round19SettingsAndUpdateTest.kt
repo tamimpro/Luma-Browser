@@ -143,8 +143,8 @@ class Round19SettingsAndUpdateTest {
         val gradleFile = projectFile("app/build.gradle.kts")
         assertTrue("Expected app/build.gradle.kts to exist", gradleFile.exists())
         val gradleText = gradleFile.readText()
-        assertTrue(gradleText.contains("versionCode = 19"))
-        assertTrue(gradleText.contains("versionName = \"1.1.17\""))
+        assertTrue(gradleText.contains("versionCode = 20"))
+        assertTrue(gradleText.contains("versionName = \"1.1.18\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
 
         assertEquals(
