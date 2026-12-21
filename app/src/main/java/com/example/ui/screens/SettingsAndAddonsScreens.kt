@@ -1470,7 +1470,7 @@ fun AboutScreen(onBack: () -> Unit) {
                                 .size(56.dp)
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(LumaBrandNavy)
+                                .background(Color.Black)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column {

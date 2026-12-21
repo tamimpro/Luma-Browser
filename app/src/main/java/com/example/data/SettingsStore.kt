@@ -53,6 +53,7 @@ class SettingsStore(context: Context) {
         val TEXT_ZOOM = intPreferencesKey("default_text_zoom")
         val SHORTCUTS_SEEDED_ONCE = booleanPreferencesKey("shortcuts_seeded_once")
         val SHORTCUTS_SEEDED_V119_BD_TRAVEL = booleanPreferencesKey("shortcuts_seeded_v119_bd_travel")
+        val SHORTCUTS_MIGRATED_REMOVE_BD_RAILWAY = booleanPreferencesKey("shortcuts_migrated_v121_remove_bd_railway")
         val SITE_SETTINGS_SEEDED_ONCE = booleanPreferencesKey("site_settings_seeded_once")
         val ACTIVE_TAB_ID = stringPreferencesKey("active_tab_id")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -155,6 +156,14 @@ class SettingsStore(context: Context) {
 
     suspend fun markBdTravelShortcutsSeeded() = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.SHORTCUTS_SEEDED_V119_BD_TRAVEL] = true }
+    }
+
+    suspend fun isBdRailwayShortcutRemoved(): Boolean = SafeUtils.safeCall("SettingsStore", false) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.SHORTCUTS_MIGRATED_REMOVE_BD_RAILWAY] == true
+    }
+
+    suspend fun markBdRailwayShortcutRemoved() = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.SHORTCUTS_MIGRATED_REMOVE_BD_RAILWAY] = true }
     }
 
     suspend fun isSiteSettingsSeeded(): Boolean = SafeUtils.safeCall("SettingsStore", false) {

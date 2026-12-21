@@ -1886,7 +1886,7 @@ fun AppUpdateDialog(
                     .size(48.dp)
                     .aspectRatio(1f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(LumaBrandNavy)
+                    .background(Color.Black)
             )
         },
         title = {
@@ -2114,7 +2114,7 @@ fun EntryUpdatePromptDialog(
                     }
                     .size(48.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(LumaBrandNavy)
+                    .background(Color.Black)
                     .border(
                         1.dp,
                         LumaMotion.OrbitBlue.copy(alpha = 0.55f),

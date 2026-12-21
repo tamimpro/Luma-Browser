@@ -535,7 +535,7 @@ class MainActivity : ComponentActivity() {
     private fun applyBrandTaskDescription() {
         SafeUtils.safeRun("TaskDescription") {
             val label = getString(R.string.app_name)
-            val brandColor = 0xFF00000C.toInt()
+            val brandColor = 0xFF000000.toInt()
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
                     setTaskDescription(

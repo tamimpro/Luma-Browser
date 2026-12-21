@@ -30,10 +30,20 @@ class BrowserRepository(
     val siteSettingsFlow: Flow<List<SiteSettingsEntity>> = db.siteSettingsDao().observeAll()
 
     companion object {
+        const val REMOVED_BD_RAILWAY_HOST: String = "eticket.railway.gov.bd"
+
         val BD_TRAVEL_SHORTCUTS: List<Pair<String, String>> = listOf(
-            "BD Tickets" to "https://bdtickets.com/",
-            "Bangladesh Railway e-ticket" to "https://eticket.railway.gov.bd/"
+            "BD Tickets" to "https://bdtickets.com/"
         )
+
+        fun isRemovedBangladeshRailwayShortcut(shortcut: ShortcutEntity): Boolean {
+            val host = UrlUtils.extractHost(shortcut.url).lowercase().removePrefix("www.")
+            return host == REMOVED_BD_RAILWAY_HOST
+        }
+
+        fun findBangladeshRailwayShortcutIds(existing: List<ShortcutEntity>): List<Long> {
+            return existing.filter(::isRemovedBangladeshRailwayShortcut).map { it.id }
+        }
 
         fun computeMissingBdTravelShortcuts(
             existing: List<ShortcutEntity>
@@ -61,6 +71,7 @@ class BrowserRepository(
     suspend fun seedDefaultShortcutsIfNeeded() = SafeUtils.safeRun("BrowserRepository") {
         val alreadySeededBase = settingsStore.isShortcutsSeeded()
         val alreadySeededBdTravel = settingsStore.isBdTravelShortcutsSeeded()
+        val alreadyRemovedRailway = settingsStore.isBdRailwayShortcutRemoved()
         if (!alreadySeededBase) {
             if (db.shortcutDao().count() == 0) {
                 val baseDefaults = listOf(
@@ -81,6 +92,7 @@ class BrowserRepository(
             }
             settingsStore.markShortcutsSeeded()
             settingsStore.markBdTravelShortcutsSeeded()
+            settingsStore.markBdRailwayShortcutRemoved()
             return@safeRun
         }
 
@@ -94,6 +106,15 @@ class BrowserRepository(
                 }
             }
             settingsStore.markBdTravelShortcutsSeeded()
+        }
+
+        if (!alreadyRemovedRailway) {
+            val existing = db.shortcutDao().getAll()
+            val idsToRemove = findBangladeshRailwayShortcutIds(existing)
+            idsToRemove.forEach { id ->
+                db.shortcutDao().deleteById(id)
+            }
+            settingsStore.markBdRailwayShortcutRemoved()
         }
     }
 

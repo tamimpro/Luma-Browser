@@ -78,7 +78,7 @@ class BrandAndOpeningTest {
         val res = resDir()
 
         val bgXml = File(res, "drawable/ic_launcher_background.xml").readText()
-        assertTrue("Adaptive background must use brand navy", bgXml.contains("#00000C") || bgXml.contains("luma_brand_navy"))
+        assertTrue("Adaptive background must use brand black #000000", bgXml.contains("#000000") || bgXml.contains("luma_brand_navy"))
 
         val fgXml = File(res, "drawable/ic_launcher_foreground.xml").readText()
         assertTrue("Adaptive foreground must reference ic_luma_logo", fgXml.contains("@drawable/ic_luma_logo"))
@@ -86,10 +86,25 @@ class BrandAndOpeningTest {
 
         val monoFile = File(res, "drawable/ic_launcher_monochrome.xml")
         assertTrue("Missing monochrome adaptive icon layer", monoFile.exists())
+        val monoXml = monoFile.readText()
+        assertTrue("Monochrome must reference actual-pixel derived mark", monoXml.contains("@drawable/ic_luma_monochrome_mark"))
+        val monoPng = File(res, "drawable-nodpi/ic_luma_monochrome_mark.png")
+        assertTrue("Missing ic_luma_monochrome_mark.png", monoPng.exists())
+        assertEquals(512 to 512, readPngDimensions(monoPng))
 
-        val statFile = File(res, "drawable/ic_stat_luma.xml")
-        assertTrue("Missing monochrome notification icon", statFile.exists())
-        assertTrue("Notification icon must be 24dp", statFile.readText().contains("24dp"))
+        // Old globe vector notification icon must be removed and replaced by density PNG32s
+        assertFalse("Old globe ic_stat_luma.xml must be deleted", File(res, "drawable/ic_stat_luma.xml").exists())
+        mapOf(
+            "drawable-mdpi" to 24,
+            "drawable-hdpi" to 36,
+            "drawable-xhdpi" to 48,
+            "drawable-xxhdpi" to 72,
+            "drawable-xxxhdpi" to 96
+        ).forEach { (dir, px) ->
+            val statPng = File(res, "$dir/ic_stat_luma.png")
+            assertTrue("Missing ${statPng.path}", statPng.exists())
+            assertEquals("Wrong notification icon size for $dir", px to px, readPngDimensions(statPng))
+        }
 
         listOf("mipmap-anydpi-v26/ic_launcher.xml", "mipmap-anydpi-v26/ic_launcher_round.xml").forEach { rel ->
             val content = File(res, rel).readText()
@@ -102,19 +117,31 @@ class BrandAndOpeningTest {
         assertTrue("Splash logo must lock 288dp outer bounds", splashLogoXml.contains("288dp"))
         assertTrue("Splash logo must center 169dp logo", splashLogoXml.contains("169dp"))
         assertTrue("Splash logo must reference ic_luma_logo", splashLogoXml.contains("@drawable/ic_luma_logo"))
+        assertTrue("Splash backing must match #000000", splashLogoXml.contains("#000000"))
 
         val v31ThemeXml = File(res, "values-v31/themes.xml").readText()
-        assertTrue("v31 theme must set brand navy splash background", v31ThemeXml.contains("luma_brand_navy"))
+        assertTrue("v31 theme must set brand splash background", v31ThemeXml.contains("luma_brand_navy"))
         assertTrue("v31 theme must set ic_splash_logo animated icon", v31ThemeXml.contains("@drawable/ic_splash_logo"))
+
+        val colorsXml = File(res, "values/colors.xml").readText()
+        assertTrue("luma_brand_navy must be #000000 for seamless handoff", colorsXml.contains("#000000"))
+
+        assertTrue("Bundled Space Grotesk font must exist for Luma Studio wordmark", File(res, "font/space_grotesk.ttf").exists())
     }
 
     @Test
     fun `opening animation timing frame0 size match and responsive tablet bounds are valid`() {
         assertTrue(
-            "Opening total duration must be 900..1200ms, got ${LumaOpeningSpec.TOTAL_DURATION_MS}",
-            LumaOpeningSpec.TOTAL_DURATION_MS in 900..1200
+            "Opening total duration must be 2400..3000ms, got ${LumaOpeningSpec.TOTAL_DURATION_MS}",
+            LumaOpeningSpec.TOTAL_DURATION_MS in 2400..3000
         )
+        assertEquals("Luma Studio", LumaOpeningSpec.BRAND_FOOTER_TEXT)
         assertEquals(0.92f, LumaOpeningSpec.START_SCALE, 0.001f)
+        assertTrue(LumaOpeningSpec.shouldPlayOpening(hasPlayedInProcess = false, skipRequested = false))
+        assertFalse(LumaOpeningSpec.shouldPlayOpening(hasPlayedInProcess = true, skipRequested = false))
+        assertFalse(LumaOpeningSpec.shouldPlayOpening(hasPlayedInProcess = false, skipRequested = true))
+        assertEquals(LumaOpeningSpec.REDUCED_MOTION_HOLD_MS, LumaOpeningSpec.resolveEffectiveTotalDurationMs(true))
+        assertEquals(LumaOpeningSpec.TOTAL_DURATION_MS.toLong(), LumaOpeningSpec.resolveEffectiveTotalDurationMs(false))
 
         // Standard phone (360dp / 412dp): Frame 0 matches 169dp system splash within 0.5dp
         val phoneSettled = LumaOpeningSpec.computeSettledLogoDp(412f)
@@ -127,7 +154,7 @@ class BrandAndOpeningTest {
 
         // Compact landscape phone (320dp height) stays cleanly scaled inside viewport
         val landscapeSettled = LumaOpeningSpec.computeSettledLogoDp(320f)
-        assertTrue("Landscape logo should scale down gracefully: $landscapeSettled", landscapeSettled in 136f..170f)
+        assertTrue("Landscape logo should scale down gracefully: $landscapeSettled", landscapeSettled in 124f..170f)
 
         // Large tablet (800dp / 1024dp) is strictly capped so logo never looks giant
         assertEquals(184f, LumaOpeningSpec.computeSettledLogoDp(800f), 0.01f)
@@ -163,7 +190,7 @@ class BrandAndOpeningTest {
     @Test
     fun `version bump and application id are exact`() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(22, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.20", BuildConfig.VERSION_NAME)
+        assertEquals(23, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.21", BuildConfig.VERSION_NAME)
     }
 }

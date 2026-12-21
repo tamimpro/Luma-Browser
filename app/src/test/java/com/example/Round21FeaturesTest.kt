@@ -165,33 +165,35 @@ class Round21FeaturesTest {
     }
 
     @Test
-    fun `bd tickets and railway shortcuts append cleanly after existing without duplicates`() {
+    fun `bd tickets kept without railway and railway removal helper targets only railway host`() {
         val existing = listOf(
             ShortcutEntity(id = 1, title = "YouTube", url = "https://m.youtube.com", sortOrder = 0),
             ShortcutEntity(id = 2, title = "Custom Site", url = "https://my.example.org", sortOrder = 15)
         )
         val missing = BrowserRepository.computeMissingBdTravelShortcuts(existing)
-        assertEquals(2, missing.size)
+        assertEquals(1, missing.size)
         assertEquals("BD Tickets", missing[0].title)
         assertEquals("https://bdtickets.com/", missing[0].url)
         assertEquals(16, missing[0].sortOrder)
         assertTrue(missing[0].faviconUrl.contains("bdtickets.com"))
 
-        assertEquals("Bangladesh Railway e-ticket", missing[1].title)
-        assertEquals("https://eticket.railway.gov.bd/", missing[1].url)
-        assertEquals(17, missing[1].sortOrder)
-        assertTrue(missing[1].faviconUrl.contains("eticket.railway.gov.bd"))
-
-        // Deduplicates when one is already present
+        // Deduplicates when BD Tickets is already present
         val withOne = existing + ShortcutEntity(id = 3, title = "My BD Tickets", url = "https://www.bdtickets.com/bus", sortOrder = 20)
-        val stillMissing = BrowserRepository.computeMissingBdTravelShortcuts(withOne)
-        assertEquals(1, stillMissing.size)
-        assertEquals("https://eticket.railway.gov.bd/", stillMissing[0].url)
-        assertEquals(21, stillMissing[0].sortOrder)
+        assertTrue(BrowserRepository.computeMissingBdTravelShortcuts(withOne).isEmpty())
+
+        // Railway removal matches only eticket.railway.gov.bd and never touches BD Tickets or custom shortcuts
+        val mixed = withOne + listOf(
+            ShortcutEntity(id = 4, title = "Bangladesh Railway e-ticket", url = "https://eticket.railway.gov.bd/", sortOrder = 21),
+            ShortcutEntity(id = 5, title = "Rail News", url = "https://news.example.com/railway", sortOrder = 22)
+        )
+        assertEquals(listOf(4L), BrowserRepository.findBangladeshRailwayShortcutIds(mixed))
+        val remaining = mixed.filterNot { it.id in BrowserRepository.findBangladeshRailwayShortcutIds(mixed) }
+        // Idempotent second pass removes nothing
+        assertTrue(BrowserRepository.findBangladeshRailwayShortcutIds(remaining).isEmpty())
     }
 
     @Test
-    fun `manifest intent filters shortcut label wrapping zero em dashes and version 1_1_19`() {
+    fun `manifest intent filters shortcut label wrapping zero em dashes and version 1_1_21`() {
         val manifest = projectFile("app/src/main/AndroidManifest.xml").readText()
         assertTrue(manifest.contains("android.intent.action.VIEW"))
         assertTrue(manifest.contains("android.intent.category.BROWSABLE"))
@@ -212,8 +214,8 @@ class Round21FeaturesTest {
         assertTrue(homeText.contains("maxLines = 3"))
 
         val gradleText = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradleText.contains("versionCode = 22"))
-        assertTrue(gradleText.contains("versionName = \"1.1.20\""))
+        assertTrue(gradleText.contains("versionCode = 23"))
+        assertTrue(gradleText.contains("versionName = \"1.1.21\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
 
         val checkedFiles = listOf(
