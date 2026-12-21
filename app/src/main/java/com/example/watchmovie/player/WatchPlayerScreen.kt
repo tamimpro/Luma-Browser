@@ -2,7 +2,6 @@ package com.example.watchmovie.player
 
 import android.app.Activity
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.util.TypedValue
@@ -106,6 +105,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.layout.ContentScale
 import androidx.media3.common.util.UnstableApi
@@ -114,6 +116,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.example.ui.LocalOrientationController
 import com.example.watchmovie.data.MovieProgressEntity
 import com.example.watchmovie.data.WatchMoviePrefsState
 import com.example.watchmovie.model.StreamKind
@@ -206,23 +209,61 @@ fun WatchPlayerScreen(
         }
     }
 
-    val previousOrientation = remember(activity) {
-        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    }
+    val orientationHost = LocalOrientationController.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var forcedLandscape by remember { mutableStateOf(true) }
 
-    DisposableEffect(activity) {
+    LaunchedEffect(uiState.isEnded, nextEpisodeCountdown) {
+        if (uiState.isEnded && nextEpisodeCountdown == null) {
+            forcedLandscape = false
+            orientationHost.releaseWatchMovieOrientation(
+                reason = "watch_video_ended",
+                immediateDefault = false
+            )
+        }
+    }
+
+    DisposableEffect(activity, lifecycleOwner, orientationHost) {
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, view) }
         insetsController?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController?.hide(WindowInsetsCompat.Type.systemBars())
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         view.keepScreenOn = true
+        orientationHost.onWatchPlayerActiveChanged(true)
+        if (forcedLandscape && !orientationHost.isInPipModeNow()) {
+            orientationHost.requestWatchMovieLandscape("watch_player_enter")
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    orientationHost.releaseWatchMovieOrientation(
+                        reason = "watch_lifecycle_${event.name.lowercase()}",
+                        immediateDefault = true
+                    )
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    orientationHost.onWatchPlayerActiveChanged(true)
+                    if (forcedLandscape && !orientationHost.isInPipModeNow()) {
+                        orientationHost.requestWatchMovieLandscape("watch_lifecycle_resume")
+                    } else {
+                        orientationHost.releaseWatchMovieOrientation(
+                            reason = "watch_lifecycle_resume_unlocked",
+                            immediateDefault = true
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             view.keepScreenOn = false
             insetsController?.show(WindowInsetsCompat.Type.systemBars())
-            activity?.requestedOrientation = previousOrientation
+            orientationHost.onWatchPlayerActiveChanged(false)
             onPlayingChanged(false)
             controller.release()
         }
@@ -266,7 +307,10 @@ fun WatchPlayerScreen(
         when {
             activeSheet != PlayerSheet.NONE -> activeSheet = PlayerSheet.NONE
             controlsLocked -> controlsLocked = false
-            else -> onExit()
+            else -> {
+                orientationHost.onWatchPlayerActiveChanged(false)
+                onExit()
+            }
         }
     }
 
@@ -636,7 +680,10 @@ fun WatchPlayerScreen(
                         }
                         if (onOpenDetails != null) {
                             IconButton(
-                                onClick = onOpenDetails,
+                                onClick = {
+                                    orientationHost.onWatchPlayerActiveChanged(false)
+                                    onOpenDetails()
+                                },
                                 modifier = Modifier.testTag("watch_player_details_button")
                             ) {
                                 Icon(Icons.Rounded.Info, contentDescription = "Details", tint = Color.White)
@@ -645,10 +692,13 @@ fun WatchPlayerScreen(
                         IconButton(
                             onClick = {
                                 forcedLandscape = !forcedLandscape
-                                activity?.requestedOrientation = if (forcedLandscape) {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                if (forcedLandscape) {
+                                    orientationHost.requestWatchMovieLandscape("user_toggle_landscape")
                                 } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    orientationHost.releaseWatchMovieOrientation(
+                                        reason = "user_toggle_portrait",
+                                        immediateDefault = false
+                                    )
                                 }
                             },
                             modifier = Modifier.testTag("watch_player_orientation_button")
@@ -656,7 +706,13 @@ fun WatchPlayerScreen(
                             Icon(Icons.Rounded.ScreenRotation, contentDescription = "Toggle orientation", tint = Color.White)
                         }
                         IconButton(
-                            onClick = onRequestPip,
+                            onClick = {
+                                orientationHost.releaseWatchMovieOrientation(
+                                    reason = "user_pip_button",
+                                    immediateDefault = true
+                                )
+                                onRequestPip()
+                            },
                             modifier = Modifier.testTag("watch_player_pip_button")
                         ) {
                             Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)

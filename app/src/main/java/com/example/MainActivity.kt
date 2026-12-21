@@ -86,6 +86,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -119,7 +120,9 @@ import com.example.core.DisplayRefreshRateController
 import com.example.core.ExitProtectionPolicy
 import com.example.core.FullscreenEffect
 import com.example.core.FullscreenOrientation
-import com.example.core.FullscreenStateMachine
+import com.example.core.OrientationAction
+import com.example.core.OrientationController
+import com.example.core.OrientationOwner
 import com.example.core.PageSecurityState
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PreFullscreenOrientationSnapshot
@@ -133,6 +136,8 @@ import com.example.engine.FileUploadRequest
 import com.example.engine.GeckoEngineManager
 import com.example.ui.ActivePanel
 import com.example.ui.BrowserViewModel
+import com.example.ui.LocalOrientationController
+import com.example.ui.OrientationHost
 import com.example.watchmovie.ui.WatchMovieRoot
 import com.example.ui.components.FloatingAddressBar
 import com.example.ui.components.GeckoSurfaceContainer
@@ -184,13 +189,59 @@ class MainActivity : ComponentActivity() {
     private var powerSaveReceiverRegistered = false
     private var screenOffReceiverRegistered = false
     private var thermalStatusListener: Any? = null
-    private var orientationRestoreJob: Job? = null
+    private val orientationController = OrientationController()
+    private var orientationWatchdogJob: Job? = null
     private var portraitHoldListener: OrientationEventListener? = null
-    private var browserLockedOrientationForFullscreen = false
-    private var lastUserPreFullscreenSnapshot: PreFullscreenOrientationSnapshot? = null
-    private var pendingPortraitReleaseReq: Int? = null
-    private var portraitRestoreRequestedAtMs: Long = 0L
+    private var watchPlayerActive: Boolean = false
     private var lastKnownOrientation: Int = Configuration.ORIENTATION_UNDEFINED
+
+    private val orientationHost = object : OrientationHost {
+        override fun requestWatchMovieLandscape(reason: String) {
+            if (isInPipMode || isInMultiWindowMode) return
+            val snapshot = capturePreFullscreenSnapshot()
+            val action = orientationController.requestFullscreenOrientation(
+                owner = OrientationOwner.WATCH_MOVIE_FULLSCREEN,
+                targetOrientation = FullscreenOrientation.LANDSCAPE,
+                reason = reason,
+                preLockSnapshot = snapshot,
+                isInMultiWindow = isInMultiWindowMode
+            )
+            applyOrientationAction(action)
+        }
+
+        override fun releaseWatchMovieOrientation(reason: String, immediateDefault: Boolean) {
+            val action = orientationController.releaseOwner(
+                owner = OrientationOwner.WATCH_MOVIE_FULLSCREEN,
+                reason = reason,
+                isInMultiWindow = isInMultiWindowMode,
+                nowMs = SystemClock.elapsedRealtime(),
+                immediateDefault = immediateDefault
+            )
+            applyOrientationAction(action)
+        }
+
+        override fun isWatchMovieOrientationLocked(): Boolean {
+            return orientationController.state.owner == OrientationOwner.WATCH_MOVIE_FULLSCREEN &&
+                OrientationController.isLandscapeLock(orientationController.state.appliedRequestedOrientation)
+        }
+
+        override fun onWatchPlayerActiveChanged(active: Boolean) {
+            watchPlayerActive = active
+            if (!active) {
+                val action = orientationController.releaseOwner(
+                    owner = OrientationOwner.WATCH_MOVIE_FULLSCREEN,
+                    reason = "watch_player_inactive",
+                    isInMultiWindow = isInMultiWindowMode,
+                    nowMs = SystemClock.elapsedRealtime(),
+                    immediateDefault = false
+                )
+                applyOrientationAction(action)
+                runOrientationWatchdogOnce("watch_player_inactive")
+            }
+        }
+
+        override fun isInPipModeNow(): Boolean = isInPipMode
+    }
 
     private val powerSaveReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -203,6 +254,9 @@ class MainActivity : ComponentActivity() {
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                applyOrientationAction(
+                    orientationController.forceReleaseToDefault(reason = "screen_off")
+                )
                 viewModel.onScreenLocked()
             }
         }
@@ -210,6 +264,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lastKnownOrientation = resources.configuration.orientation
+        // Guarantee cold start / recreation / crash recovery always begins in default sensor mode.
+        applyOrientationAction(orientationController.resetOnColdStart("onCreate"))
+        SafeUtils.safeRun("OrientationColdStart") {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            WindowCompat.getInsetsController(window, window.decorView)
+                .show(WindowInsetsCompat.Type.systemBars())
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Instant handoff from the Android 12+ system splash Frame 0 to our Compose animation
             // at the exact same #00000C background and 169dp centered logo with zero jump or flash.
@@ -266,21 +328,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LumaBrowserTheme(
-                themeMode = settings.themeMode,
-                isPrivateMode = isPrivate
-            ) {
-                LumaBrowserRoot(
-                    viewModel = viewModel,
-                    isInPipMode = isInPipMode,
-                    onPinToHomeScreen = { title, url -> pinSiteToAndroidHomeScreen(title, url) },
-                    onQueryLocation = { fetchLastKnownLocationAndUpdateAstronomy() },
-                    onExitApp = {
-                        if (!isFinishing && !isDestroyed) {
-                            finish()
+            CompositionLocalProvider(LocalOrientationController provides orientationHost) {
+                LumaBrowserTheme(
+                    themeMode = settings.themeMode,
+                    isPrivateMode = isPrivate
+                ) {
+                    LumaBrowserRoot(
+                        viewModel = viewModel,
+                        isInPipMode = isInPipMode,
+                        onPinToHomeScreen = { title, url -> pinSiteToAndroidHomeScreen(title, url) },
+                        onQueryLocation = { fetchLastKnownLocationAndUpdateAstronomy() },
+                        onExitApp = {
+                            if (!isFinishing && !isDestroyed) {
+                                finish()
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }
@@ -294,30 +358,22 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         DisplayRefreshRateController.applyOptimalRefreshRate(this)
         viewModel.onAppResumed(isChangingConfigurations)
-        if (!viewModel.fullscreenState.value.isFullscreen &&
-            browserLockedOrientationForFullscreen &&
-            orientationRestoreJob == null &&
-            !isInMultiWindowMode
-        ) {
-            val safeReq = lastUserPreFullscreenSnapshot?.requestedOrientation
-                ?.takeIf { it != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
-                ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            SafeUtils.safeRun("FullscreenOrientation") {
-                requestedOrientation = safeReq
-                window.decorView.post {
-                    window.decorView.requestApplyInsets()
-                    window.decorView.requestLayout()
-                }
-            }
-            browserLockedOrientationForFullscreen = false
-            pendingPortraitReleaseReq = null
-            lastUserPreFullscreenSnapshot = null
-        }
+        runOrientationWatchdogOnce("onResume")
         viewModel.refreshInstallPermissionOnResume()
     }
 
+    override fun onPause() {
+        if (!isInPictureInPictureMode && watchPlayerActive) {
+            applyOrientationAction(
+                orientationController.forceReleaseToDefault("onPause_watch_player")
+            )
+        }
+        super.onPause()
+    }
+
     override fun onDestroy() {
-        cancelPendingOrientationRestore()
+        stopOrientationWatchdog()
+        disablePortraitHoldListener()
         unregisterRefreshRateEnvironmentListeners()
         viewModel.preFullscreenSnapshotProvider = null
         super.onDestroy()
@@ -387,6 +443,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isInPictureInPictureMode) {
+            applyOrientationAction(orientationController.forceReleaseToDefault("onStop_background"))
             viewModel.onAppBackgrounded(isChangingConfigurations)
         }
     }
@@ -403,6 +460,7 @@ class MainActivity : ComponentActivity() {
                 Rational(16, 9)
             }
             SafeUtils.safeRun("PiP") {
+                applyOrientationAction(orientationController.forceReleaseToDefault("pip_enter_browser"))
                 viewModel.onEnterPictureInPicture()
                 enterPictureInPictureMode(
                     PictureInPictureParams.Builder()
@@ -410,6 +468,8 @@ class MainActivity : ComponentActivity() {
                         .build()
                 )
             }
+        } else if (watchPlayerActive) {
+            applyOrientationAction(orientationController.forceReleaseToDefault("pip_leave_watch"))
         }
     }
 
@@ -418,38 +478,15 @@ class MainActivity : ComponentActivity() {
         val orientationChanged = lastKnownOrientation != newConfig.orientation
         lastKnownOrientation = newConfig.orientation
         DisplayRefreshRateController.applyOptimalRefreshRate(this)
-        if (orientationChanged && !viewModel.fullscreenState.value.isFullscreen) {
+        if (orientationChanged && !viewModel.fullscreenState.value.isFullscreen && !watchPlayerActive) {
             SafeUtils.safeRun("FullscreenReflow") {
                 window.decorView.post {
                     window.decorView.requestApplyInsets()
                     window.decorView.requestLayout()
                 }
             }
-            val pendingReq = pendingPortraitReleaseReq
-            if (pendingReq != null &&
-                newConfig.orientation == Configuration.ORIENTATION_PORTRAIT &&
-                !isSystemAutoRotateEnabled() &&
-                !isInMultiWindowMode
-            ) {
-                cancelPendingOrientationRestore()
-                orientationRestoreJob = lifecycleScope.launch {
-                    delay(180L)
-                    if (!viewModel.fullscreenState.value.isFullscreen && !isInMultiWindowMode) {
-                        SafeUtils.safeRun("FullscreenOrientation") {
-                            requestedOrientation = pendingReq
-                            window.decorView.post {
-                                window.decorView.requestApplyInsets()
-                                window.decorView.requestLayout()
-                            }
-                        }
-                        browserLockedOrientationForFullscreen = false
-                        pendingPortraitReleaseReq = null
-                        lastUserPreFullscreenSnapshot = null
-                    }
-                    orientationRestoreJob = null
-                }
-            }
         }
+        runOrientationWatchdogOnce("onConfigurationChanged")
         viewModel.onConfigurationOrKeyboardChanged()
     }
 
@@ -461,9 +498,17 @@ class MainActivity : ComponentActivity() {
         val wasInPip = isInPipMode
         isInPipMode = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
+            applyOrientationAction(orientationController.forceReleaseToDefault("pip_entered"))
             viewModel.onEnterPictureInPicture()
         } else if (wasInPip) {
+            applyOrientationAction(orientationController.forceReleaseToDefault("pip_exited"))
             viewModel.onExitedPictureInPicture()
+            SafeUtils.safeRun("PipExitReflow") {
+                window.decorView.post {
+                    window.decorView.requestApplyInsets()
+                    window.decorView.requestLayout()
+                }
+            }
         }
     }
 
@@ -524,59 +569,134 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun capturePreFullscreenSnapshot(): PreFullscreenOrientationSnapshot {
-        val currentOrientation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            FullscreenOrientation.LANDSCAPE
-        } else {
-            FullscreenOrientation.PORTRAIT
-        }
-        val raw = PreFullscreenOrientationSnapshot(
-            orientation = currentOrientation,
-            requestedOrientation = requestedOrientation,
+        return orientationController.captureSafeSnapshot(
+            currentIsLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
+            currentRequestedOrientation = requestedOrientation,
             isInMultiWindow = isInMultiWindowMode
         )
-        val sanitized = FullscreenStateMachine.sanitizePreFullscreenSnapshot(
-            rawSnapshot = raw,
-            browserLockedForFullscreen = browserLockedOrientationForFullscreen,
-            lastUserSnapshot = lastUserPreFullscreenSnapshot
-        )
-        lastUserPreFullscreenSnapshot = sanitized
-        return sanitized
     }
 
-    private fun cancelPendingOrientationRestore() {
-        orientationRestoreJob?.cancel()
-        orientationRestoreJob = null
-        SafeUtils.safeRun("FullscreenOrientation") {
+    private fun disablePortraitHoldListener() {
+        SafeUtils.safeRun("OrientationController") {
             portraitHoldListener?.disable()
         }
         portraitHoldListener = null
     }
 
-    private fun finishOrientationRestore(restoredReq: Int) {
-        cancelPendingOrientationRestore()
-        if (!viewModel.fullscreenState.value.isFullscreen && !isInMultiWindowMode) {
-            SafeUtils.safeRun("FullscreenOrientation") {
-                requestedOrientation = restoredReq
+    private fun enablePortraitHoldListenerIfNeeded() {
+        if (!orientationController.state.portraitHoldActive || portraitHoldListener != null) return
+        SafeUtils.safeRun("OrientationController") {
+            val listener = object : OrientationEventListener(this@MainActivity) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (!orientationController.state.portraitHoldActive) {
+                        disablePortraitHoldListener()
+                        return
+                    }
+                    val deg = if (orientation == ORIENTATION_UNKNOWN) null else orientation
+                    val action = orientationController.evaluateWatchdog(
+                        actualRequestedOrientation = requestedOrientation,
+                        isBrowserFullscreenActive = viewModel.fullscreenState.value.isFullscreen,
+                        isWatchFullscreenActive = watchPlayerActive && !isInPipMode,
+                        isInMultiWindow = isInMultiWindowMode,
+                        autoRotateEnabled = isSystemAutoRotateEnabled(),
+                        configIsPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT,
+                        sensorDegrees = deg,
+                        nowMs = SystemClock.elapsedRealtime()
+                    )
+                    if (action != null) {
+                        applyOrientationAction(action)
+                    }
+                }
+            }
+            if (listener.canDetectOrientation()) {
+                portraitHoldListener = listener
+                listener.enable()
+            }
+        }
+    }
+
+    private fun stopOrientationWatchdog() {
+        orientationWatchdogJob?.cancel()
+        orientationWatchdogJob = null
+    }
+
+    private fun ensureOrientationWatchdogRunning() {
+        if (orientationWatchdogJob?.isActive == true) return
+        orientationWatchdogJob = lifecycleScope.launch {
+            while (true) {
+                delay(OrientationController.WATCHDOG_INTERVAL_MS)
+                val shouldKeepWatching = runOrientationWatchdogOnce("watchdog_tick")
+                if (!shouldKeepWatching) break
+            }
+            orientationWatchdogJob = null
+        }
+    }
+
+    /**
+     * Evaluates the OrientationController watchdog immediately and applies any recovery action.
+     * Returns true if the watchdog loop should keep running.
+     */
+    private fun runOrientationWatchdogOnce(reason: String): Boolean {
+        val action = orientationController.evaluateWatchdog(
+            actualRequestedOrientation = requestedOrientation,
+            isBrowserFullscreenActive = viewModel.fullscreenState.value.isFullscreen,
+            isWatchFullscreenActive = watchPlayerActive && !isInPipMode,
+            isInMultiWindow = isInMultiWindowMode,
+            autoRotateEnabled = isSystemAutoRotateEnabled(),
+            configIsPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT,
+            sensorDegrees = null,
+            nowMs = SystemClock.elapsedRealtime()
+        )
+        if (action != null) {
+            applyOrientationAction(action)
+        }
+        val st = orientationController.state
+        return st.owner != OrientationOwner.NONE ||
+            st.portraitHoldActive ||
+            OrientationController.isAnyExplicitLock(requestedOrientation)
+    }
+
+    /**
+     * The SINGLE sink in the entire application allowed to write Activity.requestedOrientation.
+     */
+    private fun applyOrientationAction(action: OrientationAction) {
+        SafeUtils.safeRun("OrientationController") {
+            val currentReq = requestedOrientation
+            if (currentReq != action.requestedOrientation) {
+                requestedOrientation = action.requestedOrientation
                 window.decorView.post {
                     window.decorView.requestApplyInsets()
                     window.decorView.requestLayout()
                 }
             }
-            browserLockedOrientationForFullscreen = false
-            pendingPortraitReleaseReq = null
-            lastUserPreFullscreenSnapshot = null
+        }
+        if (orientationController.state.portraitHoldActive) {
+            enablePortraitHoldListenerIfNeeded()
+        } else {
+            disablePortraitHoldListener()
+        }
+        if (action.needsWatchdog || orientationController.state.portraitHoldActive || orientationController.state.owner != OrientationOwner.NONE) {
+            ensureOrientationWatchdogRunning()
+        } else {
+            stopOrientationWatchdog()
         }
     }
 
     private fun applyFullscreenEffect(effect: FullscreenEffect) {
         when (effect) {
             is FullscreenEffect.ApplyFullscreen -> {
-                cancelPendingOrientationRestore()
-                pendingPortraitReleaseReq = null
                 SafeUtils.safeRun("FullscreenEffect") {
                     if (!effect.skipOrientationLock && !isInMultiWindowMode) {
-                        browserLockedOrientationForFullscreen = true
-                        requestedOrientation = FullscreenStateMachine.toAndroidOrientation(effect.orientation)
+                        val snapshot = viewModel.fullscreenState.value.preFullscreenSnapshot
+                            ?: capturePreFullscreenSnapshot()
+                        val action = orientationController.requestFullscreenOrientation(
+                            owner = OrientationOwner.BROWSER_FULLSCREEN,
+                            targetOrientation = effect.orientation,
+                            reason = "gecko_fullscreen_enter",
+                            preLockSnapshot = snapshot,
+                            isInMultiWindow = isInMultiWindowMode
+                        )
+                        applyOrientationAction(action)
                     }
                     if (effect.keepScreenOn) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -590,12 +710,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             is FullscreenEffect.RestoreOrientation -> {
-                cancelPendingOrientationRestore()
-                val restoredReq = if (effect.restoredRequestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                } else {
-                    effect.restoredRequestedOrientation
-                }
                 SafeUtils.safeRun("FullscreenEffect") {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -604,75 +718,15 @@ class MainActivity : ComponentActivity() {
                         window.decorView.requestApplyInsets()
                         window.decorView.requestLayout()
                     }
-                    if (effect.skipOrientationLock || isInMultiWindowMode) {
-                        browserLockedOrientationForFullscreen = false
-                        pendingPortraitReleaseReq = null
-                        lastUserPreFullscreenSnapshot = null
-                        return@safeRun
-                    }
-                    if (!effect.holdTargetUntilUprightOrSettle) {
-                        requestedOrientation = restoredReq
-                        browserLockedOrientationForFullscreen = false
-                        pendingPortraitReleaseReq = null
-                        lastUserPreFullscreenSnapshot = null
-                        return@safeRun
-                    }
-                    // Pre-fullscreen was portrait with sensor/unspecified mode: snap immediately to portrait
-                    // so exiting YouTube fullscreen never stays stuck in landscape, then release after reflow.
-                    pendingPortraitReleaseReq = restoredReq
-                    portraitRestoreRequestedAtMs = SystemClock.elapsedRealtime()
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 }
-                if (effect.holdTargetUntilUprightOrSettle && !effect.skipOrientationLock && !isInMultiWindowMode) {
-                    orientationRestoreJob = lifecycleScope.launch {
-                        delay(380L)
-                        if (viewModel.fullscreenState.value.isFullscreen) return@launch
-                        val autoRotate = isSystemAutoRotateEnabled()
-                        val elapsed = SystemClock.elapsedRealtime() - portraitRestoreRequestedAtMs
-                        val configPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-                        if (FullscreenStateMachine.shouldReleasePortraitHold(
-                                isFullscreenNow = viewModel.fullscreenState.value.isFullscreen,
-                                isInMultiWindow = isInMultiWindowMode,
-                                autoRotateEnabled = autoRotate,
-                                configIsPortrait = configPortrait,
-                                sensorDegrees = null,
-                                elapsedSinceExitMs = elapsed
-                            )
-                        ) {
-                            finishOrientationRestore(restoredReq)
-                            return@launch
-                        }
-                        SafeUtils.safeRun("FullscreenOrientation") {
-                            val listener = object : OrientationEventListener(this@MainActivity) {
-                                override fun onOrientationChanged(orientation: Int) {
-                                    val nowElapsed = SystemClock.elapsedRealtime() - portraitRestoreRequestedAtMs
-                                    val nowConfigPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-                                    val deg = if (orientation == ORIENTATION_UNKNOWN) null else orientation
-                                    if (FullscreenStateMachine.shouldReleasePortraitHold(
-                                            isFullscreenNow = viewModel.fullscreenState.value.isFullscreen,
-                                            isInMultiWindow = isInMultiWindowMode,
-                                            autoRotateEnabled = isSystemAutoRotateEnabled(),
-                                            configIsPortrait = nowConfigPortrait,
-                                            sensorDegrees = deg,
-                                            elapsedSinceExitMs = nowElapsed
-                                        )
-                                    ) {
-                                        finishOrientationRestore(restoredReq)
-                                    }
-                                }
-                            }
-                            if (listener.canDetectOrientation()) {
-                                portraitHoldListener = listener
-                                listener.enable()
-                            }
-                        }
-                        // Bounded safety release so a flat phone / missing sensor never stays stuck locked.
-                        delay(1500L)
-                        if (!viewModel.fullscreenState.value.isFullscreen && pendingPortraitReleaseReq != null) {
-                            finishOrientationRestore(restoredReq)
-                        }
-                    }
-                }
+                val action = orientationController.releaseOwner(
+                    owner = OrientationOwner.BROWSER_FULLSCREEN,
+                    reason = "gecko_fullscreen_exit",
+                    isInMultiWindow = effect.skipOrientationLock || isInMultiWindowMode,
+                    nowMs = SystemClock.elapsedRealtime(),
+                    immediateDefault = effect.skipOrientationLock || !effect.holdTargetUntilUprightOrSettle
+                )
+                applyOrientationAction(action)
             }
             FullscreenEffect.None -> Unit
         }
@@ -1732,14 +1786,23 @@ private fun LumaBrowserRoot(
                     }
                     ActivePanel.WatchMovie -> {
                         val watchRepo = (context.applicationContext as LumaApplication).watchMovieRepository
+                        val orientationHost = LocalOrientationController.current
                         WatchMovieRoot(
                             repository = watchRepo,
-                            onBackToBrowser = { viewModel.setActivePanel(ActivePanel.None) },
+                            onBackToBrowser = {
+                                orientationHost.onWatchPlayerActiveChanged(false)
+                                viewModel.setActivePanel(ActivePanel.None)
+                            },
                             onOpenUrlInBrowser = { targetUrl ->
+                                orientationHost.onWatchPlayerActiveChanged(false)
                                 viewModel.setActivePanel(ActivePanel.None)
                                 viewModel.openUrlInActiveTab(targetUrl)
                             },
                             onRequestPipForPlayer = {
+                                orientationHost.releaseWatchMovieOrientation(
+                                    reason = "watch_enter_pip",
+                                    immediateDefault = true
+                                )
                                 val act = context as? MainActivity
                                 if (act != null) {
                                     runCatching {

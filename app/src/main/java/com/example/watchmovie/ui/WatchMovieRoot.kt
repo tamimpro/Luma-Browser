@@ -15,13 +15,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
@@ -58,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.LocalOrientationController
 import com.example.watchmovie.data.WatchMovieRepository
 import com.example.watchmovie.player.WatchPlayerScreen
 
@@ -115,13 +121,21 @@ fun WatchMovieRoot(
         }
     }
 
+    val orientationHost = LocalOrientationController.current
     val isPlayerRoute = route is WatchMovieRoute.Player
     val showBackToBrowserPopup = !isPlayerRoute && !isVideoPlaying && !isResolvingPlayback
+
+    LaunchedEffect(isPlayerRoute) {
+        if (!isPlayerRoute) {
+            orientationHost.onWatchPlayerActiveChanged(false)
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(WatchColors.Background)
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .testTag("watch_movie_root")
     ) {
         val useRail = maxWidth >= 600.dp
@@ -294,8 +308,14 @@ fun WatchMovieRoot(
                                     onUpdateQualityHeight = { watchViewModel.updateQualityHeight(it) },
                                     onUpdateSpeed = { watchViewModel.updatePlaybackSpeed(it) },
                                     onPlayingChanged = { playing -> watchViewModel.setVideoActivelyPlaying(playing) },
-                                    onRequestPip = onRequestPipForPlayer,
-                                    onExit = { watchViewModel.navigateBack() }
+                                    onRequestPip = {
+                                        orientationHost.releaseWatchMovieOrientation("watch_root_pip", immediateDefault = true)
+                                        onRequestPipForPlayer()
+                                    },
+                                    onExit = {
+                                        orientationHost.onWatchPlayerActiveChanged(false)
+                                        watchViewModel.navigateBack()
+                                    }
                                 )
                             }
                         }

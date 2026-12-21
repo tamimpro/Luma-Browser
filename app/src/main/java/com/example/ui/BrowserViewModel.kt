@@ -302,7 +302,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _ftpStatesByTab = MutableStateFlow<Map<String, FtpTabUiState>>(emptyMap())
     val ftpStatesByTab: StateFlow<Map<String, FtpTabUiState>> = _ftpStatesByTab.asStateFlow()
-    // Held in RAM only — NEVER written to URL bar, Room history, DataStore, or logs.
+    // Held in RAM only - NEVER written to URL bar, Room history, DataStore, or logs.
     private val ftpCredentialsByOrigin = mutableMapOf<String, Pair<FtpCredentials, Boolean>>()
     private val privateFtpOrigins = mutableSetOf<String>()
     private val ftpHistoryBackStackByTab = mutableMapOf<String, ArrayDeque<String>>()
@@ -2377,6 +2377,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onScreenLocked() {
         screenWasLocked = true
+        val prevFsTabId = _fullscreenState.value.fullscreenTabId
+        if (_fullscreenState.value.isFullscreen || _fullscreenState.value.preFullscreenSnapshot != null) {
+            explicitFullscreenExitRequested = true
+            exitFullscreen { FullscreenStateMachine.onAppBackgrounded(it) }
+            if (prevFsTabId != null) {
+                SafeUtils.safeRun("Fullscreen") {
+                    sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
+                }
+            }
+            explicitFullscreenExitRequested = false
+        }
         val tab = activeTab()
         val isYoutubeActive = tab != null && !tab.isHomepage && GoogleDomainPolicy.isYoutubeHost(tab.url)
         if (tab != null && !tab.isHomepage && !tab.isFtpPage) {

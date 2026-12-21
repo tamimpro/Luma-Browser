@@ -21,18 +21,24 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -180,6 +186,7 @@ fun TabSwitcherScreen(
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -308,57 +315,64 @@ fun TabSwitcherScreen(
                         }
 
                         val hasOtherGroups = modeGroups.size > 1
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(
-                                start = LumaSpace.lg,
-                                end = LumaSpace.lg,
-                                top = LumaSpace.sm,
-                                bottom = 96.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(LumaSpace.md),
-                            verticalArrangement = Arrangement.spacedBy(LumaSpace.md),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            renderedEntries.forEach { entry ->
-                                when (entry) {
-                                    is SwitcherGridEntry.GroupHeader -> {
-                                        item(
-                                            key = "group_${entry.group.id}",
-                                            span = { GridItemSpan(2) }
-                                        ) {
-                                            GroupHeaderPill(
-                                                group = entry.group,
-                                                count = entry.count,
-                                                isActiveGroup = entry.isActiveGroup,
-                                                reducedMotion = reducedMotion,
-                                                onToggleCollapse = { onToggleGroupCollapse(entry.group.id) },
-                                                onLongPress = { onEditGroup(entry.group) },
-                                                modifier = Modifier.animateItem(
-                                                    placementSpec = LumaMotion.springSnappy(reducedMotion)
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val gridColumns = if (maxWidth >= 600.dp) {
+                                GridCells.Adaptive(minSize = 180.dp)
+                            } else {
+                                GridCells.Fixed(2)
+                            }
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = gridColumns,
+                                contentPadding = PaddingValues(
+                                    start = LumaSpace.lg,
+                                    end = LumaSpace.lg,
+                                    top = LumaSpace.sm,
+                                    bottom = 96.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(LumaSpace.md),
+                                verticalArrangement = Arrangement.spacedBy(LumaSpace.md),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                renderedEntries.forEach { entry ->
+                                    when (entry) {
+                                        is SwitcherGridEntry.GroupHeader -> {
+                                            item(
+                                                key = "group_${entry.group.id}",
+                                                span = { GridItemSpan(maxLineSpan) }
+                                            ) {
+                                                GroupHeaderPill(
+                                                    group = entry.group,
+                                                    count = entry.count,
+                                                    isActiveGroup = entry.isActiveGroup,
+                                                    reducedMotion = reducedMotion,
+                                                    onToggleCollapse = { onToggleGroupCollapse(entry.group.id) },
+                                                    onLongPress = { onEditGroup(entry.group) },
+                                                    modifier = Modifier.animateItem(
+                                                        placementSpec = LumaMotion.springSnappy(reducedMotion)
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
-                                    }
-                                    is SwitcherGridEntry.TabCard -> {
-                                        item(key = entry.tab.id) {
-                                            TabPreviewCard(
-                                                tab = entry.tab,
-                                                group = entry.group,
-                                                isActive = entry.tab.id == cluster.activeTabId,
-                                                canMoveToGroup = hasOtherGroups || (entry.group == null && modeGroups.isNotEmpty()),
-                                                reducedMotion = reducedMotion,
-                                                onSelect = { onSelectTab(entry.tab.id) },
-                                                onClose = { onCloseTab(entry.tab.id) },
-                                                onPin = { onTogglePin(entry.tab.id) },
-                                                onMoveToGroup = { onMoveTabToGroup(entry.tab.id) },
-                                                onDuplicate = { onDuplicateTab(entry.tab.id) },
-                                                onCloseOthers = { onCloseOthers(entry.tab.id) },
-                                                modifier = Modifier.animateItem(
-                                                    placementSpec = LumaMotion.springSnappy(reducedMotion)
+                                        is SwitcherGridEntry.TabCard -> {
+                                            item(key = entry.tab.id) {
+                                                TabPreviewCard(
+                                                    tab = entry.tab,
+                                                    group = entry.group,
+                                                    isActive = entry.tab.id == cluster.activeTabId,
+                                                    canMoveToGroup = hasOtherGroups || (entry.group == null && modeGroups.isNotEmpty()),
+                                                    reducedMotion = reducedMotion,
+                                                    onSelect = { onSelectTab(entry.tab.id) },
+                                                    onClose = { onCloseTab(entry.tab.id) },
+                                                    onPin = { onTogglePin(entry.tab.id) },
+                                                    onMoveToGroup = { onMoveTabToGroup(entry.tab.id) },
+                                                    onDuplicate = { onDuplicateTab(entry.tab.id) },
+                                                    onCloseOthers = { onCloseOthers(entry.tab.id) },
+                                                    modifier = Modifier.animateItem(
+                                                        placementSpec = LumaMotion.springSnappy(reducedMotion)
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
                                     }
                                 }
