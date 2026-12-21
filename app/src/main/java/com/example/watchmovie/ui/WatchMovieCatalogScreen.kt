@@ -72,7 +72,6 @@ fun WatchMovieCatalogScreen(
     isLoading: Boolean,
     selectedCategory: WatchCategory?,
     continueWatching: List<MovieProgressEntity>,
-    recentEpisodes: List<MovieProgressEntity>,
     myList: List<MovieMyListEntity>,
     onSelectCategory: (WatchCategory?) -> Unit,
     onPlayItem: (WatchMediaItem) -> Unit,
@@ -210,25 +209,6 @@ fun WatchMovieCatalogScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(continueWatching, key = { it.progressKey }) { entry ->
-                        ContinueWatchingCard(
-                            progress = entry,
-                            onResume = { onResumeProgress(entry) },
-                            onRemove = { onRemoveContinueWatching(entry.progressKey) }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(20.dp))
-            }
-        }
-
-        if (recentEpisodes.isNotEmpty() && selectedCategory == null) {
-            item {
-                SectionHeader("Recently Watched Episodes")
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(recentEpisodes, key = { "ep_${it.progressKey}" }) { entry ->
                         ContinueWatchingCard(
                             progress = entry,
                             onResume = { onResumeProgress(entry) },

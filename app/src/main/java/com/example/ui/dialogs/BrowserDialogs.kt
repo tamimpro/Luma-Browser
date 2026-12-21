@@ -715,7 +715,7 @@ fun SiteShieldDialog(
                     Text(
                         text = when {
                             !onPage -> "Local start page"
-                            hasMixedWarning -> "Mixed content detected — connection not fully secure"
+                            hasMixedWarning -> "Mixed content detected: connection not fully secure"
                             isFtps && isSecureConnection -> "Encrypted FTPS connection (TLS)"
                             isFtp -> "Plain FTP connection (unencrypted)"
                             isSecureConnection -> "Encrypted HTTPS connection"
@@ -1516,7 +1516,7 @@ fun SitePermissionDialog(
     request: SitePermissionRequest,
     onDismiss: () -> Unit
 ) {
-    // Never precheck "Remember this decision" — user must opt in explicitly.
+    // Never precheck "Remember this decision"; user must opt in explicitly.
     var rememberChoice by remember(request) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { onDismiss(); request.onDecision(false, false) },
@@ -1549,7 +1549,7 @@ fun SitePermissionDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                // Equal-weight Block and Allow buttons — no visual bias or dark pattern.
+                // Equal-weight Block and Allow buttons; no visual bias or dark pattern.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2151,12 +2151,12 @@ fun EntryUpdatePromptDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "LumaBrowser ${release.versionName} is ready to download.",
+                    text = "LumaBrowser ${release.versionName} (build ${release.remoteVersionCode}) is ready to download.",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "Your tabs, bookmarks, and settings will be kept when updating.",
+                    text = "Installed: ${com.example.BuildConfig.VERSION_NAME} (build ${com.example.BuildConfig.VERSION_CODE}). Your tabs, bookmarks, and settings will be kept when updating.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -293,7 +293,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         DisplayRefreshRateController.applyOptimalRefreshRate(this)
-        viewModel.onAppResumed()
+        viewModel.onAppResumed(isChangingConfigurations)
         if (!viewModel.fullscreenState.value.isFullscreen &&
             browserLockedOrientationForFullscreen &&
             orientationRestoreJob == null &&
@@ -387,7 +387,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isInPictureInPictureMode) {
-            viewModel.onAppBackgrounded()
+            viewModel.onAppBackgrounded(isChangingConfigurations)
         }
     }
 
@@ -1632,6 +1632,7 @@ private fun LumaBrowserRoot(
                             onResetThemeDefaults = { viewModel.resetThemeDefaults() },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
+                            onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads()) },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
                             onOpenAbout = { viewModel.setActivePanel(ActivePanel.About) },
                             onBack = { viewModel.setActivePanel(ActivePanel.None) }

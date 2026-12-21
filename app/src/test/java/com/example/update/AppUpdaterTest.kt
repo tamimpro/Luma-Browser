@@ -295,25 +295,72 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun `entry update prompt enforces cold start home ready 1h check throttle 24h later snooze and settings toggle`() {
-        val now = 1_750_000_000_000L
-        assertTrue(UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(lastCheckMs = 0L, nowMs = now))
-        assertFalse(
-            UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(
-                lastCheckMs = now - 30 * 60_000L,
-                nowMs = now
+    fun `entry update prompt checks on every open and resume and shows max once per cycle`() {
+        // Check policy: runs when toggle is ON and updater flow is idle
+        assertTrue(
+            UpdateEntryPromptPolicy.shouldCheckOnAppOpen(
+                promptsEnabled = true,
+                isUpdateFlowBusy = false
             )
         )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldCheckOnAppOpen(
+                promptsEnabled = false,
+                isUpdateFlowBusy = false
+            )
+        )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldCheckOnAppOpen(
+                promptsEnabled = true,
+                isUpdateFlowBusy = true
+            )
+        )
+
+        // Resume cycle reset rules
         assertTrue(
-            UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(
-                lastCheckMs = now - 60 * 60_000L,
-                nowMs = now
+            UpdateEntryPromptPolicy.shouldResetPromptCycleOnResume(
+                wasBackgrounded = true,
+                isChangingConfiguration = false,
+                backgroundDurationMs = UpdateEntryPromptPolicy.MIN_RESUME_BACKGROUND_MS,
+                isOpeningExternalSettings = false
+            )
+        )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldResetPromptCycleOnResume(
+                wasBackgrounded = false,
+                isChangingConfiguration = false,
+                backgroundDurationMs = 10_000L,
+                isOpeningExternalSettings = false
+            )
+        )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldResetPromptCycleOnResume(
+                wasBackgrounded = true,
+                isChangingConfiguration = true,
+                backgroundDurationMs = 10_000L,
+                isOpeningExternalSettings = false
+            )
+        )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldResetPromptCycleOnResume(
+                wasBackgrounded = true,
+                isChangingConfiguration = false,
+                backgroundDurationMs = 10_000L,
+                isOpeningExternalSettings = true
+            )
+        )
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldResetPromptCycleOnResume(
+                wasBackgrounded = true,
+                isChangingConfiguration = false,
+                backgroundDurationMs = UpdateEntryPromptPolicy.MIN_RESUME_BACKGROUND_MS - 1L,
+                isOpeningExternalSettings = false
             )
         )
 
         val newerRelease = ReleaseAssetInfo(
-            remoteVersionCode = 10,
-            versionName = "1.0.9",
+            remoteVersionCode = 20,
+            versionName = "1.1.18",
             commit = "abcdef1",
             assetName = "lumabrowser-debug.apk",
             downloadUrl = AppUpdater.ALLOWED_DOWNLOAD_URL,
@@ -325,71 +372,76 @@ class AppUpdaterTest {
         assertFalse(
             UpdateEntryPromptPolicy.shouldShowEntryPrompt(
                 promptsEnabled = true,
-                isColdStart = true,
                 openingFinished = false,
                 homeReady = true,
                 release = newerRelease,
-                installedVersionCode = 9,
-                dismissedThisSession = false,
-                lastDismissedMs = 0L,
-                nowMs = now
+                installedVersionCode = 19,
+                dismissedThisCycle = false,
+                shownThisCycle = false
             )
         )
 
-        // Shows cleanly on cold start once home is ready
+        // Shows cleanly on open once home is ready
         assertTrue(
             UpdateEntryPromptPolicy.shouldShowEntryPrompt(
                 promptsEnabled = true,
-                isColdStart = true,
                 openingFinished = true,
                 homeReady = true,
                 release = newerRelease,
-                installedVersionCode = 9,
-                dismissedThisSession = false,
-                lastDismissedMs = 0L,
-                nowMs = now
+                installedVersionCode = 19,
+                dismissedThisCycle = false,
+                shownThisCycle = false
             )
         )
 
-        // Tapping Later hides for the rest of session AND for 24h on relaunch
+        // Max once per cycle: once shown or dismissed with Later, stays hidden in same session
         assertFalse(
             UpdateEntryPromptPolicy.shouldShowEntryPrompt(
                 promptsEnabled = true,
-                isColdStart = true,
                 openingFinished = true,
                 homeReady = true,
                 release = newerRelease,
-                installedVersionCode = 9,
-                dismissedThisSession = true,
-                lastDismissedMs = now,
-                nowMs = now
+                installedVersionCode = 19,
+                dismissedThisCycle = false,
+                shownThisCycle = true
             )
         )
         assertFalse(
             UpdateEntryPromptPolicy.shouldShowEntryPrompt(
                 promptsEnabled = true,
-                isColdStart = true,
                 openingFinished = true,
                 homeReady = true,
                 release = newerRelease,
-                installedVersionCode = 9,
-                dismissedThisSession = false,
-                lastDismissedMs = now - 12 * 60 * 60_000L,
-                nowMs = now
+                installedVersionCode = 19,
+                dismissedThisCycle = true,
+                shownThisCycle = false
             )
         )
-        // Next day (>= 24h after Later) reminds again on cold start
+
+        // Does not stack over full update dialog
+        assertFalse(
+            UpdateEntryPromptPolicy.shouldShowEntryPrompt(
+                promptsEnabled = true,
+                openingFinished = true,
+                homeReady = true,
+                release = newerRelease,
+                installedVersionCode = 19,
+                dismissedThisCycle = false,
+                shownThisCycle = false,
+                isUpdateDialogVisible = true
+            )
+        )
+
+        // After app resumes from background, cycle resets and same newer version prompts again
         assertTrue(
             UpdateEntryPromptPolicy.shouldShowEntryPrompt(
                 promptsEnabled = true,
-                isColdStart = true,
                 openingFinished = true,
                 homeReady = true,
                 release = newerRelease,
-                installedVersionCode = 9,
-                dismissedThisSession = false,
-                lastDismissedMs = now - 25 * 60 * 60_000L,
-                nowMs = now
+                installedVersionCode = 19,
+                dismissedThisCycle = false,
+                shownThisCycle = false
             )
         )
 
@@ -397,27 +449,23 @@ class AppUpdaterTest {
         assertFalse(
             UpdateEntryPromptPolicy.shouldShowEntryPrompt(
                 promptsEnabled = false,
-                isColdStart = true,
                 openingFinished = true,
                 homeReady = true,
                 release = newerRelease,
-                installedVersionCode = 9,
-                dismissedThisSession = false,
-                lastDismissedMs = 0L,
-                nowMs = now
+                installedVersionCode = 19,
+                dismissedThisCycle = false,
+                shownThisCycle = false
             )
         )
         assertFalse(
             UpdateEntryPromptPolicy.shouldShowEntryPrompt(
                 promptsEnabled = true,
-                isColdStart = true,
                 openingFinished = true,
                 homeReady = true,
-                release = newerRelease.copy(remoteVersionCode = 9, isUpdateAvailable = false),
-                installedVersionCode = 9,
-                dismissedThisSession = false,
-                lastDismissedMs = 0L,
-                nowMs = now
+                release = newerRelease.copy(remoteVersionCode = 19, isUpdateAvailable = false),
+                installedVersionCode = 19,
+                dismissedThisCycle = false,
+                shownThisCycle = false
             )
         )
     }

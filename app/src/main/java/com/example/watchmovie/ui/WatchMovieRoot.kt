@@ -88,7 +88,6 @@ fun WatchMovieRoot(
     val prefs by watchViewModel.prefs.collectAsStateWithLifecycle()
     val myList by watchViewModel.myList.collectAsStateWithLifecycle()
     val continueWatching by watchViewModel.continueWatching.collectAsStateWithLifecycle()
-    val recentEpisodes by watchViewModel.recentEpisodes.collectAsStateWithLifecycle()
     val history by watchViewModel.history.collectAsStateWithLifecycle()
     val isVideoPlaying by watchViewModel.isVideoActivelyPlaying.collectAsStateWithLifecycle()
     val isResolvingPlayback by watchViewModel.isResolvingPlayback.collectAsStateWithLifecycle()
@@ -210,7 +209,6 @@ fun WatchMovieRoot(
                                     isLoading = isLoadingCatalog,
                                     selectedCategory = selectedCategory,
                                     continueWatching = continueWatching,
-                                    recentEpisodes = recentEpisodes,
                                     myList = myList,
                                     onSelectCategory = { watchViewModel.selectCategoryFilter(it) },
                                     onPlayItem = { watchViewModel.playFromCard(it) },

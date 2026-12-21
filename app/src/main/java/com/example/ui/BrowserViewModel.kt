@@ -261,9 +261,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val audioCapabilities: StateFlow<AudioCapabilities> =
         com.example.media.AudioOutputController.capabilities
 
-    private val isColdStartSession: Boolean = !ColdStartOpeningTracker.hasPlayedOpening
-    private var entryPromptDismissedThisSession: Boolean = false
-    private var lastUpdatePromptDismissedMs: Long = 0L
+    private var entryPromptDismissedThisCycle: Boolean = false
+    private var entryPromptShownThisCycle: Boolean = false
+    private var wasAppBackgroundedForUpdate: Boolean = false
+    private var openingExternalUpdateSettings: Boolean = false
     private var pendingEntryUpdateRelease: ReleaseAssetInfo? = null
     @Volatile
     private var fullscreenOverlayOpen: Boolean = false
@@ -475,7 +476,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             GeckoEngineManager.loadRememberedDohProviders(
                 UnblockNavigationPolicy.decodeRememberedProviderMap(settingsStore.getRememberedDohProviders())
             )
-            lastUpdatePromptDismissedMs = settingsStore.getLastUpdatePromptDismissedMs()
             viewModelScope.launch { evaluateEntryUpdatePrompt() }
         }
         viewModelScope.launch {
@@ -546,10 +546,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             AppUpdater.cleanupStaleUpdateFiles(app)
         }
         viewModelScope.launch {
-            delay(2200L)
-            val lastCheck = settingsStore.getLastUpdateCheckMs()
-            val now = System.currentTimeMillis()
-            if (UpdateEntryPromptPolicy.shouldRunBackgroundAutoCheck(lastCheck, now)) {
+            val loadedSettings = settingsReady.await()
+            delay(1800L)
+            if (
+                UpdateEntryPromptPolicy.shouldCheckOnAppOpen(
+                    promptsEnabled = loadedSettings.entryUpdatePromptsEnabled,
+                    isUpdateFlowBusy = isUpdateFlowBusy()
+                )
+            ) {
                 checkForUpdates(userInitiated = false)
             }
         }
@@ -1997,6 +2001,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _showUpdateDialog.value = false
     }
 
+    private fun isUpdateFlowBusy(): Boolean = when (_updateState.value) {
+        is AppUpdateState.Checking,
+        is AppUpdateState.Downloading,
+        is AppUpdateState.ReadyToInstall -> true
+        else -> _showUpdateDialog.value
+    }
+
     fun checkForUpdates(userInitiated: Boolean) {
         if (userInitiated) {
             _showUpdateDialog.value = true
@@ -2007,8 +2018,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             is AppUpdateState.ReadyToInstall -> return
             else -> Unit
         }
-        if (!userInitiated && _updateState.value is AppUpdateState.Available) return
+        if (!userInitiated && !_settings.value.entryUpdatePromptsEnabled) return
 
+        val prevState = _updateState.value
         _updateState.value = AppUpdateState.Checking
         viewModelScope.launch {
             val (cachedEtag, cachedJson) = settingsStore.getUpdateCache()
@@ -2039,7 +2051,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     _updateState.value = if (userInitiated) {
                         AppUpdateState.Error(outcome.message)
                     } else {
-                        AppUpdateState.Idle
+                        // Stay silent on background/open check failure; retry next open/resume.
+                        if (prevState is AppUpdateState.Available) prevState else AppUpdateState.Idle
                     }
                 }
             }
@@ -2047,23 +2060,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun evaluateEntryUpdatePrompt() {
+        val promptsEnabled = _settings.value.entryUpdatePromptsEnabled
+        if (!promptsEnabled || entryPromptDismissedThisCycle || _showUpdateDialog.value) {
+            _entryUpdatePromptRelease.value = null
+            return
+        }
+        // Keep the dialog visible if already shown for the current open/resume cycle.
+        if (_entryUpdatePromptRelease.value != null) return
+
         val release = pendingEntryUpdateRelease
         val shouldShow = UpdateEntryPromptPolicy.shouldShowEntryPrompt(
-            promptsEnabled = _settings.value.entryUpdatePromptsEnabled,
-            isColdStart = isColdStartSession,
+            promptsEnabled = promptsEnabled,
             openingFinished = _openingFinished.value,
             homeReady = homeReady.value,
             release = release,
             installedVersionCode = BuildConfig.VERSION_CODE,
-            dismissedThisSession = entryPromptDismissedThisSession,
-            lastDismissedMs = lastUpdatePromptDismissedMs,
-            nowMs = System.currentTimeMillis()
+            dismissedThisCycle = entryPromptDismissedThisCycle,
+            shownThisCycle = entryPromptShownThisCycle,
+            isUpdateDialogVisible = _showUpdateDialog.value
         )
-        _entryUpdatePromptRelease.value = if (shouldShow) release else null
+        if (shouldShow && release != null) {
+            entryPromptShownThisCycle = true
+            _entryUpdatePromptRelease.value = release
+        }
     }
 
     fun onEntryUpdateDownloadNow() {
-        entryPromptDismissedThisSession = true
+        entryPromptDismissedThisCycle = true
+        entryPromptShownThisCycle = true
         val release = _entryUpdatePromptRelease.value ?: pendingEntryUpdateRelease
         _entryUpdatePromptRelease.value = null
         if (release != null) {
@@ -2079,13 +2103,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onEntryUpdateLater() {
-        entryPromptDismissedThisSession = true
+        entryPromptDismissedThisCycle = true
+        entryPromptShownThisCycle = true
         _entryUpdatePromptRelease.value = null
-        val now = System.currentTimeMillis()
-        lastUpdatePromptDismissedMs = now
-        viewModelScope.launch(Dispatchers.IO) {
-            settingsStore.setLastUpdatePromptDismissedMs(now)
-        }
     }
 
     fun startUpdateDownload() {
@@ -2200,7 +2220,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openUnknownAppsPermissionSettings() {
+        openingExternalUpdateSettings = true
         if (!AppUpdater.openUnknownAppsSettings(app)) {
+            openingExternalUpdateSettings = false
             showToast("Open Android Settings > Apps > LumaBrowser > Install unknown apps.")
         }
     }
@@ -2288,8 +2310,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onAppBackgrounded() {
+    fun onAppBackgrounded(isChangingConfiguration: Boolean = false) {
         backgroundedAtMs = System.currentTimeMillis()
+        if (!isChangingConfiguration) {
+            wasAppBackgroundedForUpdate = true
+        }
         val tab = activeTab()
         if (tab != null && !tab.isHomepage && !tab.isFtpPage) {
             captureActiveThumbnail(force = true)
@@ -2331,7 +2356,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         exitFullscreen { FullscreenStateMachine.onExitedPictureInPicture(it) }
     }
 
-    fun onAppResumed() {
+    fun onAppResumed(isChangingConfiguration: Boolean = false) {
         val transition = FullscreenStateMachine.onAppResumed(_fullscreenState.value)
         _fullscreenState.value = transition.state
         _fullscreenEffectEvents.tryEmit(transition)
@@ -2340,9 +2365,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val bgDurationMs = if (backgroundedAtMs > 0L) (now - backgroundedAtMs).coerceAtLeast(0L) else 0L
         val locked = screenWasLocked
         val pressured = hadMemoryPressure
+        val shouldResetUpdateCycle = UpdateEntryPromptPolicy.shouldResetPromptCycleOnResume(
+            wasBackgrounded = wasAppBackgroundedForUpdate,
+            isChangingConfiguration = isChangingConfiguration,
+            backgroundDurationMs = bgDurationMs,
+            isOpeningExternalSettings = openingExternalUpdateSettings
+        )
+        wasAppBackgroundedForUpdate = false
+        openingExternalUpdateSettings = false
         backgroundedAtMs = 0L
         screenWasLocked = false
         hadMemoryPressure = false
+
+        if (shouldResetUpdateCycle) {
+            entryPromptDismissedThisCycle = false
+            entryPromptShownThisCycle = false
+            if (
+                UpdateEntryPromptPolicy.shouldCheckOnAppOpen(
+                    promptsEnabled = _settings.value.entryUpdatePromptsEnabled,
+                    isUpdateFlowBusy = isUpdateFlowBusy()
+                )
+            ) {
+                checkForUpdates(userInitiated = false)
+            }
+        }
 
         val tab = activeTab() ?: return
         if (tab.isHomepage || tab.isFtpPage) return
