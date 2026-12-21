@@ -103,14 +103,17 @@ class Round20MultiPageSettingsTest {
         assertTrue(compText.contains("SettingsStickySectionHeader"))
         assertTrue(compText.contains("SettingsInfoRow"))
         assertTrue(compText.contains("Fixed"))
+        assertTrue(compText.contains("private fun WrapBadgeRow"))
+        assertFalse("Avoid FlowRow binary mismatch", compText.contains("FlowRow("))
+        assertFalse("Avoid ExperimentalLayoutApi import", compText.contains("import androidx.compose.foundation.layout.ExperimentalLayoutApi"))
 
         listOf(hostFile, componentsFile, generalFile, privacyMediaFile, catalogFile).forEach { file ->
             assertFalse("Em dash found in ${file.path}", file.readText().contains('\u2014'))
         }
 
         val gradleText = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradleText.contains("versionCode = 20"))
-        assertTrue(gradleText.contains("versionName = \"1.1.18\""))
+        assertTrue(gradleText.contains("versionCode = 21"))
+        assertTrue(gradleText.contains("versionName = \"1.1.19\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
     }
 }

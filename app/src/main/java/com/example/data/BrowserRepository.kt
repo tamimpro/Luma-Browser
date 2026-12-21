@@ -29,25 +29,72 @@ class BrowserRepository(
     val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = db.sitePermissionDao().observeAll()
     val siteSettingsFlow: Flow<List<SiteSettingsEntity>> = db.siteSettingsDao().observeAll()
 
-    suspend fun seedDefaultShortcutsIfNeeded() = SafeUtils.safeRun("BrowserRepository") {
-        if (settingsStore.isShortcutsSeeded()) return@safeRun
-        if (db.shortcutDao().count() == 0) {
-            val defaults = listOf(
-                ShortcutEntity(title = "YouTube", url = "https://m.youtube.com", sortOrder = 0, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://m.youtube.com")),
-                ShortcutEntity(title = "Google", url = "https://www.google.com", sortOrder = 1, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.google.com")),
-                ShortcutEntity(title = "Facebook", url = "https://www.facebook.com", sortOrder = 2, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.facebook.com")),
-                ShortcutEntity(title = "Messenger", url = "https://www.messenger.com", sortOrder = 3, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.messenger.com")),
-                ShortcutEntity(title = "Daraz", url = "https://www.daraz.com", sortOrder = 4, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.daraz.com")),
-                ShortcutEntity(title = "Wikipedia", url = "https://en.wikipedia.org", sortOrder = 5, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://en.wikipedia.org")),
-                ShortcutEntity(title = "Stellarium Web", url = "https://stellarium-web.org", sortOrder = 6, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://stellarium-web.org")),
-                ShortcutEntity(title = "NASA", url = "https://www.nasa.gov", sortOrder = 7, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.nasa.gov")),
-                ShortcutEntity(title = "Space.com", url = "https://www.space.com", sortOrder = 8, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.space.com")),
-                ShortcutEntity(title = "Time and Date", url = "https://www.timeanddate.com/astronomy/", sortOrder = 9, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.timeanddate.com")),
-                ShortcutEntity(title = "Heavens-Above", url = "https://www.heavens-above.com", sortOrder = 10, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.heavens-above.com"))
-            )
-            db.shortcutDao().insertAll(defaults)
+    companion object {
+        val BD_TRAVEL_SHORTCUTS: List<Pair<String, String>> = listOf(
+            "BD Tickets" to "https://bdtickets.com/",
+            "Bangladesh Railway e-ticket" to "https://eticket.railway.gov.bd/"
+        )
+
+        fun computeMissingBdTravelShortcuts(
+            existing: List<ShortcutEntity>
+        ): List<ShortcutEntity> {
+            val existingHosts = existing.mapNotNull { row ->
+                UrlUtils.extractHost(row.url).takeIf { it.isNotBlank() }
+            }.toSet()
+            var nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            return BD_TRAVEL_SHORTCUTS.mapNotNull { (title, url) ->
+                val host = UrlUtils.extractHost(url)
+                if (host in existingHosts) return@mapNotNull null
+                val entity = ShortcutEntity(
+                    title = title,
+                    url = url,
+                    sortOrder = nextOrder,
+                    isAstronomy = false,
+                    faviconUrl = UrlUtils.buildFaviconUrl(url)
+                )
+                nextOrder += 1
+                entity
+            }
         }
-        settingsStore.markShortcutsSeeded()
+    }
+
+    suspend fun seedDefaultShortcutsIfNeeded() = SafeUtils.safeRun("BrowserRepository") {
+        val alreadySeededBase = settingsStore.isShortcutsSeeded()
+        val alreadySeededBdTravel = settingsStore.isBdTravelShortcutsSeeded()
+        if (!alreadySeededBase) {
+            if (db.shortcutDao().count() == 0) {
+                val baseDefaults = listOf(
+                    ShortcutEntity(title = "YouTube", url = "https://m.youtube.com", sortOrder = 0, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://m.youtube.com")),
+                    ShortcutEntity(title = "Google", url = "https://www.google.com", sortOrder = 1, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.google.com")),
+                    ShortcutEntity(title = "Facebook", url = "https://www.facebook.com", sortOrder = 2, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.facebook.com")),
+                    ShortcutEntity(title = "Messenger", url = "https://www.messenger.com", sortOrder = 3, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.messenger.com")),
+                    ShortcutEntity(title = "Daraz", url = "https://www.daraz.com", sortOrder = 4, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://www.daraz.com")),
+                    ShortcutEntity(title = "Wikipedia", url = "https://en.wikipedia.org", sortOrder = 5, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl("https://en.wikipedia.org")),
+                    ShortcutEntity(title = "Stellarium Web", url = "https://stellarium-web.org", sortOrder = 6, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://stellarium-web.org")),
+                    ShortcutEntity(title = "NASA", url = "https://www.nasa.gov", sortOrder = 7, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.nasa.gov")),
+                    ShortcutEntity(title = "Space.com", url = "https://www.space.com", sortOrder = 8, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.space.com")),
+                    ShortcutEntity(title = "Time and Date", url = "https://www.timeanddate.com/astronomy/", sortOrder = 9, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.timeanddate.com")),
+                    ShortcutEntity(title = "Heavens-Above", url = "https://www.heavens-above.com", sortOrder = 10, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.heavens-above.com"))
+                )
+                val allDefaults = baseDefaults + computeMissingBdTravelShortcuts(baseDefaults)
+                db.shortcutDao().insertAll(allDefaults)
+            }
+            settingsStore.markShortcutsSeeded()
+            settingsStore.markBdTravelShortcutsSeeded()
+            return@safeRun
+        }
+
+        if (!alreadySeededBdTravel) {
+            val existing = db.shortcutDao().getAll()
+            // Respect intentionally cleared shortcut layouts on upgrade.
+            if (existing.isNotEmpty()) {
+                val missing = computeMissingBdTravelShortcuts(existing)
+                if (missing.isNotEmpty()) {
+                    db.shortcutDao().insertAll(missing)
+                }
+            }
+            settingsStore.markBdTravelShortcutsSeeded()
+        }
     }
 
     suspend fun addShortcut(title: String, url: String, isAstronomy: Boolean = false) {

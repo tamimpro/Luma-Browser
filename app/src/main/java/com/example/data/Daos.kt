@@ -134,6 +134,9 @@ interface ShortcutDao {
     @Query("SELECT * FROM shortcuts ORDER BY sortOrder ASC, id ASC")
     fun observeAll(): Flow<List<ShortcutEntity>>
 
+    @Query("SELECT * FROM shortcuts ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAll(): List<ShortcutEntity>
+
     @Query("SELECT COUNT(*) FROM shortcuts")
     suspend fun count(): Int
 

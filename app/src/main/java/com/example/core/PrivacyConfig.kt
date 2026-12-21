@@ -155,7 +155,8 @@ data class BrowserSettings(
     val audioLoudnessEnabled: Boolean = false,
     val audioLoudnessGainMb: Int = AudioQualityPolicy.DEFAULT_LOUDNESS_MB,
     val spatialAudioEnabled: Boolean = false,
-    val aodAudioVisualEnabled: Boolean = true
+    val aodAudioVisualEnabled: Boolean = true,
+    val lastSeenTipIndex: Int = 0
 ) {
     val effectiveDohUri: String
         get() = when (dohProvider) {

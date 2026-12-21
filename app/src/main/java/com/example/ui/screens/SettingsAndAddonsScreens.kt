@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.fadeIn
@@ -8,6 +10,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,9 +40,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BrightnessLow
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Delete
@@ -54,6 +62,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
@@ -93,6 +102,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -102,7 +114,9 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.core.AudioCapabilities
 import com.example.core.AudioEqPreset
+import com.example.core.AudioQualityPolicy
 import com.example.core.BrowserSettings
+import com.example.core.DefaultBrowserHelper
 import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
 import com.example.core.LumaThemeMode
@@ -128,6 +142,7 @@ import com.example.ui.theme.artworkDrawableRes
 import com.example.ui.theme.previewAccentColor
 import com.example.ui.theme.previewBackgroundColor
 import com.example.ui.theme.previewSecondaryColor
+import com.example.ui.SettingsDeepLink
 import com.example.update.AppUpdateState
 import kotlinx.coroutines.delay
 
@@ -175,12 +190,93 @@ fun SettingsScreen(
     onResetThemeDefaults: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenAddons: () -> Unit,
+    onOpenTips: () -> Unit = {},
     onOpenAbout: () -> Unit,
+    initialDeepLink: SettingsDeepLink? = null,
+    onConsumeDeepLink: () -> Unit = {},
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var defaultBrowserStatus by remember { mutableStateOf(DefaultBrowserHelper.getStatus(context)) }
+    var showAlreadyDefaultInfo by remember { mutableStateOf(false) }
+    var showDefaultBrowserFallbackInfo by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    var pendingSearchFocus by remember { mutableStateOf(false) }
+
+    val defaultBrowserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        defaultBrowserStatus = DefaultBrowserHelper.getStatus(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                defaultBrowserStatus = DefaultBrowserHelper.getStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var activeGroup by remember { mutableStateOf<SettingsGroup?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var highlightItemId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialDeepLink) {
+        val link = initialDeepLink ?: return@LaunchedEffect
+        if (link.focusSearch) {
+            activeGroup = null
+            highlightItemId = null
+            pendingSearchFocus = true
+        } else if (link.group != null) {
+            searchQuery = ""
+            activeGroup = link.group
+            highlightItemId = link.itemId
+        } else {
+            activeGroup = null
+            highlightItemId = null
+            pendingSearchFocus = false
+        }
+        onConsumeDeepLink()
+    }
+
+    val handleDefaultBrowserClick: () -> Unit = {
+        val latest = DefaultBrowserHelper.getStatus(context)
+        defaultBrowserStatus = latest
+        if (latest.isDefault) {
+            showAlreadyDefaultInfo = true
+        } else {
+            val reqIntent = DefaultBrowserHelper.createRequestDefaultBrowserIntent(context)
+            if (reqIntent == null) {
+                showDefaultBrowserFallbackInfo = true
+            } else {
+                val launched = runCatching {
+                    defaultBrowserLauncher.launch(reqIntent)
+                    true
+                }.getOrDefault(false)
+                if (!launched) {
+                    val fallback = DefaultBrowserHelper.createFallbackDefaultAppsIntent(context)
+                    val fallbackOk = fallback != null && runCatching {
+                        defaultBrowserLauncher.launch(fallback)
+                        true
+                    }.getOrDefault(false)
+                    if (!fallbackOk) {
+                        showDefaultBrowserFallbackInfo = true
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingSearchFocus, activeGroup) {
+        if (pendingSearchFocus && activeGroup == null) {
+            delay(180L)
+            runCatching { searchFocusRequester.requestFocus() }
+            pendingSearchFocus = false
+        }
+    }
 
     var showWebRtcWarning by remember { mutableStateOf(false) }
     var showCustomDohDialog by remember { mutableStateOf(false) }
@@ -270,6 +366,7 @@ fun SettingsScreen(
             "update_prompt_toggle" to if (settings.entryUpdatePromptsEnabled) "ON" else "OFF",
             "app_version" to "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "geckoview_version" to geckoVersion,
+            "tips" to "15 tips",
             "about_app" to "LumaBrowser"
         )
     }
@@ -296,6 +393,7 @@ fun SettingsScreen(
 
     val itemIcon: (String) -> ImageVector = { id ->
         when (id) {
+            "default_browser" -> if (defaultBrowserStatus.isDefault) Icons.Rounded.CheckCircle else Icons.Rounded.Public
             "search_engine" -> Icons.Rounded.Search
             "confirm_before_exit" -> Icons.AutoMirrored.Rounded.ExitToApp
             "firefox_addons" -> Icons.Rounded.Extension
@@ -322,6 +420,7 @@ fun SettingsScreen(
             "download_location" -> Icons.Rounded.Folder
             "check_updates" -> Icons.Rounded.SystemUpdate
             "update_prompt_toggle" -> Icons.Rounded.NotificationsActive
+            "tips" -> Icons.Rounded.AutoAwesome
             "geckoview_version" -> Icons.Rounded.Security
             else -> Icons.Rounded.Info
         }
@@ -377,6 +476,15 @@ fun SettingsScreen(
                         val searchResults = remember(searchQuery, currentValues) {
                             SettingsCatalog.search(searchQuery, currentValues)
                         }
+                        val matchesDefaultBrowser = remember(searchQuery, defaultBrowserStatus) {
+                            isSearching && SettingsCatalog.matchesTopLevelDefaultBrowser(searchQuery, defaultBrowserStatus.label)
+                        }
+                        val matchesTips = remember(searchQuery) {
+                            isSearching && SettingsCatalog.matchesTopLevelTips(searchQuery)
+                        }
+                        val totalSearchCount = searchResults.size +
+                            (if (matchesDefaultBrowser) 1 else 0) +
+                            (if (matchesTips) 1 else 0)
 
                         LazyColumn(
                             state = hubListState,
@@ -418,11 +526,12 @@ fun SettingsScreen(
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .focusRequester(searchFocusRequester)
                                             .testTag("settings_search_input")
                                     )
                                     if (isSearching) {
                                         Text(
-                                            text = "${searchResults.size} result${if (searchResults.size == 1) "" else "s"} across all categories",
+                                            text = "$totalSearchCount result${if (totalSearchCount == 1) "" else "s"} across all categories",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
                                             modifier = Modifier.padding(horizontal = 4.dp)
@@ -432,6 +541,26 @@ fun SettingsScreen(
                             }
 
                             if (!isSearching) {
+                                item(key = "hub_default_browser_row") {
+                                    val isDefault = defaultBrowserStatus.isDefault
+                                    SettingsCardContainer(tag = "settings_item_default_browser") {
+                                        SettingsNavRow(
+                                            icon = if (isDefault) Icons.Rounded.CheckCircle else Icons.Rounded.Public,
+                                            iconTint = if (isDefault) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                            title = "Set as default browser",
+                                            subtitle = if (isDefault) {
+                                                "Confirmed. Web links from other apps open in LumaBrowser."
+                                            } else {
+                                                "Open http and https links from other apps in LumaBrowser."
+                                            },
+                                            valueBadge = defaultBrowserStatus.label,
+                                            showChevron = !isDefault,
+                                            tag = "default_browser_row",
+                                            onClick = handleDefaultBrowserClick
+                                        )
+                                    }
+                                }
+
                                 items(SettingsGroup.entries, key = { "cat_${it.id}" }) { group ->
                                     val count = remember(group) { SettingsCatalog.itemsInGroup(group).size }
                                     val hasUpdateBadge = group == SettingsGroup.UPDATES_ABOUT &&
@@ -449,6 +578,20 @@ fun SettingsScreen(
                                     )
                                 }
 
+                                item(key = "hub_tips_row") {
+                                    SettingsCardContainer(tag = "settings_item_tips") {
+                                        SettingsNavRow(
+                                            icon = Icons.Rounded.AutoAwesome,
+                                            iconTint = MaterialTheme.colorScheme.primary,
+                                            title = "Tips and Highlights",
+                                            subtitle = "Interactive guide to tab groups, privacy, audio, downloads, and more",
+                                            valueBadge = "15 tips",
+                                            tag = "open_tips_button",
+                                            onClick = onOpenTips
+                                        )
+                                    }
+                                }
+
                                 item(key = "hub_version_footer") {
                                     Text(
                                         text = "LumaBrowser v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}) | $geckoVersion",
@@ -459,7 +602,7 @@ fun SettingsScreen(
                                             .padding(top = 8.dp, bottom = 18.dp, start = 4.dp, end = 4.dp)
                                     )
                                 }
-                            } else if (searchResults.isEmpty()) {
+                            } else if (totalSearchCount == 0) {
                                 item(key = "settings_empty_search") {
                                     SettingsCardContainer(tag = "settings_empty_search_state") {
                                         Column(
@@ -497,6 +640,28 @@ fun SettingsScreen(
                                     }
                                 }
                             } else {
+                                if (matchesDefaultBrowser) {
+                                    item(key = "res_default_browser_hub") {
+                                        SettingsSearchResultCard(
+                                            item = SettingsCatalog.defaultBrowserHubItem,
+                                            icon = if (defaultBrowserStatus.isDefault) Icons.Rounded.CheckCircle else Icons.Rounded.Public,
+                                            currentValue = defaultBrowserStatus.label,
+                                            groupLabel = "Settings",
+                                            onClick = handleDefaultBrowserClick
+                                        )
+                                    }
+                                }
+                                if (matchesTips) {
+                                    item(key = "res_tips_hub") {
+                                        SettingsSearchResultCard(
+                                            item = SettingsCatalog.tipsHubItem,
+                                            icon = Icons.Rounded.AutoAwesome,
+                                            currentValue = "15 tips",
+                                            groupLabel = "Settings",
+                                            onClick = onOpenTips
+                                        )
+                                    }
+                                }
                                 items(searchResults, key = { "res_${it.item.id}" }) { result ->
                                     SettingsSearchResultCard(
                                         item = result.item,
@@ -594,6 +759,55 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showAlreadyDefaultInfo) {
+        AlertDialog(
+            onDismissRequest = { showAlreadyDefaultInfo = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+            },
+            title = { Text("Already your default browser") },
+            text = {
+                Text(
+                    "LumaBrowser is currently set as your device's default browser for http and https links. " +
+                        "To pick a different browser, open Android Settings > Apps > Default apps > Browser app."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAlreadyDefaultInfo = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("OK")
+                }
+            }
+        )
+    }
+
+    if (showDefaultBrowserFallbackInfo) {
+        AlertDialog(
+            onDismissRequest = { showDefaultBrowserFallbackInfo = false },
+            title = { Text("Default browser settings") },
+            text = {
+                Text(
+                    "Android did not open the browser role prompt on this device. " +
+                        "You can select LumaBrowser manually under Android Settings > Apps > Default apps > Browser app."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showDefaultBrowserFallbackInfo = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("OK")
+                }
+            }
+        )
     }
 
     if (showWebRtcWarning) {

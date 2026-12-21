@@ -449,6 +449,43 @@ object SettingsCatalog {
         return search(rawQuery, currentValuesById).mapTo(linkedSetOf()) { it.item.id }
     }
 
+    /**
+     * Direct top-level Settings hub entries (not nested under any category sub-page).
+     */
+    val defaultBrowserHubItem: SettingsItemMeta = SettingsItemMeta(
+        id = "default_browser",
+        group = SettingsGroup.GENERAL,
+        section = SettingsSection.GEN_SEARCH,
+        title = "Set as default browser",
+        description = "Open http and https links from other apps in LumaBrowser.",
+        keywords = listOf("default", "browser", "link", "links", "role", "open", "apps", "external", "http", "https")
+    )
+
+    val tipsHubItem: SettingsItemMeta = SettingsItemMeta(
+        id = "tips",
+        group = SettingsGroup.UPDATES_ABOUT,
+        section = SettingsSection.UPD_ABOUT,
+        title = "Tips and Highlights",
+        description = "Interactive guide to tab groups, privacy, audio, downloads, and more.",
+        keywords = listOf("tips", "guide", "help", "tutorial", "features", "highlights", "learn", "shortcuts")
+    )
+
+    fun matchesTopLevelDefaultBrowser(rawQuery: String, currentValue: String = ""): Boolean {
+        val tokens = rawQuery.trim().lowercase(Locale.US)
+            .split(Regex("""\s+"""))
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return false
+        return matchRank(defaultBrowserHubItem, tokens, currentValue) != null
+    }
+
+    fun matchesTopLevelTips(rawQuery: String): Boolean {
+        val tokens = rawQuery.trim().lowercase(Locale.US)
+            .split(Regex("""\s+"""))
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return false
+        return matchRank(tipsHubItem, tokens, "15 tips") != null
+    }
+
     fun visibleGroups(
         rawQuery: String,
         currentValuesById: Map<String, String> = emptyMap()

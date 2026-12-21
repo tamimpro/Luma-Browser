@@ -613,7 +613,7 @@ private fun ShortcutTile(
                 lineHeight = 13.sp
             ),
             color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 2,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )

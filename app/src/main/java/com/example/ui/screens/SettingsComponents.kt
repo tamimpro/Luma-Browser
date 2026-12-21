@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,7 +80,6 @@ internal fun SettingsIconBox(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsCategoryCard(
     group: SettingsGroup,
@@ -157,9 +155,9 @@ internal fun SettingsCategoryCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                WrapBadgeRow(
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 4.dp
                 ) {
                     SettingsValueBadge(
                         text = currentValueSummary,
@@ -184,12 +182,12 @@ internal fun SettingsCategoryCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsSearchResultCard(
     item: SettingsItemMeta,
     icon: ImageVector,
     currentValue: String,
+    groupLabel: String = item.group.title,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -224,7 +222,7 @@ internal fun SettingsSearchResultCard(
                 onClick = onClick
             )
             .semantics {
-                contentDescription = "${item.title} in ${item.group.title}. ${item.description}. $currentValue"
+                contentDescription = "${item.title} in $groupLabel. ${item.description}. $currentValue"
             }
             .testTag("settings_search_result_${item.id}")
     ) {
@@ -258,12 +256,12 @@ internal fun SettingsSearchResultCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                WrapBadgeRow(
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 4.dp
                 ) {
                     SettingsValueBadge(
-                        text = item.group.title,
+                        text = groupLabel,
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -420,7 +418,6 @@ internal fun SettingsValueBadge(
 /**
  * Strictly non-interactive informational row: no clickable, no ripple, no chevron.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsInfoRow(
     icon: ImageVector,
@@ -463,9 +460,9 @@ internal fun SettingsInfoRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            WrapBadgeRow(
+                horizontalSpacing = 6.dp,
+                verticalSpacing = 4.dp
             ) {
                 if (valueText.isNotBlank()) {
                     SettingsValueBadge(
@@ -496,6 +493,61 @@ internal fun SettingsInfoRow(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Binary-safe wrapping row using core Compose UI Layout (avoids ExperimentalLayoutApi FlowRow
+ * overload mismatches across Compose Foundation versions).
+ */
+@Composable
+private fun WrapBadgeRow(
+    horizontalSpacing: Dp,
+    verticalSpacing: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Layout(
+        content = content,
+        modifier = modifier
+    ) { measurables, constraints ->
+        val hGap = horizontalSpacing.roundToPx()
+        val vGap = verticalSpacing.roundToPx()
+        val maxWidth = constraints.maxWidth
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+
+        val positions = ArrayList<Pair<Int, Int>>(placeables.size)
+        var x = 0
+        var y = 0
+        var rowHeight = 0
+        var maxUsedWidth = 0
+
+        placeables.forEach { placeable ->
+            if (x > 0 && x + placeable.width > maxWidth) {
+                x = 0
+                y += rowHeight + vGap
+                rowHeight = 0
+            }
+            positions.add(x to y)
+            x += placeable.width + hGap
+            if (x - hGap > maxUsedWidth) maxUsedWidth = x - hGap
+            if (placeable.height > rowHeight) rowHeight = placeable.height
+        }
+
+        val totalWidth = if (constraints.hasBoundedWidth) {
+            maxUsedWidth.coerceIn(constraints.minWidth, maxWidth)
+        } else {
+            maxUsedWidth.coerceAtLeast(constraints.minWidth)
+        }
+        val totalHeight = (y + rowHeight).coerceIn(constraints.minHeight, constraints.maxHeight)
+
+        layout(totalWidth, totalHeight) {
+            placeables.forEachIndexed { index, placeable ->
+                val (px, py) = positions[index]
+                placeable.placeRelative(px, py)
             }
         }
     }

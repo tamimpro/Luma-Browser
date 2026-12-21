@@ -52,6 +52,7 @@ class SettingsStore(context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val TEXT_ZOOM = intPreferencesKey("default_text_zoom")
         val SHORTCUTS_SEEDED_ONCE = booleanPreferencesKey("shortcuts_seeded_once")
+        val SHORTCUTS_SEEDED_V119_BD_TRAVEL = booleanPreferencesKey("shortcuts_seeded_v119_bd_travel")
         val SITE_SETTINGS_SEEDED_ONCE = booleanPreferencesKey("site_settings_seeded_once")
         val ACTIVE_TAB_ID = stringPreferencesKey("active_tab_id")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -79,6 +80,7 @@ class SettingsStore(context: Context) {
         val AUDIO_LOUDNESS_GAIN_MB = intPreferencesKey("audio_loudness_gain_mb")
         val SPATIAL_AUDIO_ENABLED = booleanPreferencesKey("spatial_audio_enabled")
         val AOD_AUDIO_VISUAL_ENABLED = booleanPreferencesKey("aod_audio_visual_enabled")
+        val LAST_SEEN_TIP_INDEX = intPreferencesKey("last_seen_tip_index")
     }
 
     val settingsFlow: Flow<BrowserSettings> = dataStore.data
@@ -130,7 +132,8 @@ class SettingsStore(context: Context) {
                     prefs[Keys.AUDIO_LOUDNESS_GAIN_MB] ?: com.example.core.AudioQualityPolicy.DEFAULT_LOUDNESS_MB
                 ),
                 spatialAudioEnabled = prefs[Keys.SPATIAL_AUDIO_ENABLED] ?: false,
-                aodAudioVisualEnabled = prefs[Keys.AOD_AUDIO_VISUAL_ENABLED] ?: true
+                aodAudioVisualEnabled = prefs[Keys.AOD_AUDIO_VISUAL_ENABLED] ?: true,
+                lastSeenTipIndex = (prefs[Keys.LAST_SEEN_TIP_INDEX] ?: 0).coerceAtLeast(0)
             )
         }
 
@@ -144,6 +147,14 @@ class SettingsStore(context: Context) {
 
     suspend fun markShortcutsSeeded() = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.SHORTCUTS_SEEDED_ONCE] = true }
+    }
+
+    suspend fun isBdTravelShortcutsSeeded(): Boolean = SafeUtils.safeCall("SettingsStore", false) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.SHORTCUTS_SEEDED_V119_BD_TRAVEL] == true
+    }
+
+    suspend fun markBdTravelShortcutsSeeded() = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.SHORTCUTS_SEEDED_V119_BD_TRAVEL] = true }
     }
 
     suspend fun isSiteSettingsSeeded(): Boolean = SafeUtils.safeCall("SettingsStore", false) {
@@ -370,6 +381,11 @@ class SettingsStore(context: Context) {
 
     suspend fun setAodAudioVisualEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.AOD_AUDIO_VISUAL_ENABLED] = enabled }
+    }
+
+    suspend fun setLastSeenTipIndex(index: Int) = SafeUtils.safeRun("SettingsStore") {
+        val safeIdx = index.coerceAtLeast(0)
+        dataStore.edit { it[Keys.LAST_SEEN_TIP_INDEX] = safeIdx }
     }
 
     /** Cleans up any legacy `"host=forced"` entries stored by v1.0.13 without altering other settings. */

@@ -482,7 +482,7 @@ class MainActivity : ComponentActivity() {
                 val url = intent.dataString ?: return@safeRun
                 viewModel.markOpeningFinished()
                 viewModel.markHomepageEntrancePlayed()
-                viewModel.openUrlInActiveTab(url)
+                viewModel.openExternalUrl(url)
             }
         }
     }
@@ -824,6 +824,9 @@ private fun LumaBrowserRoot(
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val downloadMetrics by viewModel.downloadMetrics.collectAsStateWithLifecycle()
     val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
+    val pendingSettingsDeepLink by viewModel.pendingSettingsDeepLink.collectAsStateWithLifecycle()
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
     val siteSettings by viewModel.siteSettings.collectAsStateWithLifecycle()
     val audioCapabilities by viewModel.audioCapabilities.collectAsStateWithLifecycle()
@@ -1070,7 +1073,12 @@ private fun LumaBrowserRoot(
                             if (granted) onQueryLocation()
                             else locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
                         },
-                        onOpenShortcut = { viewModel.openUrlInActiveTab(it.url) },
+                        onOpenShortcut = { shortcut ->
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            viewModel.dismissAddressEditing()
+                            viewModel.openUrlInActiveTab(shortcut.url)
+                        },
                         onLongPressShortcut = { shortcutActionsTarget = it },
                         onAddShortcut = {
                             editingShortcut = null
@@ -1634,7 +1642,10 @@ private fun LumaBrowserRoot(
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads()) },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
+                            onOpenTips = { viewModel.setActivePanel(ActivePanel.Tips) },
                             onOpenAbout = { viewModel.setActivePanel(ActivePanel.About) },
+                            initialDeepLink = pendingSettingsDeepLink,
+                            onConsumeDeepLink = { viewModel.consumeSettingsDeepLink() },
                             onBack = { viewModel.setActivePanel(ActivePanel.None) }
                         )
                     }
@@ -1682,6 +1693,42 @@ private fun LumaBrowserRoot(
                     }
                     ActivePanel.About -> {
                         AboutScreen(onBack = { viewModel.setActivePanel(ActivePanel.Settings) })
+                    }
+                    ActivePanel.Tips -> {
+                        com.example.ui.screens.TipsScreen(
+                            themeMode = settings.themeMode,
+                            initialLastSeenIndex = settings.lastSeenTipIndex,
+                            onTipPageSettled = { page -> viewModel.saveLastSeenTipIndex(page) },
+                            onTryAction = { action ->
+                                when (action) {
+                                    com.example.core.TipAction.OpenTabSwitcher -> {
+                                        viewModel.setActivePanel(ActivePanel.TabSwitcher())
+                                    }
+                                    com.example.core.TipAction.OpenPrivateTab -> {
+                                        viewModel.setActivePanel(ActivePanel.None)
+                                        viewModel.openExplicitNewBlankTab(isPrivate = true)
+                                    }
+                                    com.example.core.TipAction.OpenDownloads -> {
+                                        viewModel.setActivePanel(ActivePanel.Downloads())
+                                    }
+                                    com.example.core.TipAction.OpenSettingsHub -> {
+                                        viewModel.openSettingsDeepLink(com.example.ui.SettingsDeepLink(group = null, itemId = null, focusSearch = false))
+                                    }
+                                    com.example.core.TipAction.OpenSettingsSearch -> {
+                                        viewModel.openSettingsDeepLink(com.example.ui.SettingsDeepLink(focusSearch = true))
+                                    }
+                                    is com.example.core.TipAction.OpenSettingsItem -> {
+                                        viewModel.openSettingsDeepLink(
+                                            com.example.ui.SettingsDeepLink(
+                                                group = action.group,
+                                                itemId = action.itemId
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            onBack = { viewModel.setActivePanel(ActivePanel.Settings) }
+                        )
                     }
                     ActivePanel.WatchMovie -> {
                         val watchRepo = (context.applicationContext as LumaApplication).watchMovieRepository

@@ -30,6 +30,8 @@ import com.example.core.CrossfadePhase
 import com.example.core.DarkWebsitePolicy
 import com.example.core.DohProvider
 import com.example.core.ExternalAppBlockNotice
+import com.example.core.ExternalLinkPlan
+import com.example.core.ExternalLinkPolicy
 import com.example.core.FullscreenState
 import com.example.core.FullscreenStateMachine
 import com.example.core.FullscreenTransition
@@ -47,6 +49,7 @@ import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
 import com.example.core.SearchEngine
+import com.example.core.SettingsGroup
 import com.example.core.SiteControlRule
 import com.example.core.SiteDarkMode
 import com.example.core.SiteTrackingPolicy
@@ -108,6 +111,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
@@ -133,8 +137,15 @@ sealed interface ActivePanel {
     data object Addons : ActivePanel
     data object QrScanner : ActivePanel
     data object About : ActivePanel
+    data object Tips : ActivePanel
     data object WatchMovie : ActivePanel
 }
+
+data class SettingsDeepLink(
+    val group: SettingsGroup? = null,
+    val itemId: String? = null,
+    val focusSearch: Boolean = false
+)
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application), SessionHostCallbacks {
 
@@ -209,6 +220,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _activePanel = MutableStateFlow<ActivePanel>(ActivePanel.None)
     val activePanel: StateFlow<ActivePanel> = _activePanel.asStateFlow()
+
+    private val _pendingSettingsDeepLink = MutableStateFlow<SettingsDeepLink?>(null)
+    val pendingSettingsDeepLink: StateFlow<SettingsDeepLink?> = _pendingSettingsDeepLink.asStateFlow()
 
     private val _showFindBar = MutableStateFlow(false)
     val showFindBar: StateFlow<Boolean> = _showFindBar.asStateFlow()
@@ -650,6 +664,101 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         loadUrlWhenSettingsReady(tab.copy(pendingUrl = prepared), prepared, setActive = true)
         persistNormalTabs()
+    }
+
+    /**
+     * Opens an incoming external ACTION_VIEW link safely:
+     * - Waits for settings + persisted tabs restore on cold start so restored tabs are never overwritten.
+     * - Never leaks external links into private tabs and never drops existing normal or private tabs.
+     * - Reuses an already-open normal tab with the exact URL or an active blank normal homepage tab;
+     *   otherwise opens a new normal tab and switches to it cleanly with no address-bar/keyboard popup.
+     */
+    fun openExternalUrl(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (!ExternalLinkPolicy.isSupportedExternalScheme(trimmed)) return
+        if (!_tabsRestored.value || !settingsReady.isCompleted) {
+            viewModelScope.launch {
+                settingsReady.await()
+                _tabsRestored.first { it }
+                openExternalUrlImmediate(trimmed)
+            }
+            return
+        }
+        openExternalUrlImmediate(trimmed)
+    }
+
+    private fun openExternalUrlImmediate(rawUrl: String) {
+        val resolved = UrlUtils.resolveInput(rawUrl, settings.value.searchEngine)
+        if (!ExternalLinkPolicy.isSupportedExternalScheme(resolved)) return
+        val isFtp = LocalNetworkPolicy.isFtpUrl(resolved)
+        val prepared = if (isFtp) {
+            resolved
+        } else {
+            UrlUtils.stripTrackingParams(resolved)
+        }
+
+        val currentCluster = _clusterState.value
+        val plan = ExternalLinkPolicy.decide(currentCluster, prepared)
+        _activePanel.value = ActivePanel.None
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+        resetAddressBarScroll()
+
+        when (plan) {
+            is ExternalLinkPlan.ReuseExistingTab -> {
+                switchToTab(plan.tabId, directionHint = 1)
+            }
+            is ExternalLinkPlan.ReuseBlankTab -> {
+                val tab = currentCluster.tabs.firstOrNull { it.id == plan.tabId } ?: return
+                if (isFtp) {
+                    openFtpUrlInTab(tab.id, prepared, recordHistoryStep = false)
+                } else {
+                    clearFtpStateForTab(tab.id)
+                    val targetUrl = UrlUtils.applyYoutubeMobilePreference(prepared, tab.desktopMode)
+                    updateTab(tab.id) {
+                        it.copy(
+                            pendingUrl = targetUrl,
+                            isLoading = true,
+                            progress = 0,
+                            hasCrashed = false
+                        )
+                    }
+                    loadUrlWhenSettingsReady(tab.copy(pendingUrl = targetUrl), targetUrl, setActive = true)
+                    persistNormalTabs()
+                }
+            }
+            ExternalLinkPlan.OpenNewNormalTab -> {
+                val newId = UUID.randomUUID().toString()
+                val sourceNormalId = currentCluster.tabs
+                    .firstOrNull { it.id == currentCluster.activeTabId && !it.isPrivate }?.id
+                    ?: currentCluster.tabs.lastOrNull { !it.isPrivate }?.id
+                val nextState = TabGroupManager.openLinkInNewTab(
+                    state = currentCluster,
+                    sourceTabId = sourceNormalId,
+                    url = prepared,
+                    isPrivate = false,
+                    switchToTab = true,
+                    newTabId = newId
+                )
+                _clusterState.value = nextState
+                _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
+                val created = nextState.tabs.firstOrNull { it.id == newId }
+                if (created != null) {
+                    if (isFtp) {
+                        openFtpUrlInTab(created.id, prepared, recordHistoryStep = false)
+                    } else {
+                        val targetUrl = UrlUtils.applyYoutubeMobilePreference(prepared, created.desktopMode)
+                        updateTab(created.id) {
+                            it.copy(pendingUrl = targetUrl, isLoading = true, progress = 0, hasCrashed = false)
+                        }
+                        loadUrlWhenSettingsReady(created.copy(pendingUrl = targetUrl), targetUrl, setActive = true)
+                        persistNormalTabs()
+                    }
+                }
+                showToast("Opened link in new tab")
+            }
+        }
     }
 
     private fun ftpOriginKey(parsed: ParsedFtpUrl): String =
@@ -1418,7 +1527,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         when (_activePanel.value) {
             ActivePanel.None -> Unit
-            ActivePanel.Addons, ActivePanel.About -> {
+            ActivePanel.Addons, ActivePanel.About, ActivePanel.Tips -> {
                 _activePanel.value = ActivePanel.Settings
                 return true
             }
@@ -1652,6 +1761,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             dismissDownloadStartedNotice()
         }
         _activePanel.value = panel
+    }
+
+    fun openSettingsDeepLink(deepLink: SettingsDeepLink) {
+        _pendingSettingsDeepLink.value = deepLink
+        setActivePanel(ActivePanel.Settings)
+    }
+
+    fun consumeSettingsDeepLink() {
+        _pendingSettingsDeepLink.value = null
+    }
+
+    fun saveLastSeenTipIndex(index: Int) {
+        viewModelScope.launch {
+            settingsStore.setLastSeenTipIndex(index)
+        }
     }
 
     fun addShortcut(title: String, url: String) {
