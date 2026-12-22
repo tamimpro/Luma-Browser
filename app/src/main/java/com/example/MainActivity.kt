@@ -133,7 +133,10 @@ import com.example.core.PopupBlockerPolicy
 import com.example.core.PreFullscreenOrientationSnapshot
 import com.example.core.SafeUtils
 import com.example.core.UrlUtils
+import com.example.core.WebAppPolicy
+import com.example.data.PinShortcutResult
 import com.example.data.ShortcutEntity
+import com.example.data.WebAppRegistry
 import com.example.engine.AndroidPermRequest
 import com.example.engine.DownloadNotificationHelper
 import com.example.engine.DownloadStreamer
@@ -161,6 +164,8 @@ import com.example.ui.dialogs.EntryUpdatePromptDialog
 import com.example.ui.dialogs.ExitConfirmationDialog
 import com.example.ui.dialogs.FindInPageBar
 import com.example.ui.dialogs.GroupEditorDialog
+import com.example.ui.dialogs.InstallWebAppDialog
+import com.example.ui.dialogs.InstalledWebAppsDialog
 import com.example.ui.dialogs.MoveToGroupDialog
 import com.example.ui.dialogs.ShortcutActionsDialog
 import com.example.ui.dialogs.ShortcutEditorDialog
@@ -800,21 +805,29 @@ class MainActivity : ComponentActivity() {
 
     private fun pinSiteToAndroidHomeScreen(title: String, url: String) {
         SafeUtils.safeRun("PinShortcut") {
-            if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
-                viewModel.onShowToast("Launcher does not support pinned shortcuts.")
+            if (!WebAppPolicy.isSupportedShortcutUrl(url)) {
+                viewModel.onShowToast("Only http and https websites can be added as Home screen apps.")
                 return@safeRun
             }
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
-                action = Intent.ACTION_VIEW
-                data = Uri.parse(url)
+            val manifest = GeckoEngineManager.manifestForUrl(url)
+            val app = WebAppPolicy.buildFromPage(
+                pageUrl = url,
+                pageTitle = title,
+                customName = title,
+                manifest = manifest
+            )
+            val icon = WebAppRegistry.renderMonogramIconBitmap(app.name, app.themeColorHex)
+            when (val result = WebAppRegistry.pinShortcutToLauncher(this, app, icon)) {
+                is PinShortcutResult.Pinned -> {
+                    viewModel.onShowToast("Added ${app.name} to Home screen.")
+                }
+                is PinShortcutResult.SavedRegistryOnly -> {
+                    viewModel.onShowToast(result.reason)
+                }
+                is PinShortcutResult.Failed -> {
+                    viewModel.onShowToast(result.reason)
+                }
             }
-            val shortcut = ShortcutInfoCompat.Builder(this, "luma_${url.hashCode()}")
-                .setShortLabel(title.take(24).ifBlank { "Luma Link" })
-                .setLongLabel(title.ifBlank { url })
-                .setIcon(IconCompat.createWithResource(this, R.mipmap.ic_launcher_round))
-                .setIntent(launchIntent)
-                .build()
-            ShortcutManagerCompat.requestPinShortcut(this, shortcut, null)
         }
     }
 }
@@ -905,6 +918,11 @@ private fun LumaBrowserRoot(
     var showMenuSheet by remember { mutableStateOf(false) }
     var showShieldDialog by remember { mutableStateOf(false) }
     var showBlockedPopupsDialog by remember { mutableStateOf(false) }
+    var showInstallWebAppDialog by remember { mutableStateOf(false) }
+    var showInstalledWebAppsDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(context) { WebAppRegistry.ensureLoaded(context) }
+    val installedWebApps by WebAppRegistry.apps.collectAsStateWithLifecycle()
+    val detectedManifests by GeckoEngineManager.detectedManifestByHost.collectAsStateWithLifecycle()
     var editingGroup by remember { mutableStateOf<com.example.core.TabGroup?>(null) }
     var movingTabId by remember { mutableStateOf<String?>(null) }
     var shortcutActionsTarget by remember { mutableStateOf<ShortcutEntity?>(null) }
@@ -934,6 +952,16 @@ private fun LumaBrowserRoot(
     val tabCountInMode = cluster.tabs.count { it.isPrivate == (activeTab?.isPrivate == true) }
     val isCurrentBookmarked = activeTab != null && !activeTab.isHomepage &&
         bookmarks.any { it.url == activeTab.url }
+    val activeTabManifest = remember(detectedManifests, activeTab?.url) {
+        val url = activeTab?.url.orEmpty()
+        if (url.isBlank() || activeTab?.isHomepage == true) null
+        else detectedManifests[com.example.core.DarkWebsitePolicy.canonicalHostKey(url)]
+    }
+    val isCurrentTabInstallablePwa = remember(activeTab?.url, activeTabManifest) {
+        val url = activeTab?.url.orEmpty()
+        if (url.isBlank() || activeTab?.isHomepage == true) false
+        else WebAppPolicy.isYoutubeAppHost(url) || (activeTabManifest != null && WebAppPolicy.isInstallablePwa(activeTabManifest))
+    }
 
     val voiceAvailable = remember {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -1733,6 +1761,8 @@ private fun LumaBrowserRoot(
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads()) },
                             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
+                            installedWebAppsCount = installedWebApps.size,
+                            onOpenInstalledWebApps = { showInstalledWebAppsDialog = true },
                             onOpenTips = { viewModel.setActivePanel(ActivePanel.Tips) },
                             onOpenAbout = { viewModel.setActivePanel(ActivePanel.About) },
                             initialDeepLink = pendingSettingsDeepLink,
@@ -1933,9 +1963,10 @@ private fun LumaBrowserRoot(
             onSaveAsPdf = { viewModel.saveCurrentPageAsPdf() },
             onPinToHomeScreen = {
                 if (activeTab != null && !activeTab.isHomepage) {
-                    onPinToHomeScreen(activeTab.title, activeTab.url)
+                    showInstallWebAppDialog = true
                 }
             },
+            isInstallablePwa = isCurrentTabInstallablePwa,
             onShare = {
                 if (activeTab != null && !activeTab.isHomepage) {
                     viewModel.shareUrl(activeTab.url, activeTab.title)
@@ -1949,6 +1980,75 @@ private fun LumaBrowserRoot(
             onOpenShield = { showShieldDialog = true },
             hasUpdateBadge = updateState is AppUpdateState.Available || updateState is AppUpdateState.ReadyToInstall,
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
+        )
+    }
+
+    if (showInstallWebAppDialog && activeTab != null && !activeTab.isHomepage) {
+        val targetUrl = activeTab.url
+        val targetTitle = activeTab.title
+        val targetPrivate = activeTab.isPrivate
+        val targetManifest = activeTabManifest
+        InstallWebAppDialog(
+            pageUrl = targetUrl,
+            pageTitle = targetTitle,
+            isPrivateTab = targetPrivate,
+            manifest = targetManifest,
+            onDismiss = { showInstallWebAppDialog = false },
+            onConfirmInstall = { customName, _ ->
+                showInstallWebAppDialog = false
+                if (!WebAppPolicy.canCreateShortcutDirectly(targetPrivate)) {
+                    viewModel.onShowToast(WebAppPolicy.privateTabBlockMessage())
+                } else {
+                    scope.launch {
+                        val draft = WebAppPolicy.buildFromPage(
+                            pageUrl = targetUrl,
+                            pageTitle = targetTitle,
+                            customName = customName,
+                            manifest = targetManifest
+                        )
+                        val (bitmap, iconPath) = WebAppRegistry.fetchAndCacheIcon(
+                            context = context,
+                            appId = draft.id,
+                            iconUrl = draft.iconUrl,
+                            appName = draft.name,
+                            themeColorHex = draft.themeColorHex,
+                            isMaskable = draft.isMaskableIcon
+                        )
+                        val finalApp = draft.copy(iconFilePath = iconPath)
+                        when (val result = WebAppRegistry.pinShortcutToLauncher(context, finalApp, bitmap)) {
+                            is PinShortcutResult.Pinned -> {
+                                viewModel.onShowToast("Added ${finalApp.name} to Home screen.")
+                            }
+                            is PinShortcutResult.SavedRegistryOnly -> {
+                                viewModel.onShowToast(result.reason)
+                            }
+                            is PinShortcutResult.Failed -> {
+                                viewModel.onShowToast(result.reason)
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showInstalledWebAppsDialog) {
+        InstalledWebAppsDialog(
+            apps = installedWebApps,
+            onOpenApp = { app ->
+                showInstalledWebAppsDialog = false
+                SafeUtils.safeRun("OpenWebApp") {
+                    context.startActivity(WebAppRegistry.buildLaunchIntent(context, app))
+                }
+            },
+            onRenameApp = { id, newName ->
+                WebAppRegistry.rename(context, id, newName)
+            },
+            onRemoveApp = { app ->
+                WebAppRegistry.remove(context, app.id)
+                viewModel.onShowToast("Removed ${app.name}. Remove launcher icon manually if pinned.")
+            },
+            onDismiss = { showInstalledWebAppsDialog = false }
         )
     }
 

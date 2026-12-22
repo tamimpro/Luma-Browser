@@ -1371,6 +1371,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             GeckoEngineManager.cancelCrossfade("tab_closed")
         }
         clearFtpStateForTab(tabId)
+        GeckoEngineManager.clearTabVideoBufferCache(tabId)
         sessionManager.closeSession(tabId)
         trackerCountersByTab.remove(tabId)
         _blockedPopupsByTab.value = _blockedPopupsByTab.value - tabId
@@ -1419,6 +1420,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         toClose.forEach {
             clearFtpStateForTab(it.id)
+            GeckoEngineManager.clearTabVideoBufferCache(it.id)
             sessionManager.closeSession(it.id)
             trackerCountersByTab.remove(it.id)
         }

@@ -15,6 +15,12 @@ import android.content.res.Configuration
 import com.example.core.SafeUtils
 import com.example.core.SiteDarkStatusReport
 import com.example.core.UserTapContext
+import com.example.core.WebAppIconCandidate
+import com.example.core.WebAppManifestInfo
+import com.example.core.WebAppPolicy
+import com.example.media.SessionVideoBufferCache
+import com.example.media.VideoBufferNetworkStatus
+import com.example.media.VideoBufferPlaybackState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -156,6 +162,24 @@ object GeckoEngineManager {
 
     @Volatile
     var onFullscreenExitIntentListener: ((pageUrl: String) -> Unit)? = null
+
+    val sessionVideoBufferCache = SessionVideoBufferCache()
+
+    private val _detectedManifestByHost = MutableStateFlow<Map<String, WebAppManifestInfo>>(emptyMap())
+    val detectedManifestByHost: StateFlow<Map<String, WebAppManifestInfo>> = _detectedManifestByHost.asStateFlow()
+
+    private val _videoBufferState = MutableStateFlow(VideoBufferPlaybackState())
+    val videoBufferState: StateFlow<VideoBufferPlaybackState> = _videoBufferState.asStateFlow()
+
+    fun manifestForUrl(url: String): WebAppManifestInfo? {
+        val key = DarkWebsitePolicy.canonicalHostKey(url)
+        if (key.isBlank()) return null
+        return _detectedManifestByHost.value[key]
+    }
+
+    fun clearTabVideoBufferCache(tabId: String) {
+        sessionVideoBufferCache.clearTab(tabId)
+    }
 
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
 
@@ -330,6 +354,7 @@ object GeckoEngineManager {
 
     fun clearPrivateBrowsingData() {
         clearRequestHeadersCache()
+        sessionVideoBufferCache.clearPrivate()
         SafeUtils.safeRun(TAG) {
             helperPort?.postMessage(
                 JSONObject().put("type", "clear_private_state")
@@ -888,6 +913,9 @@ object GeckoEngineManager {
             if (clearCookies) flags = flags or StorageController.ClearFlags.COOKIES
             if (clearCache) flags = flags or StorageController.ClearFlags.ALL_CACHES
             if (clearSiteData) flags = flags or StorageController.ClearFlags.SITE_DATA
+            if (clearCache || clearSiteData) {
+                sessionVideoBufferCache.clearSession()
+            }
             if (flags == 0L) {
                 onDone(true)
                 return@safeRun
@@ -1174,6 +1202,87 @@ object GeckoEngineManager {
                                                                 }
                                                                 _siteDarkStatusByHost.value = next
                                                             }
+                                                        }
+                                                        "pwa_manifest_detected" -> {
+                                                            val pageUrl = obj.optString("pageUrl", "")
+                                                            val host = DarkWebsitePolicy.canonicalHostKey(pageUrl)
+                                                            if (host.isNotBlank() && WebAppPolicy.isSupportedShortcutUrl(pageUrl)) {
+                                                                val iconsArr = obj.optJSONArray("icons")
+                                                                val icons = mutableListOf<WebAppIconCandidate>()
+                                                                if (iconsArr != null) {
+                                                                    for (i in 0 until iconsArr.length().coerceAtMost(16)) {
+                                                                        val item = iconsArr.optJSONObject(i) ?: continue
+                                                                        val src = item.optString("src", "").trim()
+                                                                        if (src.isBlank()) continue
+                                                                        icons.add(
+                                                                            WebAppIconCandidate(
+                                                                                src = src,
+                                                                                sizes = item.optString("sizes", ""),
+                                                                                type = item.optString("type", ""),
+                                                                                purpose = item.optString("purpose", "any")
+                                                                            )
+                                                                        )
+                                                                    }
+                                                                }
+                                                                val info = WebAppManifestInfo(
+                                                                    pageUrl = pageUrl,
+                                                                    manifestUrl = obj.optString("manifestUrl", ""),
+                                                                    name = obj.optString("name", ""),
+                                                                    shortName = obj.optString("shortName", ""),
+                                                                    startUrl = obj.optString("startUrl", pageUrl),
+                                                                    scope = obj.optString("scope", ""),
+                                                                    display = obj.optString("display", "browser"),
+                                                                    themeColor = obj.optString("themeColor", ""),
+                                                                    backgroundColor = obj.optString("backgroundColor", ""),
+                                                                    icons = icons,
+                                                                    fallbackIconUrl = obj.optString("fallbackIconUrl", ""),
+                                                                    hasServiceWorker = obj.optBoolean("hasServiceWorker", false),
+                                                                    isSecureContext = obj.optBoolean("isSecureContext", false)
+                                                                )
+                                                                val current = _detectedManifestByHost.value
+                                                                val next = if (current.size >= 100 && !current.containsKey(host)) {
+                                                                    current.entries.drop(1).associate { it.key to it.value } + (host to info)
+                                                                } else {
+                                                                    current + (host to info)
+                                                                }
+                                                                _detectedManifestByHost.value = next
+                                                            }
+                                                        }
+                                                        "video_buffer_state" -> {
+                                                            val mediaSrc = obj.optString("mediaSrc", "")
+                                                            val rangesArr = obj.optJSONArray("bufferedRanges")
+                                                            val parsedRanges = mutableListOf<Pair<Double, Double>>()
+                                                            if (rangesArr != null) {
+                                                                for (i in 0 until rangesArr.length().coerceAtMost(16)) {
+                                                                    val pair = rangesArr.optJSONArray(i) ?: continue
+                                                                    if (pair.length() >= 2) {
+                                                                        parsedRanges.add(pair.optDouble(0, 0.0) to pair.optDouble(1, 0.0))
+                                                                    }
+                                                                }
+                                                            }
+                                                            val isOnline = obj.optBoolean("isOnline", true)
+                                                            val waiting = obj.optBoolean("isWaitingForNetwork", false)
+                                                            val isDrmOrLive = obj.optBoolean("isDrmLimited", false) ||
+                                                                obj.optBoolean("isLiveStream", false)
+                                                            val status = when {
+                                                                !isOnline && waiting -> VideoBufferNetworkStatus.OFFLINE_WAITING_FOR_NETWORK
+                                                                !isOnline -> VideoBufferNetworkStatus.OFFLINE_BUFFER_PLAYING
+                                                                !_videoBufferState.value.isOnline && isOnline -> VideoBufferNetworkStatus.RECOVERED_ONLINE
+                                                                else -> VideoBufferNetworkStatus.ONLINE_PLAYING
+                                                            }
+                                                            _videoBufferState.value = VideoBufferPlaybackState(
+                                                                mediaIdentity = SessionVideoBufferCache.normalizeMediaIdentity(mediaSrc),
+                                                                isOnline = isOnline,
+                                                                currentTimeSec = obj.optDouble("currentTimeSec", 0.0),
+                                                                durationSec = obj.optDouble("durationSec", -1.0),
+                                                                bufferedEndSec = obj.optDouble("bufferedEndSec", 0.0),
+                                                                bufferedRanges = parsedRanges,
+                                                                isPlaying = obj.optBoolean("isPlaying", false),
+                                                                isFullscreen = obj.optBoolean("isFullscreen", false),
+                                                                isWaitingForNetwork = waiting,
+                                                                isDrmOrLiveLimited = isDrmOrLive,
+                                                                status = status
+                                                            )
                                                         }
                                                     }
                                                 }

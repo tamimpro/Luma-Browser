@@ -178,6 +178,40 @@ function canonicalHost(host) {
   return host.toLowerCase().replace(/^(www\.|m\.)/, "");
 }
 
+const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk", "org.uk", "gov.uk", "ac.uk",
+  "com.bd", "org.bd", "net.bd", "gov.bd", "edu.bd",
+  "com.au", "net.au", "org.au", "co.in", "co.jp", "co.nz",
+  "com.br", "com.tr", "com.sg", "com.my", "com.pk"
+]);
+
+function registrableSiteKey(host) {
+  if (!host) return "";
+  const labels = host.toLowerCase().replace(/\.$/, "").split(".").filter(Boolean);
+  if (labels.length <= 2) return labels.join(".");
+  const lastTwo = labels[labels.length - 2] + "." + labels[labels.length - 1];
+  if (TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo) && labels.length >= 3) {
+    return labels[labels.length - 3] + "." + lastTwo;
+  }
+  return lastTwo;
+}
+
+function isSameSiteOrFirstParty(pageHost, reqHost) {
+  if (!pageHost || !reqHost) return false;
+  if (canonicalHost(pageHost) === canonicalHost(reqHost)) return true;
+  const pageSite = registrableSiteKey(pageHost);
+  const reqSite = registrableSiteKey(reqHost);
+  return !!pageSite && pageSite === reqSite;
+}
+
+function isCspReportEndpoint(urlLower) {
+  return urlLower.indexOf("/csp-report") !== -1 ||
+    urlLower.indexOf("/csp_report") !== -1 ||
+    urlLower.indexOf("/report-uri") !== -1 ||
+    urlLower.indexOf("/report-to") !== -1 ||
+    urlLower.indexOf("csp-endpoint") !== -1;
+}
+
 function hostMatchesSet(host, domainSet) {
   if (!host) return false;
   if (domainSet.has(host)) return true;
@@ -485,23 +519,47 @@ try {
           const pageHost = extractHost(docUrl);
           if (isAdBlockDisabledForPage(pageHost)) return {};
 
-          // Never block same-origin primary site scripts unless URL explicitly hits an ad path marker or VAST/VMAP tag.
+          // Never block same-origin or scoped first-party/same-site compatibility resources
+          // (web_manifest, worker/sharedworker, websocket, form, sub_frame) unless URL explicitly
+          // hits a known ad/tracker domain, VAST/VMAP tag, or ad/popunder path marker.
           const sameOrigin = pageHost && reqHost && canonicalHost(pageHost) === canonicalHost(reqHost);
-          if (sameOrigin) {
-            const lower = details.url.toLowerCase();
+          const sameSite = pageHost && reqHost && isSameSiteOrFirstParty(pageHost, reqHost);
+          const reqType = (details.type || "").toLowerCase();
+          const lowerUrl = details.url.toLowerCase();
+          const isCompatType = reqType === "web_manifest" ||
+            reqType === "websocket" ||
+            reqType === "sub_frame" ||
+            reqType === "script";
+
+          if (!sameSite && isCspReportEndpoint(lowerUrl)) {
+            if (nativePort) {
+              try {
+                nativePort.postMessage({
+                  type: "ad_blocked",
+                  pageUrl: docUrl,
+                  blockedUrl: details.url,
+                  kind: "csp_report"
+                });
+              } catch (_) {}
+            }
+            return { cancel: true };
+          }
+
+          if (sameOrigin || (sameSite && isCompatType)) {
             let hitPath = VIDEO_AD_TAG_RE.test(details.url);
             if (!hitPath) {
               for (let i = 0; i < pathMarkers.length; i++) {
-                if (lower.indexOf(pathMarkers[i]) !== -1) {
+                if (lowerUrl.indexOf(pathMarkers[i]) !== -1) {
                   hitPath = true;
                   break;
                 }
               }
             }
-            if (!hitPath) return {};
+            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet));
+            if (!hitPath && !knownAdHit) return {};
           }
 
-          if (isBlockedAdRequestUrl(details.url) || (!sameOrigin && isRememberedAdHostForSite(pageHost, reqHost))) {
+          if (isBlockedAdRequestUrl(details.url) || (!sameSite && isRememberedAdHostForSite(pageHost, reqHost))) {
             if (nativePort) {
               try {
                 nativePort.postMessage({
@@ -518,8 +576,8 @@ try {
         return {};
       },
       {
-        urls: ["http://*/*", "https://*/*"],
-        types: ["script", "sub_frame", "xmlhttprequest", "image", "object", "beacon", "other"]
+        urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"],
+        types: ["script", "sub_frame", "xmlhttprequest", "image", "object", "beacon", "websocket", "web_manifest", "other"]
       },
       ["blocking"]
     );
@@ -622,7 +680,9 @@ try {
         msg.type === "crossfade_state" ||
         msg.type === "fullscreen_overlay_state" ||
         msg.type === "fullscreen_exit_intent" ||
-        msg.type === "dark_mode_status"
+        msg.type === "dark_mode_status" ||
+        msg.type === "pwa_manifest_detected" ||
+        msg.type === "video_buffer_state"
       ) {
         if (nativePort) nativePort.postMessage(msg);
         return false;

@@ -161,6 +161,7 @@ fun BrowserMenuSheet(
     onTranslatePage: () -> Unit,
     onSaveAsPdf: () -> Unit,
     onPinToHomeScreen: () -> Unit,
+    isInstallablePwa: Boolean = false,
     onShare: () -> Unit,
     onCopyLink: () -> Unit,
     onOpenShield: () -> Unit = {},
@@ -435,8 +436,16 @@ fun BrowserMenuSheet(
                                 onClick = { onDismiss(); onFindInPage() }
                             )
                         }
+                        AnimatedMenuEntry(visible = revealed, index = 8, reducedMotion = reducedMotion) {
+                            MenuRow(
+                                icon = Icons.Rounded.AddToHomeScreen,
+                                label = if (isInstallablePwa) "Install app" else "Add to Home screen",
+                                tag = "menu_add_to_home_screen",
+                                onClick = { onDismiss(); onPinToHomeScreen() }
+                            )
+                        }
                     }
-                    AnimatedMenuEntry(visible = revealed, index = 8, reducedMotion = reducedMotion) {
+                    AnimatedMenuEntry(visible = revealed, index = 9, reducedMotion = reducedMotion) {
                         MenuRow(
                             icon = Icons.Rounded.Share,
                             label = "Share",

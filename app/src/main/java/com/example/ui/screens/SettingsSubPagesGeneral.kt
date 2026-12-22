@@ -74,15 +74,18 @@ internal fun GeneralSettingsPage(
     highlightItemId: String?,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onSetConfirmBeforeExit: (Boolean) -> Unit,
-    onOpenAddons: () -> Unit
+    onOpenAddons: () -> Unit,
+    installedWebAppsCount: Int = 0,
+    onOpenInstalledWebApps: () -> Unit = {}
 ) {
     LaunchedEffect(highlightItemId) {
         val index = when (highlightItemId) {
             "search_engine" -> 1
             "confirm_before_exit" -> 3
             "firefox_addons" -> 4
-            "homepage_startup" -> 6
-            "language" -> 7
+            "installed_web_apps" -> 5
+            "homepage_startup" -> 7
+            "language" -> 8
             else -> null
         }
         if (index != null) listState.animateScrollToItem(index)
@@ -187,6 +190,24 @@ internal fun GeneralSettingsPage(
                     subtitle = "Install and manage GeckoView extensions",
                     tag = "open_addons_button",
                     onClick = onOpenAddons
+                )
+            }
+        }
+        item(key = "installed_web_apps") {
+            SettingsCardContainer(
+                highlighted = highlightItemId == "installed_web_apps",
+                tag = "settings_item_installed_web_apps"
+            ) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.WebAsset,
+                    title = "Installed web apps",
+                    subtitle = if (installedWebAppsCount == 0) {
+                        "Manage standalone Home screen shortcuts"
+                    } else {
+                        "$installedWebAppsCount saved"
+                    },
+                    tag = "open_installed_webapps_button",
+                    onClick = onOpenInstalledWebApps
                 )
             }
         }

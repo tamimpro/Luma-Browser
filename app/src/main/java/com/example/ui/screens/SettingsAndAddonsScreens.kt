@@ -194,6 +194,8 @@ fun SettingsScreen(
     onResetThemeDefaults: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenAddons: () -> Unit,
+    installedWebAppsCount: Int = 0,
+    onOpenInstalledWebApps: () -> Unit = {},
     onOpenTips: () -> Unit = {},
     onOpenAbout: () -> Unit,
     initialDeepLink: SettingsDeepLink? = null,
@@ -698,7 +700,9 @@ fun SettingsScreen(
                                 highlightItemId = highlightItemId,
                                 onSelectSearchEngine = onSelectSearchEngine,
                                 onSetConfirmBeforeExit = onSetConfirmBeforeExit,
-                                onOpenAddons = onOpenAddons
+                                onOpenAddons = onOpenAddons,
+                                installedWebAppsCount = installedWebAppsCount,
+                                onOpenInstalledWebApps = onOpenInstalledWebApps
                             )
                             SettingsGroup.APPEARANCE -> AppearanceSettingsPage(
                                 settings = settings,
