@@ -35,10 +35,12 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -168,6 +170,7 @@ fun FloatingAddressBar(
     onMoveTabToGroup: (tabId: String) -> Unit,
     onDuplicateTabFromStrip: (tabId: String) -> Unit,
     onReorderGroupTab: (groupId: String, fromTabId: String, toTabId: String) -> Unit,
+    isKeyboardVisible: Boolean = false,
     onHeightChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -251,7 +254,7 @@ fun FloatingAddressBar(
         label = "barFocusInset"
     )
     val capsuleCornerRadius by animateDpAsState(
-        targetValue = if (addressBarState.isEditing) 20.dp else 28.dp,
+        targetValue = if (addressBarState.isEditing) 20.dp else 24.dp,
         animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 200),
         label = "barCornerRadius"
     )
@@ -261,14 +264,16 @@ fun FloatingAddressBar(
         label = "barBorderWidth"
     )
     val focusScale by animateFloatAsState(
-        targetValue = if (addressBarState.isEditing && !reducedMotion) 1.008f else 1f,
+        targetValue = if (addressBarState.isEditing && !reducedMotion) 1.006f else 1f,
         animationSpec = LumaMotion.orbSpring(reducedMotion),
         label = "barFocusScale"
     )
+    val groupActiveColor = activeGroup?.let { Color(it.color.argb) }
     val capsuleBorderColor by animateColorAsState(
         targetValue = when {
             addressBarState.isEditing -> MaterialTheme.colorScheme.primary
             tab?.isPrivate == true -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            groupActiveColor != null && groupTabs.isNotEmpty() -> groupActiveColor.copy(alpha = 0.48f)
             else -> MaterialTheme.colorScheme.outline
         },
         animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
@@ -291,21 +296,20 @@ fun FloatingAddressBar(
     val activeIdxInGroup = remember(tab?.id, groupTabs) {
         groupTabs.indexOfFirst { it.id == tab?.id }
     }
+    val bottomOuterMargin = if (isKeyboardVisible || addressBarState.isEditing) 0.dp else 4.dp
+    val topOuterMargin = if (isKeyboardVisible || addressBarState.isEditing) 0.dp else 2.dp
 
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        modifier = modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            .onSizeChanged { onHeightChanged(it.height) }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Suggestions list floats cleanly above the unified bottom chrome bar without inflating chrome height.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+                .padding(horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Suggestions list above the address bar when editing
             AnimatedVisibility(
                 visible = addressBarState.isEditing && suggestions.isNotEmpty(),
                 enter = expandVertically(LumaMotion.spec(reducedMotion, 200)) +
@@ -375,137 +379,154 @@ fun FloatingAddressBar(
                 }
             }
 
-            // Full Chrome-style Tab Group Strip above address bar when active tab belongs to a group
-            AnimatedVisibility(
-                visible = !addressBarState.isEditing && activeGroup != null && groupTabs.isNotEmpty(),
-                enter = expandVertically(LumaMotion.spec(reducedMotion, 200)) +
-                    fadeIn(LumaMotion.spec(reducedMotion, 180)),
-                exit = shrinkVertically(LumaMotion.spec(reducedMotion, 160)) +
-                    fadeOut(LumaMotion.spec(reducedMotion, 140))
-            ) {
-                if (activeGroup != null) {
-                    TabGroupStrip(
-                        group = activeGroup,
-                        groupTabs = groupTabs,
-                        activeTabId = tab?.id,
-                        previewIndex = previewNeighborIndex,
-                        hasOtherGroups = otherGroups.isNotEmpty(),
-                        reducedMotion = reducedMotion,
-                        onTapGroupChip = { onTapGroupChip(activeGroup.id) },
-                        onLongPressGroupChip = { onLongPressGroupChip(activeGroup) },
-                        onSelectTab = { targetId ->
-                            val targetIdx = groupTabs.indexOfFirst { it.id == targetId }
-                            val dir = when {
-                                activeIdxInGroup >= 0 && targetIdx > activeIdxInGroup -> 1
-                                activeIdxInGroup >= 0 && targetIdx < activeIdxInGroup -> -1
-                                else -> 0
-                            }
-                            onSelectGroupTab(targetId, dir)
-                        },
-                        onAddTabInGroup = { onNewBlankTabInGroup(activeGroup.id) },
-                        onCloseTab = onCloseTabFromStrip,
-                        onRemoveFromGroup = onRemoveTabFromGroup,
-                        onMoveToGroup = onMoveTabToGroup,
-                        onDuplicateTab = onDuplicateTabFromStrip,
-                        onReorderTab = { fromId, toId ->
-                            onReorderGroupTab(activeGroup.id, fromId, toId)
-                        },
-                        modifier = Modifier
-                            .widthIn(max = 620.dp)
-                            .fillMaxWidth()
-                            .padding(bottom = 2.dp)
-                    )
-                }
-            }
+        }
 
-            // One-Row Bottom Address Capsule:
-            // [Home] [Shield + Address Field + Reload/Stop] [Tab Count] [Menu]
-            Surface(
-                shape = RoundedCornerShape(capsuleCornerRadius),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = if (addressBarState.isEditing) 6.dp else 3.dp,
-                shadowElevation = 0.dp,
+        // Solid edge-to-edge bottom chrome band covers the system navigation/gesture inset so no web pixels
+        // can ever bleed beneath the unified bar, while keeping keyboard open completely flush (0dp extra gap).
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .windowInsetsPadding(
+                    WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)
+                )
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
                 modifier = Modifier
-                    .widthIn(max = 620.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = focusHorizontalInset)
-                    .graphicsLayer {
-                        translationX = barSwipeOffset.value
-                        scaleX = focusScale
-                        scaleY = focusScale
-                    }
-                    .then(
-                        if (!addressBarState.isEditing && groupTabs.size > 1) {
-                            Modifier.pointerInput(tab?.id, groupTabs.size) {
-                                detectHorizontalDragGestures(
-                                    onDragEnd = {
-                                        val delta = barSwipeOffset.value
-                                        scope.launch {
-                                            if (delta <= -swipeThresholdPx && activeIdxInGroup < groupTabs.lastIndex) {
-                                                onSwipeGroupTab(1)
-                                            } else if (delta >= swipeThresholdPx && activeIdxInGroup > 0) {
-                                                onSwipeGroupTab(-1)
+                    .onSizeChanged { onHeightChanged(it.height) }
+                    .padding(start = 6.dp, end = 6.dp, top = topOuterMargin, bottom = bottomOuterMargin),
+                contentAlignment = Alignment.Center
+            ) {
+                // ONE single unified bottom bar container:
+                // - When grouped and not editing: compact 34dp favicon-only micro-row above 52dp URL row (86dp bar + margins).
+                // - When ungrouped or editing: 52dp URL row only (56-58dp total above system inset).
+                Surface(
+                    shape = RoundedCornerShape(capsuleCornerRadius),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = if (addressBarState.isEditing) 6.dp else 3.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .widthIn(max = 620.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = focusHorizontalInset)
+                        .graphicsLayer {
+                            translationX = barSwipeOffset.value
+                            scaleX = focusScale
+                            scaleY = focusScale
+                        }
+                        .then(
+                            if (!addressBarState.isEditing && groupTabs.size > 1) {
+                                Modifier.pointerInput(tab?.id, groupTabs.size) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            val delta = barSwipeOffset.value
+                                            scope.launch {
+                                                if (delta <= -swipeThresholdPx && activeIdxInGroup < groupTabs.lastIndex) {
+                                                    onSwipeGroupTab(1)
+                                                } else if (delta >= swipeThresholdPx && activeIdxInGroup > 0) {
+                                                    onSwipeGroupTab(-1)
+                                                }
+                                                previewNeighborIndex = -1
+                                                barSwipeOffset.animateTo(
+                                                    0f,
+                                                    animationSpec = LumaMotion.springCard(reducedMotion)
+                                                )
                                             }
+                                        },
+                                        onDragCancel = {
                                             previewNeighborIndex = -1
-                                            barSwipeOffset.animateTo(
-                                                0f,
-                                                animationSpec = LumaMotion.springCard(reducedMotion)
-                                            )
+                                            scope.launch {
+                                                barSwipeOffset.animateTo(0f, animationSpec = LumaMotion.springCard(reducedMotion))
+                                            }
+                                        },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            val nextOffset = barSwipeOffset.value + dragAmount
+                                            val draggingNext = nextOffset < 0f
+                                            val canMove = if (draggingNext) {
+                                                activeIdxInGroup in 0 until groupTabs.lastIndex
+                                            } else {
+                                                activeIdxInGroup > 0
+                                            }
+                                            val damped = if (canMove) {
+                                                nextOffset.coerceIn(-swipeThresholdPx * 1.4f, swipeThresholdPx * 1.4f)
+                                            } else {
+                                                (barSwipeOffset.value + dragAmount * 0.22f)
+                                                    .coerceIn(-swipeThresholdPx * 0.4f, swipeThresholdPx * 0.4f)
+                                            }
+                                            previewNeighborIndex = when {
+                                                !canMove -> -1
+                                                damped <= -swipeThresholdPx * 0.55f -> activeIdxInGroup + 1
+                                                damped >= swipeThresholdPx * 0.55f -> activeIdxInGroup - 1
+                                                else -> -1
+                                            }
+                                            scope.launch { barSwipeOffset.snapTo(damped) }
                                         }
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(RoundedCornerShape(capsuleCornerRadius))
+                        .border(capsuleBorderWidth, capsuleBorderColor, RoundedCornerShape(capsuleCornerRadius))
+                        .testTag("unified_bottom_chrome_bar")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (tab?.isLoading == true && !addressBarState.isEditing) {
+                            OrbitalProgressBar(
+                                progress = animatedProgress.coerceAtLeast(0.06f),
+                                reducedMotion = reducedMotion,
+                                height = 2.dp
+                            )
+                        }
+
+                        // Compact favicon-only group micro-row living inside the SAME single container (no second card, no dot, no text, no divider).
+                        AnimatedVisibility(
+                            visible = !addressBarState.isEditing && activeGroup != null && groupTabs.isNotEmpty(),
+                            enter = expandVertically(LumaMotion.spec(reducedMotion, 180)) +
+                                fadeIn(LumaMotion.spec(reducedMotion, 150)),
+                            exit = shrinkVertically(LumaMotion.spec(reducedMotion, 150)) +
+                                fadeOut(LumaMotion.spec(reducedMotion, 120))
+                        ) {
+                            if (activeGroup != null) {
+                                TabGroupMicroRow(
+                                    group = activeGroup,
+                                    groupTabs = groupTabs,
+                                    activeTabId = tab?.id,
+                                    previewIndex = previewNeighborIndex,
+                                    hasOtherGroups = otherGroups.isNotEmpty(),
+                                    reducedMotion = reducedMotion,
+                                    onSelectTab = { targetId ->
+                                        val targetIdx = groupTabs.indexOfFirst { it.id == targetId }
+                                        val dir = when {
+                                            activeIdxInGroup >= 0 && targetIdx > activeIdxInGroup -> 1
+                                            activeIdxInGroup >= 0 && targetIdx < activeIdxInGroup -> -1
+                                            else -> 0
+                                        }
+                                        onSelectGroupTab(targetId, dir)
                                     },
-                                    onDragCancel = {
-                                        previewNeighborIndex = -1
-                                        scope.launch {
-                                            barSwipeOffset.animateTo(0f, animationSpec = LumaMotion.springCard(reducedMotion))
-                                        }
-                                    },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        val nextOffset = barSwipeOffset.value + dragAmount
-                                        val draggingNext = nextOffset < 0f
-                                        val canMove = if (draggingNext) {
-                                            activeIdxInGroup in 0 until groupTabs.lastIndex
-                                        } else {
-                                            activeIdxInGroup > 0
-                                        }
-                                        val damped = if (canMove) {
-                                            nextOffset.coerceIn(-swipeThresholdPx * 1.4f, swipeThresholdPx * 1.4f)
-                                        } else {
-                                            // Soft rubber-band resistance at ends
-                                            (barSwipeOffset.value + dragAmount * 0.22f)
-                                                .coerceIn(-swipeThresholdPx * 0.4f, swipeThresholdPx * 0.4f)
-                                        }
-                                        previewNeighborIndex = when {
-                                            !canMove -> -1
-                                            damped <= -swipeThresholdPx * 0.55f -> activeIdxInGroup + 1
-                                            damped >= swipeThresholdPx * 0.55f -> activeIdxInGroup - 1
-                                            else -> -1
-                                        }
-                                        scope.launch { barSwipeOffset.snapTo(damped) }
+                                    onAddTabInGroup = { onNewBlankTabInGroup(activeGroup.id) },
+                                    onCloseTab = onCloseTabFromStrip,
+                                    onRemoveFromGroup = onRemoveTabFromGroup,
+                                    onMoveToGroup = onMoveTabToGroup,
+                                    onDuplicateTab = onDuplicateTabFromStrip,
+                                    onReorderTab = { fromId, toId ->
+                                        onReorderGroupTab(activeGroup.id, fromId, toId)
                                     }
                                 )
                             }
-                        } else {
-                            Modifier
                         }
-                    )
-                    .border(capsuleBorderWidth, capsuleBorderColor, RoundedCornerShape(capsuleCornerRadius))
-            ) {
-                Column {
-                    if (tab?.isLoading == true && !addressBarState.isEditing) {
-                        OrbitalProgressBar(
-                            progress = animatedProgress.coerceAtLeast(0.06f),
-                            reducedMotion = reducedMotion,
-                            height = 2.5.dp
-                        )
-                    }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         if (!addressBarState.isEditing && tab != null && !tab.isHomepage) {
                             // Equal 48dp Home button (tap = homepage in current tab, longPress = homepage in new tab)
                             HomeChromeButton(
@@ -849,34 +870,31 @@ fun FloatingAddressBar(
         }
     }
 }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TabGroupStrip(
+private fun TabGroupMicroRow(
     group: TabGroup,
     groupTabs: List<BrowserTab>,
     activeTabId: String?,
     previewIndex: Int,
     hasOtherGroups: Boolean,
     reducedMotion: Boolean,
-    onTapGroupChip: () -> Unit,
-    onLongPressGroupChip: () -> Unit,
     onSelectTab: (String) -> Unit,
     onAddTabInGroup: () -> Unit,
     onCloseTab: (String) -> Unit,
     onRemoveFromGroup: (String) -> Unit,
     onMoveToGroup: (String) -> Unit,
     onDuplicateTab: (String) -> Unit,
-    onReorderTab: (fromTabId: String, toTabId: String) -> Unit,
-    modifier: Modifier = Modifier
+    onReorderTab: (fromTabId: String, toTabId: String) -> Unit
 ) {
     val groupColor = Color(group.color.argb)
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val slotStepPx = with(density) { 48.dp.toPx() }
+    val slotStepPx = with(density) { 40.dp.toPx() }
 
-    // Auto-scroll strip to keep active favicon chip visible
     LaunchedEffect(activeTabId, groupTabs.size) {
         val activeIdx = groupTabs.indexOfFirst { it.id == activeTabId }
         if (activeIdx >= 0) {
@@ -889,243 +907,214 @@ private fun TabGroupStrip(
     var draggingTabId by remember { mutableStateOf<String?>(null) }
     var dragAccumulatedPx by remember { mutableFloatStateOf(0f) }
 
-    // Compact Chrome Android-style favicon-only group strip: no domain text, no title text, no count badge.
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        tonalElevation = 2.dp,
-        shadowElevation = 0.dp,
-        modifier = modifier.border(
-            1.dp,
-            groupColor.copy(alpha = 0.42f),
-            RoundedCornerShape(18.dp)
-        )
+    // Compact 34dp micro-row directly inside the unified bottom bar container:
+    // No outer card, no separate border, no far-left dot, no text labels, no count badge, no divider.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 0.dp)
+            .testTag("group_micro_row"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .padding(start = 6.dp, end = 2.dp, top = 0.dp, bottom = 0.dp),
+        LazyRow(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Subtle group color identity dot (no visible text or count). Tap opens group in switcher, long-press edits group.
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .combinedClickable(
-                        onClick = onTapGroupChip,
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onLongPressGroupChip()
-                        }
-                    )
-                    .semantics {
-                        contentDescription = "Tab group ${group.name}"
-                    }
-                    .testTag("group_strip_dot"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(groupColor)
+            itemsIndexed(groupTabs, key = { _, item -> item.id }) { idx, pillTab ->
+                val isActive = pillTab.id == activeTabId
+                val isPreview = idx == previewIndex && !isActive
+                val isDragging = draggingTabId == pillTab.id
+                var menuOpen by remember(pillTab.id) { mutableStateOf(false) }
+
+                val bgColor by animateColorAsState(
+                    targetValue = when {
+                        isActive -> groupColor.copy(alpha = 0.24f)
+                        isPreview -> groupColor.copy(alpha = 0.16f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
+                    animationSpec = LumaMotion.spec(reducedMotion, 140),
+                    label = "faviconChipBg"
                 )
-            }
+                val borderColor by animateColorAsState(
+                    targetValue = when {
+                        isActive || isDragging -> groupColor
+                        isPreview -> groupColor.copy(alpha = 0.6f)
+                        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+                    },
+                    animationSpec = LumaMotion.spec(reducedMotion, 140),
+                    label = "faviconChipBorder"
+                )
+                val chipScale by animateFloatAsState(
+                    targetValue = when {
+                        isDragging -> 1.1f
+                        isActive -> 1.03f
+                        else -> 1f
+                    },
+                    animationSpec = LumaMotion.springCard(reducedMotion),
+                    label = "faviconChipScale"
+                )
+                val accessibilityLabel = if (pillTab.isHomepage) {
+                    if (isActive) "Active tab: Home" else "Home tab"
+                } else {
+                    val base = pillTab.title.ifBlank { pillTab.host.ifBlank { "Tab" } }
+                    if (isActive) "Active tab: $base" else base
+                }
 
-            // Horizontal scrollable compact favicon-only chips
-            LazyRow(
-                state = listState,
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                itemsIndexed(groupTabs, key = { _, item -> item.id }) { idx, pillTab ->
-                    val isActive = pillTab.id == activeTabId
-                    val isPreview = idx == previewIndex && !isActive
-                    val isDragging = draggingTabId == pillTab.id
-                    var menuOpen by remember(pillTab.id) { mutableStateOf(false) }
-
-                    val bgColor by animateColorAsState(
-                        targetValue = when {
-                            isActive -> groupColor.copy(alpha = 0.24f)
-                            isPreview -> groupColor.copy(alpha = 0.16f)
-                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f)
-                        },
-                        animationSpec = LumaMotion.spec(reducedMotion, 150),
-                        label = "faviconChipBg"
-                    )
-                    val borderColor by animateColorAsState(
-                        targetValue = when {
-                            isActive || isDragging -> groupColor
-                            isPreview -> groupColor.copy(alpha = 0.6f)
-                            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                        },
-                        animationSpec = LumaMotion.spec(reducedMotion, 150),
-                        label = "faviconChipBorder"
-                    )
-                    val chipScale by animateFloatAsState(
-                        targetValue = when {
-                            isDragging -> 1.12f
-                            isActive -> 1.04f
-                            else -> 1f
-                        },
-                        animationSpec = LumaMotion.springCard(reducedMotion),
-                        label = "faviconChipScale"
-                    )
-                    val accessibilityLabel = if (pillTab.isHomepage) {
-                        if (isActive) "Active tab: Home" else "Home tab"
-                    } else {
-                        val base = pillTab.title.ifBlank { pillTab.host.ifBlank { "Tab" } }
-                        if (isActive) "Active tab: $base" else base
-                    }
-
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .animateItem(placementSpec = LumaMotion.springSnappy(reducedMotion))
-                                .minimumInteractiveComponentSize()
-                                .size(38.dp)
-                                .graphicsLayer {
-                                    scaleX = chipScale
-                                    scaleY = chipScale
-                                }
-                                .clip(CircleShape)
-                                .clickable { onSelectTab(pillTab.id) }
-                                .pointerInput(pillTab.id, groupTabs) {
-                                    var totalMoved = 0f
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            draggingTabId = pillTab.id
-                                            dragAccumulatedPx = 0f
-                                            totalMoved = 0f
-                                        },
-                                        onDragEnd = {
-                                            val moved = abs(totalMoved)
-                                            draggingTabId = null
-                                            dragAccumulatedPx = 0f
-                                            if (moved < with(density) { 10.dp.toPx() }) {
-                                                menuOpen = true
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            draggingTabId = null
-                                            dragAccumulatedPx = 0f
-                                        },
-                                        onDrag = { _, dragAmount ->
-                                            dragAccumulatedPx += dragAmount.x
-                                            totalMoved += abs(dragAmount.x)
-                                            val curIdx = groupTabs.indexOfFirst { it.id == pillTab.id }
-                                            if (curIdx >= 0) {
-                                                if (dragAccumulatedPx > slotStepPx * 0.55f && curIdx < groupTabs.lastIndex) {
-                                                    val neighbor = groupTabs[curIdx + 1]
-                                                    onReorderTab(pillTab.id, neighbor.id)
-                                                    dragAccumulatedPx = 0f
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                } else if (dragAccumulatedPx < -slotStepPx * 0.55f && curIdx > 0) {
-                                                    val neighbor = groupTabs[curIdx - 1]
-                                                    onReorderTab(pillTab.id, neighbor.id)
-                                                    dragAccumulatedPx = 0f
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .animateItem(placementSpec = LumaMotion.springSnappy(reducedMotion))
+                            .size(width = 34.dp, height = 30.dp)
+                            .graphicsLayer {
+                                scaleX = chipScale
+                                scaleY = chipScale
+                            }
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onSelectTab(pillTab.id) }
+                            .pointerInput(pillTab.id, groupTabs) {
+                                var totalMoved = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        draggingTabId = pillTab.id
+                                        dragAccumulatedPx = 0f
+                                        totalMoved = 0f
+                                    },
+                                    onDragEnd = {
+                                        val moved = abs(totalMoved)
+                                        draggingTabId = null
+                                        dragAccumulatedPx = 0f
+                                        if (moved < with(density) { 10.dp.toPx() }) {
+                                            menuOpen = true
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        draggingTabId = null
+                                        dragAccumulatedPx = 0f
+                                    },
+                                    onDrag = { _, dragAmount ->
+                                        dragAccumulatedPx += dragAmount.x
+                                        totalMoved += abs(dragAmount.x)
+                                        val curIdx = groupTabs.indexOfFirst { it.id == pillTab.id }
+                                        if (curIdx >= 0) {
+                                            if (dragAccumulatedPx > slotStepPx * 0.55f && curIdx < groupTabs.lastIndex) {
+                                                val neighbor = groupTabs[curIdx + 1]
+                                                onReorderTab(pillTab.id, neighbor.id)
+                                                dragAccumulatedPx = 0f
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (dragAccumulatedPx < -slotStepPx * 0.55f && curIdx > 0) {
+                                                val neighbor = groupTabs[curIdx - 1]
+                                                onReorderTab(pillTab.id, neighbor.id)
+                                                dragAccumulatedPx = 0f
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
                                         }
-                                    )
-                                }
-                                .semantics {
-                                    contentDescription = accessibilityLabel
-                                }
-                                .testTag("group_strip_favicon_${pillTab.id}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(bgColor)
-                                    .border(
-                                        width = if (isActive || isDragging) 2.dp else 1.dp,
-                                        color = borderColor,
-                                        shape = RoundedCornerShape(11.dp)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (pillTab.isHomepage) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Home,
-                                        contentDescription = null,
-                                        tint = if (isActive) groupColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                } else {
-                                    SiteFavicon(
-                                        url = pillTab.url,
-                                        title = pillTab.title,
-                                        size = 20.dp,
-                                        cornerRadius = 5.dp
-                                    )
-                                }
-                            }
-                        }
-
-                        DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Close tab") },
-                                leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
-                                onClick = {
-                                    menuOpen = false
-                                    onCloseTab(pillTab.id)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Remove from group") },
-                                leadingIcon = { Icon(Icons.Rounded.TabUnselected, contentDescription = null) },
-                                onClick = {
-                                    menuOpen = false
-                                    onRemoveFromGroup(pillTab.id)
-                                }
-                            )
-                            if (hasOtherGroups) {
-                                DropdownMenuItem(
-                                    text = { Text("Move to another group") },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null) },
-                                    onClick = {
-                                        menuOpen = false
-                                        onMoveToGroup(pillTab.id)
                                     }
                                 )
                             }
+                            .semantics {
+                                contentDescription = accessibilityLabel
+                            }
+                            .testTag("group_strip_favicon_${pillTab.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(bgColor)
+                                .border(
+                                    width = if (isActive || isDragging) 1.75.dp else 0.75.dp,
+                                    color = borderColor,
+                                    shape = RoundedCornerShape(9.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (pillTab.isHomepage) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = null,
+                                    tint = if (isActive) groupColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            } else {
+                                SiteFavicon(
+                                    url = pillTab.url,
+                                    title = pillTab.title,
+                                    size = 18.dp,
+                                    cornerRadius = 5.dp
+                                )
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Close tab") },
+                            leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onCloseTab(pillTab.id)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Remove from group") },
+                            leadingIcon = { Icon(Icons.Rounded.TabUnselected, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onRemoveFromGroup(pillTab.id)
+                            }
+                        )
+                        if (hasOtherGroups) {
                             DropdownMenuItem(
-                                text = { Text("Duplicate") },
-                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                text = { Text("Move to another group") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
-                                    onDuplicateTab(pillTab.id)
+                                    onMoveToGroup(pillTab.id)
                                 }
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text("Duplicate") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onDuplicateTab(pillTab.id)
+                            }
+                        )
                     }
                 }
             }
+        }
 
-            // Compact '+' button opens a new blank tab inside the group without popping keyboard
-            IconButton(
-                onClick = onAddTabInGroup,
-                modifier = Modifier.testTag("group_strip_add_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "New tab in group",
-                    tint = groupColor,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // Compact 32x28dp '+' button inside the same unified bar (opens new tab in group without keyboard).
+        Box(
+            modifier = Modifier
+                .size(width = 32.dp, height = 28.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(groupColor.copy(alpha = 0.14f))
+                .clickable(onClick = onAddTabInGroup)
+                .semantics {
+                    contentDescription = "New tab in group"
+                }
+                .testTag("group_strip_add_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = null,
+                tint = groupColor,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

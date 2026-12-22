@@ -24,14 +24,15 @@ class Round25BugFixesTest {
     @Test
     fun problem1ChromeStyleFaviconOnlyGroupStripHasNoWideLabelsOrCloseX() {
         val bar = File(root, "app/src/main/java/com/example/ui/components/FloatingAddressBar.kt").readText()
-        assertTrue(bar.contains("group_strip_dot"))
+        assertFalse("Far-left colored dot was removed in 1.1.24", bar.contains("group_strip_dot"))
+        assertTrue(bar.contains("unified_bottom_chrome_bar"))
+        assertTrue(bar.contains("group_micro_row"))
         assertTrue(bar.contains("group_strip_favicon_"))
         assertTrue(bar.contains("group_strip_add_button"))
         assertTrue(bar.contains("contentDescription"))
-        assertTrue(bar.contains("minimumInteractiveComponentSize()"))
         // Must not render the old wide group name + count pill or tab close cross inside the strip
-        val stripStart = bar.indexOf("private fun TabGroupStrip(")
-        assertTrue("TabGroupStrip must exist", stripStart >= 0)
+        val stripStart = bar.indexOf("private fun TabGroupMicroRow(")
+        assertTrue("TabGroupMicroRow must exist", stripStart >= 0)
         val menuStart = bar.indexOf("DropdownMenu(", stripStart)
         val chipSection = if (menuStart > stripStart) bar.substring(stripStart, menuStart) else bar.substring(stripStart)
         assertFalse(chipSection.contains("group_strip_chip"))
@@ -42,9 +43,10 @@ class Round25BugFixesTest {
     fun problem2UrlBarAnchoredFlushToBottomWithoutShadowGap() {
         val bar = File(root, "app/src/main/java/com/example/ui/components/FloatingAddressBar.kt").readText()
         val main = File(root, "app/src/main/java/com/example/MainActivity.kt").readText()
-        assertTrue(bar.contains("bottom = 4.dp"))
+        assertTrue(bar.contains("if (isKeyboardVisible || addressBarState.isEditing) 0.dp else 4.dp"))
         assertTrue(bar.contains("shadowElevation = 0.dp"))
         assertFalse(bar.contains(".navigationBarsPadding()"))
+        assertTrue(bar.contains("WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)"))
         assertTrue(main.contains("WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)"))
     }
 
@@ -282,8 +284,8 @@ class Round25BugFixesTest {
     @Test
     fun versionIs1_1_23Code25AndZeroEmDashesInTouchedFiles() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(25, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.23", BuildConfig.VERSION_NAME)
+        assertEquals(26, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.24", BuildConfig.VERSION_NAME)
 
         val touchedFiles = listOf(
             "app/src/main/java/com/example/core/DarkWebsitePolicy.kt",

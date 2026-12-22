@@ -293,8 +293,8 @@ fun GeckoSurfaceContainer(
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         coverUntilFirstPaint(bgArgb)
-                        setDynamicToolbarMaxHeight(bottomInsetPx.coerceAtLeast(0))
-                        setVerticalClipping(if (bottomInsetPx > 0 && !isFullscreen && !isInPip) -bottomInsetPx else 0)
+                        setDynamicToolbarMaxHeight(0)
+                        setVerticalClipping(0)
                     }
                     host.addView(gv)
                     mountedGeckoView = gv
@@ -328,9 +328,11 @@ fun GeckoSurfaceContainer(
                         }
                         if (gv != null) {
                             mountedGeckoView = gv
-                            val effectiveBottomInset = if (!isFullscreen && !isInPip) bottomInsetPx.coerceAtLeast(0) else 0
-                            gv.setDynamicToolbarMaxHeight(effectiveBottomInset)
-                            gv.setVerticalClipping(if (effectiveBottomInset > 0) -effectiveBottomInset else 0)
+                            // Web viewport bounds are sized directly by Compose padding above the bottom chrome;
+                            // keep GeckoView dynamic toolbar clipping at 0 so fixed bottom nav bars (e.g. YouTube)
+                            // never render beneath or below the browser URL bar.
+                            gv.setDynamicToolbarMaxHeight(0)
+                            gv.setVerticalClipping(0)
                             onAttachGeckoView(gv)
                             if (session != null && gv.session !== session) {
                                 gv.coverUntilFirstPaint(bgArgb)

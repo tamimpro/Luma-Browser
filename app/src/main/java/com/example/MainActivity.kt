@@ -1100,9 +1100,9 @@ private fun LumaBrowserRoot(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Layer 1: Stable full-size web/home/FTP viewport.
-            // Never resizes when URL bar hides on scroll or when URL bar opens/closes the keyboard,
-            // eliminating layout thrash, scroll jumps, flashes, and double-reflows.
+            // Layer 1: Web/home/FTP viewport.
+            // On web tabs, reserves exact bottom padding above the unified bottom chrome (plus system nav inset)
+            // so website fixed bottom navigation bars (e.g. YouTube Home/Shorts/You) never render below the URL bar.
             val applyWebImePadding = !suppressWebImePadding &&
                 !addressBar.isEditing &&
                 !fullscreenState.isFullscreen &&
@@ -1110,12 +1110,39 @@ private fun LumaBrowserRoot(
                 activeTab != null &&
                 !activeTab.isHomepage
             val navBottomPx = WindowInsets.navigationBars.getBottom(density)
-            val totalBottomChromePx = bottomChromeHeightPx + navBottomPx
-            val bottomChromePaddingDp = with(density) { totalBottomChromePx.toDp() }.coerceAtLeast(64.dp)
+            val navBottomDp = with(density) { navBottomPx.toDp() }
+            val fallbackChromeDp = if (activeGroup != null && groupTabs.isNotEmpty() && !addressBar.isEditing) 92.dp else 58.dp
+            val effectiveChromeDp = if (bottomChromeHeightPx > 0) {
+                with(density) { bottomChromeHeightPx.toDp() }
+            } else {
+                fallbackChromeDp
+            }
+            val totalBottomChromePx = with(density) { effectiveChromeDp.roundToPx() } + navBottomPx
+            val bottomChromePaddingDp = effectiveChromeDp + navBottomDp
+            val onWebTabNow = activeTab != null && !activeTab.isHomepage && !activeTab.isFtpPage
+            val webTargetBottomPaddingDp = when {
+                !onWebTabNow || fullscreenState.isFullscreen || isInPipMode || activePanel != ActivePanel.None -> 0.dp
+                typingInWebPageInput -> 0.dp
+                showBottomChrome -> effectiveChromeDp + navBottomDp
+                else -> navBottomDp
+            }
+            val webBottomPaddingDp by androidx.compose.animation.core.animateDpAsState(
+                targetValue = webTargetBottomPaddingDp,
+                animationSpec = LumaMotion.spec(reducedMotion, 180),
+                label = "webViewportBottomPadding"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (applyWebImePadding) Modifier.imePadding() else Modifier)
+                    .then(
+                        if (applyWebImePadding && typingInWebPageInput) {
+                            Modifier.imePadding()
+                        } else if (onWebTabNow) {
+                            Modifier.padding(bottom = webBottomPaddingDp)
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 if (activeTab == null || activeTab.isHomepage) {
                     HomepageScreen(
@@ -1185,7 +1212,7 @@ private fun LumaBrowserRoot(
                         tabSwitchDirection = tabSwitchDirection,
                         isScrollAtTop = isScrollAtTop,
                         addressBarVisible = addressBarVisible,
-                        bottomInsetPx = if (showBottomChrome && !addressBar.isEditing) totalBottomChromePx else 0,
+                        bottomInsetPx = if (showBottomChrome && !addressBar.isEditing) totalBottomChromePx else navBottomPx,
                         engineStatus = engineStatus,
                         isFullscreen = fullscreenState.isFullscreen,
                         isInPip = isInPipMode,
@@ -1263,7 +1290,7 @@ private fun LumaBrowserRoot(
                         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
                         .padding(
                             bottom = if (showBottomChrome) {
-                                with(density) { bottomChromeHeightPx.toDp() }.coerceAtLeast(56.dp) + 6.dp
+                                effectiveChromeDp + 6.dp
                             } else {
                                 12.dp
                             }
@@ -1291,7 +1318,6 @@ private fun LumaBrowserRoot(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         AnimatedVisibility(
@@ -1528,6 +1554,7 @@ private fun LumaBrowserRoot(
                             onReorderGroupTab = { gid, fromId, toId ->
                                 viewModel.reorderGroupTab(gid, fromId, toId)
                             },
+                            isKeyboardVisible = imeVisible,
                             onHeightChanged = { h -> bottomChromeHeightPx = h }
                         )
                     }
