@@ -12,15 +12,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -48,6 +61,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.AmbientVfxMode
 import com.example.core.AodVisualPolicy
 import com.example.core.AodVisualStyle
 import com.example.core.SafeUtils
@@ -58,36 +72,64 @@ import kotlin.math.sin
 
 /**
  * Battery-respectful, burn-in-safe, ultra-dim OLED black ambient visual shown at the
- * bottom of the lock screen while YouTube audio plays (when enabled and permitted by OS/OEM).
- * Degrades gracefully with zero crash and never interrupts background audio playback.
+ * bottom of the display during YouTube background playback.
+ * Supports two honest modes:
+ * - AOD: dim ambient visual triggered on screen lock (when enabled).
+ * - LOCK_SCREEN: show-when-locked ambient VFX when the user wakes the screen to the lock screen.
+ *   Never bypasses device security, never turns the screen on by itself, and never keeps the
+ *   screen forced on indefinitely.
  */
 class AodVisualActivity : ComponentActivity() {
 
-    private var unlockReceiverRegistered = false
+    private var lifecycleReceiverRegistered = false
+    private var currentMode: AmbientVfxMode = AmbientVfxMode.AOD
 
-    private val unlockReceiver = object : BroadcastReceiver() {
+    private val lifecycleReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_USER_PRESENT) {
-                finish()
+            when (intent?.action) {
+                Intent.ACTION_USER_PRESENT -> finish()
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (currentMode == AmbientVfxMode.LOCK_SCREEN) {
+                        finish()
+                    }
+                }
             }
         }
     }
 
     companion object {
-        fun launchIfAllowed(context: Context) {
+        const val EXTRA_MODE = "com.example.media.EXTRA_AMBIENT_VFX_MODE"
+
+        fun launchIfAllowed(
+            context: Context,
+            mode: AmbientVfxMode = AmbientVfxMode.AOD,
+            settingEnabled: Boolean = MediaPlaybackBridge.aodVfxEnabled
+        ) {
             SafeUtils.safeRun("AodVisual") {
+                if (!settingEnabled) return@safeRun
                 val pm = context.getSystemService(PowerManager::class.java)
                 val powerSave = pm?.isPowerSaveMode == true
                 val media = MediaPlaybackBridge.mediaInfo.value
-                val shouldShow = AodVisualPolicy.shouldShowAodVisual(
-                    settingEnabled = true,
-                    isPlaying = media.isPlaying,
-                    isYoutubeActive = media.isActive,
-                    isScreenOffOrLocked = true,
-                    isPowerSaveActive = powerSave
-                )
+                val shouldShow = when (mode) {
+                    AmbientVfxMode.AOD -> AodVisualPolicy.shouldShowAodVisual(
+                        settingEnabled = settingEnabled,
+                        isPlaying = media.isPlaying,
+                        isYoutubeActive = media.isActive,
+                        isScreenOffOrLocked = true,
+                        isPowerSaveActive = powerSave
+                    )
+                    AmbientVfxMode.LOCK_SCREEN -> AodVisualPolicy.shouldShowLockScreenVfx(
+                        settingEnabled = settingEnabled,
+                        backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+                        isPlaying = media.isPlaying,
+                        isMediaActive = media.isActive,
+                        isDeviceLocked = true,
+                        isPowerSaveActive = powerSave
+                    )
+                }
                 if (!shouldShow) return@safeRun
                 val intent = Intent(context, AodVisualActivity::class.java).apply {
+                    putExtra(EXTRA_MODE, mode.id)
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -99,34 +141,28 @@ class AodVisualActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        currentMode = AmbientVfxMode.fromId(intent.getStringExtra(EXTRA_MODE))
+        applyModeWindowFlags(currentMode)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        currentMode = AmbientVfxMode.fromId(intent?.getStringExtra(EXTRA_MODE))
         SafeUtils.safeRun("AodVisual") {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                setShowWhenLocked(true)
-            } else {
-                @Suppress("DEPRECATION")
-                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            applyModeWindowFlags(currentMode)
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_OFF)
             }
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            val pm = getSystemService(PowerManager::class.java)
-            val lp = window.attributes
-            lp.screenBrightness = AodVisualPolicy.resolveSafeBrightness(
-                isPowerSaveActive = pm?.isPowerSaveMode == true
-            )
-            window.attributes = lp
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-
             ContextCompat.registerReceiver(
                 this,
-                unlockReceiver,
-                IntentFilter(Intent.ACTION_USER_PRESENT),
+                lifecycleReceiver,
+                filter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
-            unlockReceiverRegistered = true
+            lifecycleReceiverRegistered = true
         }
 
         val initialStyle = AodVisualPolicy.pickRandomStyle(System.currentTimeMillis())
@@ -135,7 +171,7 @@ class AodVisualActivity : ComponentActivity() {
             val media by MediaPlaybackBridge.mediaInfo.collectAsStateWithLifecycle()
             LaunchedEffect(media.isPlaying, media.isActive) {
                 if (!media.isActive || !media.isPlaying) {
-                    delay(1200L)
+                    delay(1500L)
                     if (!MediaPlaybackBridge.mediaInfo.value.isPlaying) {
                         finish()
                     }
@@ -143,19 +179,57 @@ class AodVisualActivity : ComponentActivity() {
             }
             AodAmbientScreen(
                 style = initialStyle,
-                title = media.title.ifBlank { "YouTube Audio" },
+                mode = currentMode,
+                title = media.title.ifBlank { "Now Playing" },
                 artist = media.artist.ifBlank { "LumaBrowser" },
+                isPlaying = media.isPlaying,
+                onTogglePlayPause = {
+                    if (media.isPlaying) {
+                        MediaPlaybackBridge.onPauseCommand?.invoke()
+                    } else {
+                        MediaPlaybackBridge.onPlayCommand?.invoke()
+                    }
+                },
+                onNext = {
+                    MediaPlaybackBridge.onNextCommand?.invoke()
+                },
                 onDismiss = { finish() }
             )
         }
     }
 
+    private fun applyModeWindowFlags(mode: AmbientVfxMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
+        // Only AOD-style presentation softly keeps the screen active; LOCK_SCREEN never wakes or holds screen awake.
+        if (mode == AmbientVfxMode.AOD) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        val pm = getSystemService(PowerManager::class.java)
+        val lp = window.attributes
+        lp.screenBrightness = AodVisualPolicy.resolveSafeBrightness(
+            baseDim = if (mode == AmbientVfxMode.LOCK_SCREEN) 0.08f else AodVisualPolicy.BASE_DIM_BRIGHTNESS,
+            isPowerSaveActive = pm?.isPowerSaveMode == true
+        )
+        window.attributes = lp
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
     override fun onDestroy() {
-        if (unlockReceiverRegistered) {
+        if (lifecycleReceiverRegistered) {
             SafeUtils.safeRun("AodVisual") {
-                unregisterReceiver(unlockReceiver)
+                unregisterReceiver(lifecycleReceiver)
             }
-            unlockReceiverRegistered = false
+            lifecycleReceiverRegistered = false
         }
         super.onDestroy()
     }
@@ -164,8 +238,12 @@ class AodVisualActivity : ComponentActivity() {
 @Composable
 private fun AodAmbientScreen(
     style: AodVisualStyle,
+    mode: AmbientVfxMode,
     title: String,
     artist: String,
+    isPlaying: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
     onDismiss: () -> Unit
 ) {
     // Low-frequency tick (~12 fps) keeps battery draw very low on OLED displays.
@@ -189,13 +267,14 @@ private fun AodAmbientScreen(
                 interactionSource = remember { MutableInteractionSource() },
                 onClick = onDismiss
             )
-            .testTag("aod_visual_root")
+            .testTag(if (mode == AmbientVfxMode.LOCK_SCREEN) "lock_screen_vfx_root" else "aod_visual_root")
     ) {
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 30.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 26.dp)
                 .graphicsLayer {
                     translationX = shiftX
                     translationY = shiftY
@@ -205,21 +284,21 @@ private fun AodAmbientScreen(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(112.dp)
+                    .height(if (mode == AmbientVfxMode.LOCK_SCREEN) 128.dp else 112.dp)
             ) {
                 val w = size.width
                 val h = size.height
                 when (style) {
                     AodVisualStyle.STARS -> {
-                        for (i in 0 until 28) {
+                        for (i in 0 until 32) {
                             val fx = ((i * 73 + 17) % 100) / 100f
                             val fy = ((i * 41 + 11) % 100) / 100f
                             val drift = (sin(phase * 0.35f + i) * 0.015f)
-                            val twinkle = (0.20f + 0.28f * abs(sin(phase * 0.55f + i * 1.3f))).coerceIn(0.12f, 0.48f)
+                            val twinkle = (0.20f + 0.32f * abs(sin(phase * 0.55f + i * 1.3f))).coerceIn(0.12f, 0.52f)
                             drawCircle(
                                 color = if (i % 3 == 0) Color(0xFFB39DDB).copy(alpha = twinkle)
                                 else Color(0xFFDCE6FF).copy(alpha = twinkle),
-                                radius = if (i % 5 == 0) 2.6f else 1.5f,
+                                radius = if (i % 5 == 0) 2.8f else 1.6f,
                                 center = Offset(((fx + drift + 1f) % 1f) * w, fy * h)
                             )
                         }
@@ -229,28 +308,28 @@ private fun AodAmbientScreen(
                         val c2x = w * (0.68f + 0.07f * sin(phase * 0.18f + 1.8f))
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF7E57C2).copy(alpha = 0.24f), Color.Transparent),
+                                colors = listOf(Color(0xFF7E57C2).copy(alpha = 0.28f), Color.Transparent),
                                 center = Offset(c1x, h * 0.60f),
-                                radius = w * 0.36f
+                                radius = w * 0.38f
                             ),
                             center = Offset(c1x, h * 0.60f),
-                            radius = w * 0.36f
+                            radius = w * 0.38f
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFFEC407A).copy(alpha = 0.18f), Color.Transparent),
+                                colors = listOf(Color(0xFFEC407A).copy(alpha = 0.20f), Color.Transparent),
                                 center = Offset(c2x, h * 0.52f),
-                                radius = w * 0.30f
+                                radius = w * 0.32f
                             ),
                             center = Offset(c2x, h * 0.52f),
-                            radius = w * 0.30f
+                            radius = w * 0.32f
                         )
                     }
                     AodVisualStyle.WAVES -> {
                         val colors = listOf(
-                            Color(0xFF9575CD).copy(alpha = 0.30f),
-                            Color(0xFF64B5F6).copy(alpha = 0.24f),
-                            Color(0xFFF06292).copy(alpha = 0.18f)
+                            Color(0xFF9575CD).copy(alpha = 0.34f),
+                            Color(0xFF64B5F6).copy(alpha = 0.26f),
+                            Color(0xFFF06292).copy(alpha = 0.20f)
                         )
                         colors.forEachIndexed { idx, color ->
                             val path = Path()
@@ -264,7 +343,7 @@ private fun AodAmbientScreen(
                                 path.lineTo(x, baseY + sin(angle) * amp)
                                 x += 12f
                             }
-                            drawPath(path = path, color = color, style = Stroke(width = 2.2f))
+                            drawPath(path = path, color = color, style = Stroke(width = 2.4f))
                         }
                     }
                     AodVisualStyle.EQUALIZER -> {
@@ -273,11 +352,11 @@ private fun AodAmbientScreen(
                         val barW = gap * 0.9f
                         for (i in 0 until bars) {
                             val amp = (0.20f + 0.65f * abs(sin(phase * 0.95f + i * 0.55f)))
-                            val barH = (h * 0.62f * amp).coerceAtLeast(8f)
+                            val barH = (h * 0.64f * amp).coerceAtLeast(8f)
                             val x = gap * 0.5f + i * (gap * 2f)
                             val tint = if (i % 2 == 0) Color(0xFFB39DDB) else Color(0xFFF48FB1)
                             drawRoundRect(
-                                color = tint.copy(alpha = 0.36f),
+                                color = tint.copy(alpha = 0.38f),
                                 topLeft = Offset(x, h - barH - 8f),
                                 size = Size(barW, barH),
                                 cornerRadius = CornerRadius(barW / 2f, barW / 2f)
@@ -289,15 +368,56 @@ private fun AodAmbientScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = title,
-                color = Color(0xFFE0D7F5).copy(alpha = 0.46f),
+                color = Color(0xFFE0D7F5).copy(alpha = 0.56f),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (mode == AmbientVfxMode.LOCK_SCREEN) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .border(1.dp, Color(0xFF9C7CF4).copy(alpha = 0.35f), CircleShape)
+                            .testTag("lock_screen_vfx_play_pause")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause playback" else "Resume playback",
+                            tint = Color(0xFFE0D7F5).copy(alpha = 0.68f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onNext,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .border(1.dp, Color(0xFF9C7CF4).copy(alpha = 0.35f), CircleShape)
+                            .testTag("lock_screen_vfx_next")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next track",
+                            tint = Color(0xFFE0D7F5).copy(alpha = 0.68f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             Text(
-                text = "$artist · ${style.label} · tap to dismiss",
-                color = Color(0xFFB8AED4).copy(alpha = 0.34f),
+                text = if (mode == AmbientVfxMode.LOCK_SCREEN) {
+                    "$artist · ${style.label} · unlock normally or tap to hide"
+                } else {
+                    "$artist · ${style.label} · tap to dismiss"
+                },
+                color = Color(0xFFB8AED4).copy(alpha = 0.38f),
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

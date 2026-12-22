@@ -53,9 +53,20 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.Lock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -749,6 +760,7 @@ internal fun MediaDownloadsSettingsPage(
     onSetBackgroundCrossfade: (Boolean) -> Unit,
     onSetBackgroundCrossfadeSeconds: (Int) -> Unit,
     onSetAodAudioVisualEnabled: (Boolean) -> Unit,
+    onSetLockScreenVfxEnabled: (Boolean) -> Unit,
     onSetPreferMaxAudioQuality: (Boolean) -> Unit,
     onSetAudioEqEnabled: (Boolean) -> Unit,
     onSelectAudioEqPreset: (AudioEqPreset) -> Unit,
@@ -763,18 +775,32 @@ internal fun MediaDownloadsSettingsPage(
             "background_play" -> 1
             "crossfade" -> 2
             "aod_vfx" -> 3
-            "audio_quality" -> 5
-            "download_manager" -> 7
-            "download_location" -> 9
+            "lock_screen_vfx" -> 4
+            "audio_quality" -> 6
+            "download_manager" -> 8
+            "download_location" -> 10
             else -> null
         }
         if (index != null) listState.animateScrollToItem(index)
     }
 
     val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isPowerSave = remember(ctx) {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         pm?.isPowerSaveMode == true
+    }
+    var canUseFullScreenIntent by remember(ctx) {
+        mutableStateOf(com.example.media.MediaPlaybackBridge.canUseFullScreenIntent(ctx))
+    }
+    DisposableEffect(lifecycleOwner, ctx) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canUseFullScreenIntent = com.example.media.MediaPlaybackBridge.canUseFullScreenIntent(ctx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val aodCapable = remember { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 }
     val normalizedBands = remember(settings.audioEqBandLevelsDb) {
@@ -861,20 +887,66 @@ internal fun MediaDownloadsSettingsPage(
             ) {
                 SettingsToggleRow(
                     icon = Icons.Rounded.BrightnessLow,
-                    title = "AOD VFX lock-screen visual",
+                    title = "AOD-style VFX visual",
                     description = if (settings.backgroundPlayEnabled) {
                         AodVisualPolicy.platformSupportSummary(
                             aodAvailable = aodCapable,
                             powerSaveActive = isPowerSave
                         )
                     } else {
-                        "Enable Background playback above to show lock-screen visuals."
+                        "Enable Background playback above to show AOD-style visuals."
                     },
                     checked = settings.aodAudioVisualEnabled,
                     enabled = settings.backgroundPlayEnabled,
                     switchTag = "aod_visual_switch",
                     onCheckedChange = onSetAodAudioVisualEnabled
                 )
+            }
+        }
+        item(key = "lock_screen_vfx") {
+            SettingsCardContainer(
+                highlighted = highlightItemId == "lock_screen_vfx",
+                tag = "settings_item_lock_screen_vfx"
+            ) {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Lock,
+                    title = "Lock screen YouTube VFX",
+                    description = if (settings.backgroundPlayEnabled) {
+                        AodVisualPolicy.lockScreenSupportSummary(
+                            fullScreenIntentAllowed = canUseFullScreenIntent,
+                            powerSaveActive = isPowerSave
+                        )
+                    } else {
+                        "Enable Background playback above to show lock screen VFX when YouTube plays."
+                    },
+                    checked = settings.lockScreenVfxEnabled,
+                    enabled = settings.backgroundPlayEnabled,
+                    switchTag = "lock_screen_vfx_switch",
+                    onCheckedChange = onSetLockScreenVfxEnabled
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    settings.backgroundPlayEnabled &&
+                    settings.lockScreenVfxEnabled &&
+                    !canUseFullScreenIntent
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                    Uri.parse("package:${ctx.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                ctx.startActivity(intent)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("grant_fullscreen_intent_button")
+                    ) {
+                        Text("Allow full-screen lock display")
+                    }
+                }
             }
         }
 

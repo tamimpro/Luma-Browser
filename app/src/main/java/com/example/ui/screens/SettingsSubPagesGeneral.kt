@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.core.BrowserSettings
+import com.example.core.DarkWebsitePolicy
 import com.example.core.LumaThemeMode
 import com.example.core.SearchEngine
 import com.example.core.SettingsCatalog
@@ -389,12 +391,21 @@ internal fun AppearanceSettingsPage(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Uses each site's native dark mode with no forced darkening. Override any site from the lock icon menu.",
+                            text = DarkWebsitePolicy.settingsModeDescription(
+                                themeMode = settings.themeMode,
+                                isSystemDark = isSystemInDarkTheme(),
+                                privacyLevel = settings.privacyLevel
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
                         )
                     }
-                    SettingsValueBadge("Native")
+                    SettingsValueBadge(
+                        DarkWebsitePolicy.settingsModeBadge(
+                            themeMode = settings.themeMode,
+                            isSystemDark = isSystemInDarkTheme()
+                        )
+                    )
                 }
                 if (siteDarkOverrides.isNotEmpty()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))

@@ -1698,6 +1698,7 @@ private fun LumaBrowserRoot(
                             onSetAudioLoudnessGainMb = { mb -> viewModel.setAudioLoudnessGainMb(mb) },
                             onSetSpatialAudioEnabled = { enabled -> viewModel.setSpatialAudioEnabled(enabled) },
                             onSetAodAudioVisualEnabled = { enabled -> viewModel.setAodAudioVisualEnabled(enabled) },
+                            onSetLockScreenVfxEnabled = { enabled -> viewModel.setLockScreenVfxEnabled(enabled) },
                             onResetThemeDefaults = { viewModel.resetThemeDefaults() },
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
@@ -1839,6 +1840,10 @@ private fun LumaBrowserRoot(
     // Sheets & Dialogs
     if (showShieldDialog) {
         val currentRule = activeTab?.takeIf { it.hasCommittedPage }?.let { viewModel.siteRuleForUrl(it.url) }
+        val darkStatusMap by GeckoEngineManager.siteDarkStatusByHost.collectAsStateWithLifecycle()
+        val currentDarkStatus = activeTab?.takeIf { it.hasCommittedPage }?.let {
+            darkStatusMap[com.example.core.DarkWebsitePolicy.canonicalHostKey(it.url)]
+        }
         SiteShieldDialog(
             tab = activeTab,
             settings = settings,
@@ -1850,6 +1855,7 @@ private fun LumaBrowserRoot(
             onSetSiteDarkMode = { host, mode ->
                 viewModel.setSiteDarkMode(host, mode)
             },
+            siteDarkStatus = currentDarkStatus,
             onDismiss = { showShieldDialog = false },
             onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) }
         )

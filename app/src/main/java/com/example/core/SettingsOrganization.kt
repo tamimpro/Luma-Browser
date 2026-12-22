@@ -287,6 +287,14 @@ object SettingsCatalog {
             keywords = listOf("aod", "vfx", "lock", "always on", "ambient", "visual", "screen off", "waveform")
         ),
         SettingsItemMeta(
+            id = "lock_screen_vfx",
+            group = SettingsGroup.MEDIA_DOWNLOADS,
+            section = SettingsSection.MEDIA_PLAYBACK,
+            title = "Lock screen VFX",
+            description = "Shows dim ambient VFX over the lock screen during background YouTube play.",
+            keywords = listOf("lock", "lock screen", "vfx", "ambient", "youtube", "background", "stars", "nebula", "waves", "equalizer")
+        ),
+        SettingsItemMeta(
             id = "audio_quality",
             group = SettingsGroup.MEDIA_DOWNLOADS,
             section = SettingsSection.MEDIA_AUDIO,

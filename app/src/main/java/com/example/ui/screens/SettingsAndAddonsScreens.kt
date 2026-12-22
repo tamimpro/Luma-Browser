@@ -58,7 +58,9 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Https
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
@@ -116,6 +118,7 @@ import com.example.core.AudioCapabilities
 import com.example.core.AudioEqPreset
 import com.example.core.AudioQualityPolicy
 import com.example.core.BrowserSettings
+import com.example.core.DarkWebsitePolicy
 import com.example.core.DefaultBrowserHelper
 import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
@@ -187,6 +190,7 @@ fun SettingsScreen(
     onSetAudioLoudnessGainMb: (Int) -> Unit = {},
     onSetSpatialAudioEnabled: (Boolean) -> Unit = {},
     onSetAodAudioVisualEnabled: (Boolean) -> Unit = {},
+    onSetLockScreenVfxEnabled: (Boolean) -> Unit = {},
     onResetThemeDefaults: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenAddons: () -> Unit,
@@ -329,8 +333,10 @@ fun SettingsScreen(
         merged.entries.toList()
     }
 
+    val systemDarkForBadge = isSystemInDarkTheme()
     val currentValues = remember(
         settings,
+        systemDarkForBadge,
         sitePermissions.size,
         siteSettings.size,
         siteDarkOverrides.size,
@@ -344,7 +350,11 @@ fun SettingsScreen(
             "confirm_before_exit" to if (settings.confirmBeforeExit) "ON" else "OFF",
             "firefox_addons" to "Extensions",
             "theme_picker" to settings.themeMode.displayName,
-            "site_dark_mode" to if (siteDarkOverrides.isEmpty()) "Native dark" else "${siteDarkOverrides.size} overrides",
+            "site_dark_mode" to if (siteDarkOverrides.isEmpty()) {
+                DarkWebsitePolicy.settingsModeBadge(settings.themeMode, isSystemDark = systemDarkForBadge)
+            } else {
+                "${siteDarkOverrides.size} overrides"
+            },
             "text_size" to "$clampedZoom%",
             "toolbar_url_bar" to SettingsCatalog.TOOLBAR_BEHAVIOR_DISPLAY,
             "reset_theme_defaults" to "Nebula",
@@ -360,6 +370,7 @@ fun SettingsScreen(
             "crossfade" to if (settings.backgroundCrossfadeEnabled) "${settings.backgroundCrossfadeSeconds}s" else "OFF",
             "audio_quality" to if (settings.audioEqEnabled) settings.audioEqPreset.label else if (settings.preferMaxAudioQuality) "Max" else "Standard",
             "aod_vfx" to if (settings.aodAudioVisualEnabled) "ON" else "OFF",
+            "lock_screen_vfx" to if (settings.lockScreenVfxEnabled) "ON" else "OFF",
             "download_manager" to "Open downloads",
             "download_location" to SettingsCatalog.DOWNLOAD_LOCATION_DISPLAY,
             "check_updates" to updateValueText,
@@ -415,6 +426,7 @@ fun SettingsScreen(
             "background_play" -> Icons.Rounded.PlayCircleOutline
             "crossfade" -> Icons.Rounded.RadioButtonChecked
             "aod_vfx" -> Icons.Rounded.BrightnessLow
+            "lock_screen_vfx" -> Icons.Rounded.Lock
             "audio_quality" -> Icons.Rounded.GraphicEq
             "download_manager" -> Icons.Rounded.Download
             "download_location" -> Icons.Rounded.Folder
@@ -734,6 +746,7 @@ fun SettingsScreen(
                                 onSetBackgroundCrossfade = onSetBackgroundCrossfade,
                                 onSetBackgroundCrossfadeSeconds = onSetBackgroundCrossfadeSeconds,
                                 onSetAodAudioVisualEnabled = onSetAodAudioVisualEnabled,
+                                onSetLockScreenVfxEnabled = onSetLockScreenVfxEnabled,
                                 onSetPreferMaxAudioQuality = onSetPreferMaxAudioQuality,
                                 onSetAudioEqEnabled = onSetAudioEqEnabled,
                                 onSelectAudioEqPreset = onSelectAudioEqPreset,

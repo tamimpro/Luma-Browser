@@ -1,5 +1,6 @@
 package com.example.media
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -19,10 +20,13 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.core.AmbientVfxMode
+import com.example.core.AodVisualPolicy
 import com.example.core.SafeUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,16 +46,33 @@ data class ActiveMediaInfo(
 )
 
 /**
- * Coordinates GeckoView MediaSession events with the foreground MediaPlaybackService.
+ * Coordinates GeckoView MediaSession events with the foreground MediaPlaybackService
+ * and optional lock-screen / AOD-style ambient VFX presentations.
  */
 object MediaPlaybackBridge {
     private val _mediaInfo = MutableStateFlow(ActiveMediaInfo())
     val mediaInfo: StateFlow<ActiveMediaInfo> = _mediaInfo.asStateFlow()
 
+    @Volatile
+    var backgroundPlayEnabled: Boolean = true
+    @Volatile
+    var aodVfxEnabled: Boolean = true
+    @Volatile
+    var lockScreenVfxEnabled: Boolean = true
+
     var onPlayCommand: (() -> Unit)? = null
     var onPauseCommand: (() -> Unit)? = null
     var onStopCommand: (() -> Unit)? = null
+    var onNextCommand: (() -> Unit)? = null
     var onSeekToCommand: ((Double) -> Unit)? = null
+
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        return SafeUtils.safeCall("MediaPlaybackBridge", false) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.canUseFullScreenIntent() == true
+        }
+    }
 
     fun updateMedia(info: ActiveMediaInfo) {
         _mediaInfo.value = info
@@ -87,6 +108,7 @@ class MediaPlaybackService : Service() {
         const val ACTION_UPDATE = "com.example.media.UPDATE"
         const val ACTION_PLAY = "com.example.media.PLAY"
         const val ACTION_PAUSE = "com.example.media.PAUSE"
+        const val ACTION_NEXT = "com.example.media.NEXT"
         const val ACTION_STOP = "com.example.media.STOP"
     }
 
@@ -95,12 +117,43 @@ class MediaPlaybackService : Service() {
     private var focusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
     private var noisyReceiverRegistered = false
+    private var screenReceiverRegistered = false
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
                 SafeUtils.safeRun("MediaService") {
                     MediaPlaybackBridge.onPauseCommand?.invoke()
+                }
+            }
+        }
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_ON) {
+                SafeUtils.safeRun("MediaService") {
+                    val km = getSystemService(KeyguardManager::class.java)
+                    val pm = getSystemService(PowerManager::class.java)
+                    val media = MediaPlaybackBridge.mediaInfo.value
+                    val isLocked = km?.isKeyguardLocked == true
+                    val powerSave = pm?.isPowerSaveMode == true
+                    val shouldShow = AodVisualPolicy.shouldShowLockScreenVfx(
+                        settingEnabled = MediaPlaybackBridge.lockScreenVfxEnabled,
+                        backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+                        isPlaying = media.isPlaying,
+                        isMediaActive = media.isActive,
+                        isDeviceLocked = isLocked,
+                        isPowerSaveActive = powerSave
+                    )
+                    if (shouldShow && MediaPlaybackBridge.canUseFullScreenIntent(this@MediaPlaybackService)) {
+                        AodVisualActivity.launchIfAllowed(
+                            context = this@MediaPlaybackService,
+                            mode = AmbientVfxMode.LOCK_SCREEN,
+                            settingEnabled = MediaPlaybackBridge.lockScreenVfxEnabled
+                        )
+                    }
                 }
             }
         }
@@ -135,6 +188,18 @@ class MediaPlaybackService : Service() {
                 noisyReceiverRegistered = true
             }
         }
+        if (!screenReceiverRegistered) {
+            SafeUtils.safeRun("MediaService") {
+                val filter = IntentFilter(Intent.ACTION_SCREEN_ON)
+                ContextCompat.registerReceiver(
+                    this,
+                    screenReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                screenReceiverRegistered = true
+            }
+        }
         mediaSession = MediaSession(this, "LumaMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
@@ -144,6 +209,10 @@ class MediaPlaybackService : Service() {
 
                 override fun onPause() {
                     SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
+                }
+
+                override fun onSkipToNext() {
+                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
                 }
 
                 override fun onSeekTo(pos: Long) {
@@ -181,6 +250,10 @@ class MediaPlaybackService : Service() {
                                 onPause()
                                 return true
                             }
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                                onSkipToNext()
+                                return true
+                            }
                             KeyEvent.KEYCODE_MEDIA_STOP -> {
                                 onStop()
                                 return true
@@ -202,6 +275,9 @@ class MediaPlaybackService : Service() {
             }
             ACTION_PAUSE -> {
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
+            }
+            ACTION_NEXT -> {
+                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
             }
             ACTION_STOP -> {
                 abandonAudioFocus()
@@ -232,7 +308,8 @@ class MediaPlaybackService : Service() {
             val session = mediaSession ?: return@safeRun
             val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
             var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
+                PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
+                PlaybackState.ACTION_STOP
             if (info.canSeek) {
                 actions = actions or PlaybackState.ACTION_SEEK_TO
             }
@@ -245,7 +322,7 @@ class MediaPlaybackService : Service() {
             )
             session.setMetadata(
                 MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, info.title.ifBlank { "Playing Media" })
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, info.title.ifBlank { "Now Playing" })
                     .putString(MediaMetadata.METADATA_KEY_ARTIST, info.artist.ifBlank { "LumaBrowser" })
                     .apply {
                         if (info.durationMs > 0L) {
@@ -297,6 +374,18 @@ class MediaPlaybackService : Service() {
             Notification.Action.Builder(android.R.drawable.ic_media_play, "Play", playPi).build()
         }
 
+        val nextPi = PendingIntent.getService(
+            this,
+            4,
+            Intent(this, MediaPlaybackService::class.java).setAction(ACTION_NEXT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val nextAction = Notification.Action.Builder(
+            android.R.drawable.ic_media_next,
+            "Next",
+            nextPi
+        ).build()
+
         val stopPi = PendingIntent.getService(
             this,
             3,
@@ -310,19 +399,21 @@ class MediaPlaybackService : Service() {
         ).build()
 
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle(info.title.ifBlank { "Playing Media" })
+            .setContentTitle(info.title.ifBlank { "Now Playing" })
             .setContentText(info.artist.ifBlank { "LumaBrowser" })
             .setSmallIcon(R.drawable.ic_stat_luma)
             .setLargeIcon(info.artwork)
             .setContentIntent(openIntent)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(info.isPlaying)
             .setOnlyAlertOnce(true)
             .addAction(playPauseAction)
+            .addAction(nextAction)
             .addAction(stopAction)
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(0, 1)
+                    .setShowActionsInCompactView(0, 1, 2)
             )
             .build()
     }
@@ -365,6 +456,7 @@ class MediaPlaybackService : Service() {
         ).apply {
             description = "Controls for background audio and video playback"
             setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         manager.createNotificationChannel(channel)
     }
@@ -375,6 +467,12 @@ class MediaPlaybackService : Service() {
                 unregisterReceiver(becomingNoisyReceiver)
             }
             noisyReceiverRegistered = false
+        }
+        if (screenReceiverRegistered) {
+            SafeUtils.safeRun("MediaService") {
+                unregisterReceiver(screenReceiver)
+            }
+            screenReceiverRegistered = false
         }
         abandonAudioFocus()
         SafeUtils.safeRun("MediaService") {

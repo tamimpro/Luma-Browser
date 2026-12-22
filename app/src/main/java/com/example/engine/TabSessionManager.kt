@@ -290,6 +290,12 @@ class TabSessionManager(
         MediaPlaybackBridge.onStopCommand = {
             mainHandler.post { SafeUtils.safeRun("TabSessionManager") { mediaSession.stop() } }
         }
+        MediaPlaybackBridge.onNextCommand = {
+            val activeId = MediaPlaybackBridge.mediaInfo.value.tabId
+            if (activeId.isNotBlank()) {
+                mainHandler.post { mediaNextTrack(activeId) }
+            }
+        }
         MediaPlaybackBridge.onSeekToCommand = { positionSec ->
             val targetSec = positionSec.coerceAtLeast(0.0)
             mainHandler.post {
@@ -605,6 +611,7 @@ class TabSessionManager(
             MediaPlaybackBridge.onPlayCommand = null
             MediaPlaybackBridge.onPauseCommand = null
             MediaPlaybackBridge.onStopCommand = null
+            MediaPlaybackBridge.onNextCommand = null
             MediaPlaybackBridge.onSeekToCommand = null
             MediaPlaybackBridge.stopService(context)
         }

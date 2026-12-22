@@ -62,6 +62,7 @@ class Round19SettingsAndUpdateTest {
                 "crossfade",
                 "audio_quality",
                 "aod_vfx",
+                "lock_screen_vfx",
                 "download_manager",
                 "download_location"
             ),
@@ -143,8 +144,8 @@ class Round19SettingsAndUpdateTest {
         val gradleFile = projectFile("app/build.gradle.kts")
         assertTrue("Expected app/build.gradle.kts to exist", gradleFile.exists())
         val gradleText = gradleFile.readText()
-        assertTrue(gradleText.contains("versionCode = 24"))
-        assertTrue(gradleText.contains("versionName = \"1.1.22\""))
+        assertTrue(gradleText.contains("versionCode = 25"))
+        assertTrue(gradleText.contains("versionName = \"1.1.23\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
 
         assertEquals(

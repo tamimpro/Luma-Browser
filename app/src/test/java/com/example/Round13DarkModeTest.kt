@@ -10,10 +10,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure JVM tests for website dark-mode policy (updated for v1.1.22 AMOLED website dark theme):
- * - Per-site options are Auto / Native / Off with safe legacy "forced" -> AUTO migration.
- * - Under dark browser themes, AUTO resolves to NATIVE for native-dark sites and SMART_AMOLED for light sites.
- * - Light browser themes and per-site OFF keep sites in their original light appearance.
+ * Pure JVM tests for website dark-mode policy (updated for v1.1.23):
+ * - Per-site options are Auto / Native dark / AMOLED remap / Original with legacy "forced" -> AUTO migration.
+ * - Under dark browser themes, AUTO resolves to NATIVE for native-dark sites, ORIGINAL_FALLBACK when
+ *   the contrast safety gate flagged the site unsafe, and SMART_AMOLED otherwise.
+ * - Light browser themes and per-site Original (OFF) keep sites untouched.
  */
 class Round13DarkModeTest {
 
@@ -75,11 +76,16 @@ class Round13DarkModeTest {
     @Test
     fun resolveEffectiveModeSupportsSmartAmoledAndNativeWithoutLightThemeChanges() {
         assertEquals(
-            setOf(SiteDarkMode.AUTO, SiteDarkMode.NATIVE, SiteDarkMode.OFF),
+            setOf(SiteDarkMode.AUTO, SiteDarkMode.NATIVE, SiteDarkMode.AMOLED, SiteDarkMode.OFF),
             SiteDarkMode.entries.toSet()
         )
         assertEquals(
-            setOf(ResolvedSiteDarkMode.OFF, ResolvedSiteDarkMode.NATIVE, ResolvedSiteDarkMode.SMART_AMOLED),
+            setOf(
+                ResolvedSiteDarkMode.OFF,
+                ResolvedSiteDarkMode.NATIVE,
+                ResolvedSiteDarkMode.SMART_AMOLED,
+                ResolvedSiteDarkMode.ORIGINAL_FALLBACK
+            ),
             ResolvedSiteDarkMode.entries.toSet()
         )
 

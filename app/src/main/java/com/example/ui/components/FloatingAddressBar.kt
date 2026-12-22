@@ -106,6 +106,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -300,7 +302,7 @@ fun FloatingAddressBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = LumaSpace.sm, end = LumaSpace.sm, top = 4.dp, bottom = 2.dp),
+                .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Suggestions list above the address bar when editing
@@ -411,18 +413,18 @@ fun FloatingAddressBar(
                         modifier = Modifier
                             .widthIn(max = 620.dp)
                             .fillMaxWidth()
-                            .padding(bottom = 6.dp)
+                            .padding(bottom = 2.dp)
                     )
                 }
             }
 
-            // One-Row Floating Address Capsule:
+            // One-Row Bottom Address Capsule:
             // [Home] [Shield + Address Field + Reload/Stop] [Tab Count] [Menu]
             Surface(
                 shape = RoundedCornerShape(capsuleCornerRadius),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = if (addressBarState.isEditing) 8.dp else 6.dp,
-                shadowElevation = if (addressBarState.isEditing) 10.dp else 8.dp,
+                tonalElevation = if (addressBarState.isEditing) 6.dp else 3.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .widthIn(max = 620.dp)
                     .fillMaxWidth()
@@ -500,8 +502,8 @@ fun FloatingAddressBar(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .defaultMinSize(minHeight = 52.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!addressBarState.isEditing && tab != null && !tab.isHomepage) {
@@ -872,18 +874,9 @@ private fun TabGroupStrip(
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val slotStepPx = with(density) { 108.dp.toPx() }
+    val slotStepPx = with(density) { 48.dp.toPx() }
 
-    // Brief subtle scale pulse when tab count or color changes
-    val chipPulse = remember { Animatable(1f) }
-    LaunchedEffect(groupTabs.size, group.color) {
-        if (!reducedMotion) {
-            chipPulse.animateTo(1.07f, tween(110))
-            chipPulse.animateTo(1f, LumaMotion.springCard(false))
-        }
-    }
-
-    // Auto-scroll strip to keep active tab visible
+    // Auto-scroll strip to keep active favicon chip visible
     LaunchedEffect(activeTabId, groupTabs.size) {
         val activeIdx = groupTabs.indexOfFirst { it.id == activeTabId }
         if (activeIdx >= 0) {
@@ -896,34 +889,31 @@ private fun TabGroupStrip(
     var draggingTabId by remember { mutableStateOf<String?>(null) }
     var dragAccumulatedPx by remember { mutableFloatStateOf(0f) }
 
+    // Compact Chrome Android-style favicon-only group strip: no domain text, no title text, no count badge.
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        shadowElevation = 4.dp,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        tonalElevation = 2.dp,
+        shadowElevation = 0.dp,
         modifier = modifier.border(
             1.dp,
-            groupColor.copy(alpha = 0.45f),
-            RoundedCornerShape(22.dp)
+            groupColor.copy(alpha = 0.42f),
+            RoundedCornerShape(18.dp)
         )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .heightIn(min = 48.dp)
+                .padding(start = 6.dp, end = 2.dp, top = 0.dp, bottom = 0.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Colored group chip (tap = Tab Switcher focused on group, long-press = edit/ungroup)
-            Row(
+            // Subtle group color identity dot (no visible text or count). Tap opens group in switcher, long-press edits group.
+            Box(
                 modifier = Modifier
-                    .graphicsLayer {
-                        scaleX = chipPulse.value
-                        scaleY = chipPulse.value
-                    }
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(groupColor.copy(alpha = 0.16f))
-                    .border(1.dp, groupColor.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .minimumInteractiveComponentSize()
+                    .size(20.dp)
+                    .clip(CircleShape)
                     .combinedClickable(
                         onClick = onTapGroupChip,
                         onLongClick = {
@@ -931,9 +921,11 @@ private fun TabGroupStrip(
                             onLongPressGroupChip()
                         }
                     )
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .testTag("group_strip_chip"),
-                verticalAlignment = Alignment.CenterVertically
+                    .semantics {
+                        contentDescription = "Tab group ${group.name}"
+                    }
+                    .testTag("group_strip_dot"),
+                contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
@@ -941,40 +933,13 @@ private fun TabGroupStrip(
                         .clip(CircleShape)
                         .background(groupColor)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = group.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 84.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(groupColor)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    val onGroupColor = if (groupColor.luminance() > 0.45f) Color(0xFF070B16) else Color.White
-                    Text(
-                        text = groupTabs.size.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onGroupColor,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
-
-            // Horizontal scrollable group tab pills
+            // Horizontal scrollable compact favicon-only chips
             LazyRow(
                 state = listState,
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 itemsIndexed(groupTabs, key = { _, item -> item.id }) { idx, pillTab ->
@@ -982,61 +947,53 @@ private fun TabGroupStrip(
                     val isPreview = idx == previewIndex && !isActive
                     val isDragging = draggingTabId == pillTab.id
                     var menuOpen by remember(pillTab.id) { mutableStateOf(false) }
-                    var isClosing by remember(pillTab.id) { mutableStateOf(false) }
-                    val pillScope = rememberCoroutineScope()
 
                     val bgColor by animateColorAsState(
                         targetValue = when {
-                            isActive -> groupColor
-                            isPreview -> groupColor.copy(alpha = 0.28f)
-                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                            isActive -> groupColor.copy(alpha = 0.24f)
+                            isPreview -> groupColor.copy(alpha = 0.16f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f)
                         },
-                        animationSpec = LumaMotion.spec(reducedMotion, 160),
-                        label = "pillBg"
+                        animationSpec = LumaMotion.spec(reducedMotion, 150),
+                        label = "faviconChipBg"
                     )
-                    val fgColor = if (isActive) {
-                        if (groupColor.luminance() > 0.45f) Color(0xFF070B16) else Color.White
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                    val liftScale by animateFloatAsState(
+                    val borderColor by animateColorAsState(
                         targetValue = when {
-                            isClosing -> 0.82f
-                            isDragging -> 1.07f
+                            isActive || isDragging -> groupColor
+                            isPreview -> groupColor.copy(alpha = 0.6f)
+                            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                        },
+                        animationSpec = LumaMotion.spec(reducedMotion, 150),
+                        label = "faviconChipBorder"
+                    )
+                    val chipScale by animateFloatAsState(
+                        targetValue = when {
+                            isDragging -> 1.12f
+                            isActive -> 1.04f
                             else -> 1f
                         },
-                        animationSpec = if (isClosing) {
-                            LumaMotion.spec(reducedMotion, 130)
-                        } else {
-                            LumaMotion.springCard(reducedMotion)
-                        },
-                        label = "pillLift"
+                        animationSpec = LumaMotion.springCard(reducedMotion),
+                        label = "faviconChipScale"
                     )
-                    val closingAlpha by animateFloatAsState(
-                        targetValue = if (isClosing) 0f else 1f,
-                        animationSpec = LumaMotion.spec(reducedMotion, 130),
-                        label = "pillClosingAlpha"
-                    )
+                    val accessibilityLabel = if (pillTab.isHomepage) {
+                        if (isActive) "Active tab: Home" else "Home tab"
+                    } else {
+                        val base = pillTab.title.ifBlank { pillTab.host.ifBlank { "Tab" } }
+                        if (isActive) "Active tab: $base" else base
+                    }
 
                     Box {
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .animateItem(placementSpec = LumaMotion.springSnappy(reducedMotion))
+                                .minimumInteractiveComponentSize()
+                                .size(38.dp)
                                 .graphicsLayer {
-                                    scaleX = liftScale
-                                    scaleY = liftScale
-                                    alpha = closingAlpha
+                                    scaleX = chipScale
+                                    scaleY = chipScale
                                 }
-                                .height(36.dp)
-                                .widthIn(min = 76.dp, max = 140.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(bgColor)
-                                .border(
-                                    width = if (isActive || isDragging) 1.5.dp else 1.dp,
-                                    color = if (isActive || isDragging) groupColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .clickable(enabled = !isClosing) { onSelectTab(pillTab.id) }
+                                .clip(CircleShape)
+                                .clickable { onSelectTab(pillTab.id) }
                                 .pointerInput(pillTab.id, groupTabs) {
                                     var totalMoved = 0f
                                     detectDragGesturesAfterLongPress(
@@ -1078,54 +1035,39 @@ private fun TabGroupStrip(
                                         }
                                     )
                                 }
-                                .padding(start = 8.dp, end = 4.dp)
-                                .testTag("group_strip_pill_${pillTab.id}"),
-                            verticalAlignment = Alignment.CenterVertically
+                                .semantics {
+                                    contentDescription = accessibilityLabel
+                                }
+                                .testTag("group_strip_favicon_${pillTab.id}"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            SiteFavicon(
-                                url = pillTab.url,
-                                title = pillTab.title,
-                                size = 15.dp,
-                                cornerRadius = 4.dp
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            val label = if (pillTab.isHomepage) {
-                                "Home"
-                            } else {
-                                pillTab.title.ifBlank { pillTab.host }
-                            }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                color = fgColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = !isClosing) {
-                                        if (!isClosing) {
-                                            isClosing = true
-                                            pillScope.launch {
-                                                if (!reducedMotion) delay(135)
-                                                onCloseTab(pillTab.id)
-                                            }
-                                        }
-                                    }
-                                    .testTag("group_strip_close_${pillTab.id}"),
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(bgColor)
+                                    .border(
+                                        width = if (isActive || isDragging) 2.dp else 1.dp,
+                                        color = borderColor,
+                                        shape = RoundedCornerShape(11.dp)
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close ${label}",
-                                    tint = fgColor.copy(alpha = 0.82f),
-                                    modifier = Modifier.size(13.dp)
-                                )
+                                if (pillTab.isHomepage) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Home,
+                                        contentDescription = null,
+                                        tint = if (isActive) groupColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    SiteFavicon(
+                                        url = pillTab.url,
+                                        title = pillTab.title,
+                                        size = 20.dp,
+                                        cornerRadius = 5.dp
+                                    )
+                                }
                             }
                         }
 
@@ -1172,14 +1114,10 @@ private fun TabGroupStrip(
                 }
             }
 
-            Spacer(modifier = Modifier.width(4.dp))
-
-            // '+' button opens blank tab inside the group without popping keyboard
+            // Compact '+' button opens a new blank tab inside the group without popping keyboard
             IconButton(
                 onClick = onAddTabInGroup,
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("group_strip_add_button")
+                modifier = Modifier.testTag("group_strip_add_button")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,

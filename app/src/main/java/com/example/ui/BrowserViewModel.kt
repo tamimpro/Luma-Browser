@@ -522,6 +522,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 GeckoEngineManager.applySettingsLive(latest)
                 com.example.media.AudioOutputController.applySettings(app, latest)
+                com.example.media.MediaPlaybackBridge.backgroundPlayEnabled = latest.backgroundPlayEnabled
+                com.example.media.MediaPlaybackBridge.aodVfxEnabled = latest.aodAudioVisualEnabled
+                com.example.media.MediaPlaybackBridge.lockScreenVfxEnabled = latest.lockScreenVfxEnabled
                 // Warm up primary + backup DoH endpoints early without blocking homepage rendering.
                 GeckoEngineManager.warmUpSecureDnsAsync(latest)
                 _clusterState.value.tabs
@@ -2000,7 +2003,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setAodAudioVisualEnabled(enabled: Boolean) {
         val next = _settings.value.copy(aodAudioVisualEnabled = enabled)
         _settings.value = next
+        com.example.media.MediaPlaybackBridge.aodVfxEnabled = enabled
         viewModelScope.launch { settingsStore.setAodAudioVisualEnabled(enabled) }
+    }
+
+    fun setLockScreenVfxEnabled(enabled: Boolean) {
+        val next = _settings.value.copy(lockScreenVfxEnabled = enabled)
+        _settings.value = next
+        com.example.media.MediaPlaybackBridge.lockScreenVfxEnabled = enabled
+        viewModelScope.launch { settingsStore.setLockScreenVfxEnabled(enabled) }
     }
 
     fun resetThemeDefaults() {
@@ -2019,6 +2030,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setBackgroundPlayEnabled(enabled: Boolean) {
         val next = _settings.value.copy(backgroundPlayEnabled = enabled)
         _settings.value = next
+        com.example.media.MediaPlaybackBridge.backgroundPlayEnabled = enabled
         GeckoEngineManager.applySettingsLive(next)
         if (!enabled) {
             GeckoEngineManager.cancelCrossfade("background_play_disabled")
@@ -2412,7 +2424,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isPowerSaveActive = pm?.isPowerSaveMode == true
         )
         if (shouldShowAod) {
-            com.example.media.AodVisualActivity.launchIfAllowed(app)
+            com.example.media.AodVisualActivity.launchIfAllowed(
+                context = app,
+                mode = com.example.core.AmbientVfxMode.AOD,
+                settingEnabled = _settings.value.aodAudioVisualEnabled
+            )
         }
     }
 

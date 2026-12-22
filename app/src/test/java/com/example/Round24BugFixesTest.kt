@@ -140,7 +140,7 @@ class Round24BugFixesTest {
             "FloatingAddressBar must not double-pad navigationBarsPadding() when parent handles union inset",
             addressBar.contains(".navigationBarsPadding()")
         )
-        assertTrue(addressBar.contains("bottom = 2.dp"))
+        assertTrue(addressBar.contains("bottom = 4.dp"))
     }
 
     @Test
@@ -224,8 +224,8 @@ class Round24BugFixesTest {
     @Test
     fun versionIs1_1_22Code24AndLogoRoundAssetsAndZeroEmDashesPreserved() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(24, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.22", BuildConfig.VERSION_NAME)
+        assertEquals(25, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.23", BuildConfig.VERSION_NAME)
 
         assertTrue(File(root, "app/src/main/res/drawable-nodpi/ic_luma_logo.png").exists())
         assertTrue(File(root, "app/src/main/res/drawable-nodpi/ic_luma_monochrome_mark.png").exists())

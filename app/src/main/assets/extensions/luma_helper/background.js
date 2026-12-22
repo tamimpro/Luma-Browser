@@ -132,8 +132,37 @@ let rememberedAdDomainsBySite = new Map();
 let darkModeEnabled = true;
 let forceDarkDisabledHosts = new Set();
 let siteDarkModes = {};
+let dynamicDarkBootScript = null;
+let bootScriptSeq = 0;
 let nativePort = null;
 const recentHeaderPostByHost = new Map();
+
+function syncDynamicDarkBootHint() {
+  try {
+    if (!browser.contentScripts || !browser.contentScripts.register) return;
+    const mySeq = ++bootScriptSeq;
+    const prev = dynamicDarkBootScript;
+    dynamicDarkBootScript = null;
+    if (prev && typeof prev.unregister === "function") {
+      try { prev.unregister(); } catch (_) {}
+    }
+    if (!darkModeEnabled) return;
+    browser.contentScripts.register({
+      matches: ["http://*/*", "https://*/*"],
+      allFrames: true,
+      runAt: "document_start",
+      js: [{
+        code: "window.__lumaFirstPaintDarkHint = true;"
+      }]
+    }).then((reg) => {
+      if (mySeq !== bootScriptSeq || !darkModeEnabled) {
+        try { reg.unregister(); } catch (_) {}
+        return;
+      }
+      dynamicDarkBootScript = reg;
+    }).catch(() => {});
+  } catch (_) {}
+}
 
 function extractHost(url) {
   try {
@@ -347,13 +376,14 @@ function applyPrivacyConfig(msg) {
         const clean = canonicalHost(String(k));
         const v = String(msg.siteDarkModes[k] || "").toLowerCase();
         // Legacy "forced" migrates safely to "auto" (omitted).
-        if (clean && (v === "native" || v === "off")) {
-          nextModes[clean] = v;
+        if (clean && (v === "native" || v === "amoled" || v === "smart" || v === "off" || v === "original")) {
+          nextModes[clean] = (v === "smart") ? "amoled" : (v === "original" ? "off" : v);
         }
       });
       siteDarkModes = nextModes;
     }
     if (darkChanged) {
+      syncDynamicDarkBootHint();
       sendToAllTabs({
         action: "apply_dark_mode",
         darkEnabled: darkModeEnabled,
@@ -591,7 +621,8 @@ try {
         msg.type === "redirect_stub_detected" ||
         msg.type === "crossfade_state" ||
         msg.type === "fullscreen_overlay_state" ||
-        msg.type === "fullscreen_exit_intent"
+        msg.type === "fullscreen_exit_intent" ||
+        msg.type === "dark_mode_status"
       ) {
         if (nativePort) nativePort.postMessage(msg);
         return false;
@@ -618,8 +649,9 @@ try {
       if (msg.type === "get_dark_mode_config") {
         const host = extractHost(msg.pageUrl || (sender && sender.url) || "");
         const resolvedMode = resolveSiteDarkModeForHost(host);
+        const isIncognito = Boolean(sender && sender.tab && sender.tab.incognito);
         sendResponse({
-          darkEnabled: darkModeEnabled,
+          darkEnabled: darkModeEnabled || isIncognito,
           hostDisabled: resolvedMode === "off",
           hostMode: resolvedMode,
           siteDarkModes: siteDarkModes
@@ -642,6 +674,18 @@ try {
       }
     });
   }
+  if (browser.tabs && browser.tabs.onActivated) {
+    browser.tabs.onActivated.addListener((activeInfo) => {
+      if (!activeInfo || typeof activeInfo.tabId !== "number") return;
+      browser.tabs.sendMessage(activeInfo.tabId, {
+        action: "apply_dark_mode",
+        darkEnabled: darkModeEnabled,
+        disabledHosts: Array.from(forceDarkDisabledHosts),
+        siteDarkModes: siteDarkModes
+      }).catch(() => {});
+    });
+  }
+  syncDynamicDarkBootHint();
 } catch (_) {
   // Native messaging unavailable
 }

@@ -11,10 +11,21 @@ enum class AodVisualStyle(val id: String, val label: String) {
     EQUALIZER("equalizer", "Soft Equalizer")
 }
 
+enum class AmbientVfxMode(val id: String) {
+    AOD("aod"),
+    LOCK_SCREEN("lock_screen");
+
+    companion object {
+        fun fromId(id: String?): AmbientVfxMode =
+            entries.firstOrNull { it.id == id } ?: AOD
+    }
+}
+
 /**
- * Pure policy for YouTube screen-off / lock-screen AOD ambient visuals:
+ * Pure policy for YouTube screen-off AOD-style and lock-screen ambient visuals:
  * - Very low brightness, battery-respectful, burn-in-safe slow pixel drift.
- * - Degrades gracefully when device/OEM does not permit lock-screen display or power save is ON.
+ * - Never bypasses Android keyguard security, never turns the screen on by itself, and
+ *   degrades gracefully to the standard media notification when OS/OEM limits apply.
  */
 object AodVisualPolicy {
     const val BASE_DIM_BRIGHTNESS = 0.06f
@@ -33,6 +44,26 @@ object AodVisualPolicy {
             isPlaying &&
             isYoutubeActive &&
             isScreenOffOrLocked &&
+            !isPowerSaveActive
+    }
+
+    /**
+     * Determines whether the show-when-locked ambient VFX presentation should appear when
+     * the user wakes the device to the lock screen during background YouTube playback.
+     */
+    fun shouldShowLockScreenVfx(
+        settingEnabled: Boolean,
+        backgroundPlayEnabled: Boolean,
+        isPlaying: Boolean,
+        isMediaActive: Boolean,
+        isDeviceLocked: Boolean,
+        isPowerSaveActive: Boolean
+    ): Boolean {
+        return settingEnabled &&
+            backgroundPlayEnabled &&
+            isPlaying &&
+            isMediaActive &&
+            isDeviceLocked &&
             !isPowerSaveActive
     }
 
@@ -72,8 +103,21 @@ object AodVisualPolicy {
         powerSaveActive ->
             "Paused while Battery Saver is active to protect battery. Audio keeps playing."
         !aodAvailable ->
-            "System Always-On Display support could not be confirmed on this device; audio continues normally when locked."
+            "Android apps cannot draw inside the system Always-On Display. Uses a dimmed fallback visual when permitted; audio continues normally."
         else ->
-            "Uses a dimmed, burn-in-safe ambient visual at the bottom of the screen during YouTube lock-screen playback (subject to OEM lock-screen rules)."
+            "Android does not allow apps inside the system Always-On Display. Uses a dimmed, burn-in-safe ambient visual during YouTube playback (subject to OEM rules)."
+    }
+
+    /** Honest status string explaining lock-screen VFX limits and full-screen intent permission. */
+    fun lockScreenSupportSummary(
+        fullScreenIntentAllowed: Boolean,
+        powerSaveActive: Boolean
+    ): String = when {
+        powerSaveActive ->
+            "Paused during Battery Saver. Media notification controls stay available on the lock screen."
+        !fullScreenIntentAllowed ->
+            "Full-screen notification access is off. Tap below to allow it, or LumaBrowser falls back safely to the media notification."
+        else ->
+            "Shows a dim ambient visual over the lock screen when you wake the device during YouTube playback. Does not bypass PIN, pattern, or biometric security."
     }
 }

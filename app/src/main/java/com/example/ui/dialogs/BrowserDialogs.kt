@@ -629,6 +629,7 @@ fun SiteShieldDialog(
     onUpdateSiteControl: (host: String, cookiesAllowed: Boolean, trackingPolicy: SiteTrackingPolicy, desktopMode: Boolean) -> Unit = { _, _, _, _ -> },
     onToggleSiteForceDark: (host: String, disabled: Boolean) -> Unit = { _, _ -> },
     onSetSiteDarkMode: (host: String, mode: SiteDarkMode) -> Unit = { _, _ -> },
+    siteDarkStatus: com.example.core.SiteDarkStatusReport? = null,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -885,7 +886,16 @@ fun SiteShieldDialog(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    if ((isDarkTheme || currentSiteDarkMode != SiteDarkMode.AUTO) && darkSiteHost.isNotBlank()) {
+                    if (darkSiteHost.isNotBlank()) {
+                        val effectiveDarkLabel = DarkWebsitePolicy.effectiveStatusLabel(
+                            urlOrHost = darkSiteHost,
+                            siteMode = currentSiteDarkMode,
+                            themeMode = settings.themeMode,
+                            isPrivateMode = tab?.isPrivate == true,
+                            isSystemDark = isSystemInDarkTheme(),
+                            hasNativeDarkSupport = isYt,
+                            statusReport = siteDarkStatus
+                        )
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -901,62 +911,77 @@ fun SiteShieldDialog(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = currentSiteDarkMode.label,
+                                    text = effectiveDarkLabel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("site_dark_mode_status_label")
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                SiteDarkMode.entries.forEach { mode ->
-                                    val selected = mode == currentSiteDarkMode
-                                    Surface(
-                                        onClick = {
-                                            onSetSiteDarkMode(darkSiteHost, mode)
-                                            onToggleSiteForceDark(darkSiteHost, mode == SiteDarkMode.OFF)
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                        },
-                                        border = androidx.compose.foundation.BorderStroke(
-                                            width = if (selected) 1.5.dp else 1.dp,
+                            if (isDarkTheme || currentSiteDarkMode != SiteDarkMode.AUTO) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    SiteDarkMode.entries.forEach { mode ->
+                                        val selected = mode == currentSiteDarkMode
+                                        Surface(
+                                            onClick = {
+                                                onSetSiteDarkMode(darkSiteHost, mode)
+                                                onToggleSiteForceDark(darkSiteHost, mode == SiteDarkMode.OFF)
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
                                             color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
+                                                MaterialTheme.colorScheme.primaryContainer
                                             } else {
-                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("site_dark_mode_${mode.id}")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = mode.shortLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                            },
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                width = if (selected) 1.5.dp else 1.dp,
                                                 color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                    MaterialTheme.colorScheme.primary
                                                 } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                maxLines = 1
-                                            )
+                                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("site_dark_mode_${mode.id}")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = mode.shortLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+                            val fallbackNote = if (siteDarkStatus?.effectiveMode == "original_fallback") {
+                                " Switched to Original automatically to keep text, buttons, and forms readable."
+                            } else {
+                                ""
+                            }
+                            val rfpNote = if (isDarkTheme && DarkWebsitePolicy.isRfpLimitingPrefersColorScheme(settings.privacyLevel)) {
+                                " Strict privacy limits prefers-color-scheme on websites."
+                            } else {
+                                ""
+                            }
                             Text(
                                 text = when {
+                                    !isDarkTheme && currentSiteDarkMode == SiteDarkMode.AUTO ->
+                                        "Off because ${settings.themeMode.displayName} is a light theme."
                                     isYt && currentSiteDarkMode == SiteDarkMode.AUTO ->
                                         "YouTube uses its own native dark mode under Auto."
-                                    else -> currentSiteDarkMode.description
+                                    else -> currentSiteDarkMode.description + fallbackNote + rfpNote
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

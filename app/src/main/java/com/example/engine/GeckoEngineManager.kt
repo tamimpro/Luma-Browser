@@ -11,7 +11,9 @@ import com.example.core.LocalNetworkPolicy
 import com.example.core.LumaThemeMode
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
+import android.content.res.Configuration
 import com.example.core.SafeUtils
+import com.example.core.SiteDarkStatusReport
 import com.example.core.UserTapContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,11 +81,16 @@ object GeckoEngineManager {
     private var disabledAdHosts: Set<String> = emptySet()
     @Volatile
     private var systemDarkMode: Boolean = true
+    private var lastLiveSystemDarkMode: Boolean = true
+
+    private val _siteDarkStatusByHost = MutableStateFlow<Map<String, SiteDarkStatusReport>>(emptyMap())
+    val siteDarkStatusByHost: StateFlow<Map<String, SiteDarkStatusReport>> = _siteDarkStatusByHost.asStateFlow()
 
     fun setSystemDarkTheme(isDark: Boolean) {
         if (systemDarkMode == isDark) return
         systemDarkMode = isDark
         if (lastAppliedSettings.themeMode == LumaThemeMode.DYNAMIC) {
+            lastLiveSystemDarkMode = isDark
             applyThemeAndDarkWebsitesLive(lastAppliedSettings)
         }
     }
@@ -483,6 +490,11 @@ object GeckoEngineManager {
         }
 
         return try {
+            val nightMask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            if (nightMask == Configuration.UI_MODE_NIGHT_YES || nightMask == Configuration.UI_MODE_NIGHT_NO) {
+                systemDarkMode = nightMask == Configuration.UI_MODE_NIGHT_YES
+                lastLiveSystemDarkMode = systemDarkMode
+            }
             lastAppliedSettings = settings
             val isStrict = settings.privacyLevel == PrivacyLevel.STRICT
             val configPath = writeRuntimeConfigYaml(context, settings)
@@ -566,8 +578,9 @@ object GeckoEngineManager {
         }
         val rt = runtime ?: return
         val prevLive = lastLiveAppliedSettings
-        if (prevLive == settings) return
+        if (prevLive == settings && lastLiveSystemDarkMode == systemDarkMode) return
         lastLiveAppliedSettings = settings
+        lastLiveSystemDarkMode = systemDarkMode
 
         val themeOrDarkOnly = prevLive != null &&
             prevLive.privacyLevel == settings.privacyLevel &&
@@ -1141,6 +1154,27 @@ object GeckoEngineManager {
                                                                 obj.optString("pageUrl", "")
                                                             )
                                                         }
+                                                        "dark_mode_status" -> {
+                                                            val host = DarkWebsitePolicy.canonicalHostKey(obj.optString("host", ""))
+                                                            if (host.isNotBlank()) {
+                                                                val report = SiteDarkStatusReport(
+                                                                    host = host,
+                                                                    effectiveMode = obj.optString("effectiveMode", "off"),
+                                                                    hasNativeDark = obj.optBoolean("hasNativeDark", false),
+                                                                    matchMediaDark = obj.optBoolean("matchMediaDark", false),
+                                                                    documentColorScheme = obj.optString("documentColorScheme", ""),
+                                                                    fallbackReason = obj.optString("fallbackReason", ""),
+                                                                    contrastPassRate = obj.optDouble("contrastPassRate", -1.0)
+                                                                )
+                                                                val current = _siteDarkStatusByHost.value
+                                                                val next = if (current.size >= 120 && !current.containsKey(host)) {
+                                                                    current.entries.drop(1).associate { it.key to it.value } + (host to report)
+                                                                } else {
+                                                                    current + (host to report)
+                                                                }
+                                                                _siteDarkStatusByHost.value = next
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1308,7 +1342,7 @@ object GeckoEngineManager {
                 LumaThemeMode.DYNAMIC -> if (systemDarkMode) 0 else 1
                 else -> 0
             }
-            val bgHex = if (darkActive) "#0B0F1E" else "#FFFFFF"
+            val bgHex = if (darkActive) "#000000" else "#FFFFFF"
             appendLine("  layout.css.prefers-color-scheme.content-override: $contentOverride")
             appendLine("  ui.systemUsesDarkTheme: ${if (darkActive) 1 else 0}")
             appendLine("  browser.display.background_color: \"$bgHex\"")

@@ -3,11 +3,14 @@ package com.example.core
 import java.util.Locale
 
 /**
- * Per-site website dark-mode options (v1.1.22):
+ * Per-site website dark-mode options (v1.1.23):
  * - AUTO (default): uses a site's native dark theme when supported, otherwise applies
- *   smart luminance-based AMOLED dark remapping without inverting images or media.
+ *   safe luminance-based AMOLED dark remapping, and automatically falls back to Original
+ *   if the contrast safety gate detects unreadable output.
  * - NATIVE: signals dark color preference only (no smart remap).
- * - OFF: keeps the site in its original light appearance.
+ * - AMOLED: explicitly applies smart luminance-based AMOLED remapping (still protecting
+ *   media, photos, canvas, QR codes, charts, and vivid buttons).
+ * - OFF: keeps the site in its original website appearance.
  * - Legacy stored "forced" values migrate safely to AUTO.
  */
 enum class SiteDarkMode(
@@ -20,28 +23,35 @@ enum class SiteDarkMode(
         id = "auto",
         label = "Auto",
         shortLabel = "Auto",
-        description = "Uses the site's native dark theme when available, otherwise applies AMOLED dark mode without inverting media."
+        description = "Uses native dark when supported, safe AMOLED remap when readable, or Original if remap would be unclear."
     ),
     NATIVE(
         id = "native",
-        label = "Native",
+        label = "Native dark",
         shortLabel = "Native",
-        description = "Signals dark color preference so websites with native dark themes use their own dark mode."
+        description = "Calls the website's own native dark theme only without applying AMOLED remapping."
+    ),
+    AMOLED(
+        id = "amoled",
+        label = "AMOLED remap",
+        shortLabel = "AMOLED",
+        description = "Applies smart luminance-based AMOLED dark remapping while protecting media, icons, charts, and vivid buttons."
     ),
     OFF(
         id = "off",
-        label = "Off",
-        shortLabel = "Off",
-        description = "Keeps this site in its original light appearance without changing your browser theme."
+        label = "Original",
+        shortLabel = "Original",
+        description = "Keeps this site in its original appearance without changing your browser theme."
     );
 
     companion object {
         /**
-         * Safely parses stored mode IDs. Any legacy "forced" value migrates to AUTO.
+         * Safely parses stored mode IDs. Legacy "forced" values migrate to AUTO.
          */
         fun fromId(id: String?): SiteDarkMode = when (id?.trim()?.lowercase(Locale.US)) {
             "native" -> NATIVE
-            "off" -> OFF
+            "amoled", "smart" -> AMOLED
+            "off", "original" -> OFF
             "forced" -> AUTO
             else -> AUTO
         }
@@ -51,16 +61,31 @@ enum class SiteDarkMode(
 enum class ResolvedSiteDarkMode(val id: String) {
     OFF("off"),
     NATIVE("native"),
-    SMART_AMOLED("smart")
+    SMART_AMOLED("smart"),
+    ORIGINAL_FALLBACK("original_fallback")
 }
 
 /**
- * Pure policy for website dark-mode resolution in v1.1.22+:
- * - Under any dark browser theme (or private mode), sites without native dark support receive
- *   smart luminance-based AMOLED dark remapping (never crude global invert/hue-rotate).
- * - Sites with native dark mode receive prefers-color-scheme: dark signaling and are never double-darkened.
- * - Light browser themes keep websites completely untouched.
- * - Per-site OFF overrides restore the site's original light appearance.
+ * Live page-reported dark-mode telemetry from dark_mode.js so Site Controls shows honest
+ * observed page state rather than assuming dark mode succeeded.
+ */
+data class SiteDarkStatusReport(
+    val host: String,
+    val effectiveMode: String,
+    val hasNativeDark: Boolean,
+    val matchMediaDark: Boolean,
+    val documentColorScheme: String = "",
+    val fallbackReason: String = "",
+    val contrastPassRate: Double = -1.0
+)
+
+/**
+ * Pure policy for website dark-mode resolution in v1.1.23+:
+ * - Under any dark browser theme (or private mode), native-dark sites receive dark
+ *   color-scheme signaling (Failure Mode A) and unsupported sites receive careful smart
+ *   AMOLED remapping with a contrast safety gate and Original fallback (Failure Mode B).
+ * - Light browser themes remove all remap cleanly and restore original/native light.
+ * - Per-site Original (OFF), Native dark, and AMOLED remap choices win over Auto.
  */
 object DarkWebsitePolicy {
 
@@ -83,6 +108,13 @@ object DarkWebsitePolicy {
         }
     }
 
+    /**
+     * In Firefox/Gecko, privacy.resistFingerprinting forces prefers-color-scheme to light
+     * to reduce browser fingerprint surface.
+     */
+    fun isRfpLimitingPrefersColorScheme(privacyLevel: PrivacyLevel): Boolean =
+        privacyLevel == PrivacyLevel.STRICT
+
     fun canonicalHostKey(urlOrHost: String): String {
         val raw = GoogleDomainPolicy.normalizeHost(urlOrHost)
         if (raw.isBlank()) return ""
@@ -103,7 +135,6 @@ object DarkWebsitePolicy {
                 ck.isNotBlank() && (ck == canon || ck == raw)
             }?.value
             if (direct != null) return direct
-            // Subdomains inherit parent domain override (e.g. m.news.example -> news.example)
             val parentMatch = siteDarkModes.entries.firstOrNull { (k, _) ->
                 val ck = canonicalHostKey(k)
                 ck.isNotBlank() && canon.endsWith(".$ck")
@@ -119,10 +150,12 @@ object DarkWebsitePolicy {
 
     /**
      * Resolves website dark-mode behavior:
-     * - OFF -> OFF (original light appearance)
+     * - OFF -> OFF (original website appearance)
      * - NATIVE -> NATIVE (signals prefers-color-scheme: dark only)
+     * - AMOLED -> SMART_AMOLED when browser theme is dark (explicit user choice)
      * - AUTO -> OFF when browser theme is light; NATIVE when site supports dark natively;
-     *           SMART_AMOLED when browser theme is dark and site has no native dark mode.
+     *           ORIGINAL_FALLBACK when readability gate marked the site unsafe;
+     *           SMART_AMOLED otherwise.
      */
     fun resolveEffectiveMode(
         urlOrHost: String,
@@ -130,15 +163,18 @@ object DarkWebsitePolicy {
         themeMode: LumaThemeMode,
         isPrivateMode: Boolean,
         isSystemDark: Boolean,
-        hasNativeDarkSupport: Boolean = false
+        hasNativeDarkSupport: Boolean = false,
+        learnedOriginalFallback: Boolean = false
     ): ResolvedSiteDarkMode {
         val globalDark = isDarkThemeActive(themeMode, isPrivateMode, isSystemDark)
         return when (siteMode) {
             SiteDarkMode.OFF -> ResolvedSiteDarkMode.OFF
             SiteDarkMode.NATIVE -> ResolvedSiteDarkMode.NATIVE
+            SiteDarkMode.AMOLED -> if (globalDark) ResolvedSiteDarkMode.SMART_AMOLED else ResolvedSiteDarkMode.OFF
             SiteDarkMode.AUTO -> when {
                 !globalDark -> ResolvedSiteDarkMode.OFF
                 hasNativeDarkSupport -> ResolvedSiteDarkMode.NATIVE
+                learnedOriginalFallback -> ResolvedSiteDarkMode.ORIGINAL_FALLBACK
                 else -> ResolvedSiteDarkMode.SMART_AMOLED
             }
         }
@@ -171,8 +207,7 @@ object DarkWebsitePolicy {
     }
 
     /**
-     * Decodes stored overrides and migrates any legacy `"host=forced"` entries safely
-     * by omitting them (which maps to AUTO -> no forced darkening).
+     * Decodes stored overrides and migrates legacy `"host=forced"` entries safely to AUTO.
      */
     fun decodeSiteDarkModes(entries: Set<String>): Map<String, SiteDarkMode> {
         if (entries.isEmpty()) return emptyMap()
@@ -193,7 +228,7 @@ object DarkWebsitePolicy {
     fun hasLegacyForcedEntries(entries: Set<String>): Boolean =
         entries.any { it.substringAfter('=', "").equals("forced", ignoreCase = true) }
 
-    /** Migrates a raw stored set by dropping legacy `"=forced"` entries while preserving `native` and `off`. */
+    /** Migrates a raw stored set by dropping legacy `"=forced"` entries while preserving overrides. */
     fun migrateLegacyForcedEntries(entries: Set<String>): Set<String> =
         encodeSiteDarkModes(decodeSiteDarkModes(entries))
 
@@ -232,7 +267,6 @@ object DarkWebsitePolicy {
 
     /**
      * Returns true when the site should receive smart luminance-based AMOLED dark remapping.
-     * Always returns false for light themes, per-site OFF, per-site NATIVE, or sites with native dark mode.
      */
     fun shouldApplySmartDarkToHost(
         urlOrHost: String,
@@ -241,7 +275,8 @@ object DarkWebsitePolicy {
         isSystemDark: Boolean,
         disabledHosts: Set<String>,
         siteDarkModes: Map<String, SiteDarkMode> = emptyMap(),
-        hasNativeDarkSupport: Boolean = false
+        hasNativeDarkSupport: Boolean = false,
+        learnedOriginalFallback: Boolean = false
     ): Boolean {
         val siteMode = siteDarkModeForHost(urlOrHost, siteDarkModes, disabledHosts)
         return resolveEffectiveMode(
@@ -250,7 +285,8 @@ object DarkWebsitePolicy {
             themeMode = themeMode,
             isPrivateMode = isPrivateMode,
             isSystemDark = isSystemDark,
-            hasNativeDarkSupport = hasNativeDarkSupport
+            hasNativeDarkSupport = hasNativeDarkSupport,
+            learnedOriginalFallback = learnedOriginalFallback
         ) == ResolvedSiteDarkMode.SMART_AMOLED
     }
 
@@ -263,6 +299,65 @@ object DarkWebsitePolicy {
         if (key.isBlank()) return disabledHosts
         val normalized = disabledHosts.map { canonicalHostKey(it) }.filter { it.isNotBlank() }.toSet()
         return if (disabled) normalized + key else normalized - key
+    }
+
+    /**
+     * Observable user-facing label describing the effective website dark-mode state.
+     * Uses live page-reported telemetry when available for the active host.
+     */
+    fun effectiveStatusLabel(
+        urlOrHost: String,
+        siteMode: SiteDarkMode,
+        themeMode: LumaThemeMode,
+        isPrivateMode: Boolean = false,
+        isSystemDark: Boolean = true,
+        hasNativeDarkSupport: Boolean = false,
+        statusReport: SiteDarkStatusReport? = null
+    ): String {
+        val globalDark = isDarkThemeActive(themeMode, isPrivateMode, isSystemDark)
+        if (siteMode == SiteDarkMode.OFF) return "Off for this site"
+        if (siteMode == SiteDarkMode.NATIVE) return "Native dark"
+        if (!globalDark) return "Off (light theme)"
+        if (statusReport != null) {
+            return when (statusReport.effectiveMode) {
+                "native" -> "Native dark"
+                "smart" -> "AMOLED remap"
+                "original_fallback" -> "Original (safety fallback)"
+                "off" -> "Original"
+                else -> if (siteMode == SiteDarkMode.AMOLED) "AMOLED remap" else if (hasNativeDarkSupport) "Native dark" else "AMOLED remap"
+            }
+        }
+        return when {
+            siteMode == SiteDarkMode.AMOLED -> "AMOLED remap"
+            hasNativeDarkSupport -> "Native dark"
+            else -> "AMOLED remap"
+        }
+    }
+
+    /** Short badge summary for the Appearance Settings row. */
+    fun settingsModeBadge(
+        themeMode: LumaThemeMode,
+        isSystemDark: Boolean = true
+    ): String = if (isDarkThemeActive(themeMode, isPrivateMode = false, isSystemDark = isSystemDark)) {
+        "Native / AMOLED"
+    } else {
+        "Off (light theme)"
+    }
+
+    /** Clear description for the Appearance Settings row reflecting the active browser theme. */
+    fun settingsModeDescription(
+        themeMode: LumaThemeMode,
+        isSystemDark: Boolean = true,
+        privacyLevel: PrivacyLevel = PrivacyLevel.BALANCED
+    ): String = if (isDarkThemeActive(themeMode, isPrivateMode = false, isSystemDark = isSystemDark)) {
+        val rfpNote = if (isRfpLimitingPrefersColorScheme(privacyLevel)) {
+            " Note: Strict privacy limits prefers-color-scheme on websites, so AMOLED remap handles most sites."
+        } else {
+            ""
+        }
+        "Active for ${themeMode.displayName}: calls native dark when supported, applies safe AMOLED remap when readable, or falls back to Original if contrast fails. Override any site from the lock menu.$rfpNote"
+    } else {
+        "Off because ${themeMode.displayName} is a light theme. Switch to Nebula or any dark theme to darken websites automatically."
     }
 
     fun firstPaintBackgroundHex(
