@@ -2596,7 +2596,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tabId = _fullscreenState.value.fullscreenTabId ?: _clusterState.value.activeTabId ?: return
         val cur = _fullscreenVideoState.value
         if (!cur.showSeekBar) return
-        val clamped = seconds.coerceIn(0.0, cur.durationSec.coerceAtLeast(0.0))
+        val clamped = com.example.core.FullscreenVideoState.clampSeekTarget(seconds, 0.0, cur.durationSec)
         sessionManager.mediaSeekTo(tabId, clamped)
         _fullscreenVideoState.value = cur.copy(
             currentTimeSec = clamped,
@@ -2608,7 +2608,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tabId = _fullscreenState.value.fullscreenTabId ?: _clusterState.value.activeTabId ?: return
         val cur = _fullscreenVideoState.value
         if (!cur.showDoubleTapSeek) return
-        val target = (cur.currentTimeSec + deltaSeconds).coerceIn(0.0, cur.durationSec.coerceAtLeast(0.0))
+        val target = com.example.core.FullscreenVideoState.clampSeekTarget(
+            cur.currentTimeSec + deltaSeconds,
+            0.0,
+            cur.durationSec
+        )
         sessionManager.mediaSeekBy(tabId, deltaSeconds, cur.currentTimeSec)
         _fullscreenVideoState.value = cur.copy(
             currentTimeSec = target,

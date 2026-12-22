@@ -47,12 +47,17 @@ const DEFAULT_AD_DOMAINS = [
   "coinzilla.com", "bitmedia.io", "trafficstars.com", "trafficfactory.biz",
   "adspyglass.com", "plugrush.com", "ero-advertising.com", "dtscout.com",
   "onclickalgo.com", "onclasrv.com", "acint.net", "ad-delivery.net",
-  "clksite.com", "clkrev.com", "go2cloud.org", "offerimage.com"
+  "clksite.com", "clkrev.com", "go2cloud.org", "offerimage.com",
+  "ad-maven.net", "profitabledisplaynetwork.com", "highperformancecpmgate.com",
+  "highrevenuecpmnetwork.com", "cpmstar.com", "exoclick.net", "tsyndicate.net",
+  "popmyads.com", "popunderzone.com", "clickunder.net", "onclkds.net",
+  "mbid.io", "adsterra.net", "undertone.net", "teads.com", "outbrain.org", "mgid.io"
 ];
 
 const DEFAULT_PATH_MARKERS = [
   "/afu.php", "/popunder", "/pop-under", "/pop_under", "/clickunder", "/click-under", "/click_under",
-  "/adclick", "/ad_redirect", "/offer/redirect", "/fake-player", "/download-now-ad",
+  "/adclick", "/ad_redirect", "/offer/redirect", "/fake-player", "/fake_player", "/fakeplay",
+  "/play-now-ad", "/download-now-ad", "/download-ad", "/dl-ad",
   "/inpage-push", "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
   "/social-bar", "/socialbar", "/anchor-ad", "/sticky-ad", "/floating-ad",
   "/corner-ad", "/slider-ad", "/vignette-ad", "/interstitial-ad", "/interstitial_ad",
@@ -69,19 +74,33 @@ const DEFAULT_QUERY_KEYS = [
 ];
 
 const DEFAULT_VIDEO_AD_DOMAINS = [
-  "imasdk.googleapis.com", "pubads.g.doubleclick.net", "securepubads.g.doubleclick.net",
-  "ad.doubleclick.net", "s0.2mdn.net", "fwmrm.net", "v.fwmrm.net", "freewheel.tv",
-  "springserve.com", "vid.springserve.com", "spotxchange.com", "spotx.tv", "innovid.com",
-  "flashtalking.com", "tremorhub.com", "tremorvideo.com", "telaria.com", "stickyadstv.com",
+  "imasdk.googleapis.com", "imasdk.google.com", "pubads.g.doubleclick.net",
+  "pubads.doubleclick.net", "securepubads.g.doubleclick.net",
+  "video-ad-stats.googlesyndication.com", "ad.doubleclick.net", "s0.2mdn.net",
+  "fwmrm.net", "v.fwmrm.net", "freewheel.tv", "springserve.com", "vid.springserve.com",
+  "spotxchange.com", "spotx.tv", "innovid.com", "flashtalking.com", "tremorhub.com",
+  "tremorvideo.com", "telaria.com", "stickyadstv.com", "ads.stickyadstv.com",
   "connatix.com", "aniview.com", "vidazoo.com", "vidoomy.com", "lkqd.net", "adap.tv",
-  "yumenetworks.com", "brightroll.com", "btrll.com", "vast.exoclick.com",
-  "syndication.exosrv.com", "syndication.realsrv.com", "a.realsrv.com", "a.exdynsrv.com",
-  "adserver.juicyads.com", "ads.trafficjunky.net", "a.magsrv.com", "s.magsrv.com",
-  "ad.vdo.ai", "hbopenbid.pubmatic.com", "prebid.adnxs.com", "fastlane.rubiconproject.com"
+  "yumenetworks.com", "brightroll.com", "btrll.com", "vast.exoclick.com", "v.exoclick.com",
+  "ads.exosrv.com", "syndication.exosrv.com", "syndication.realsrv.com", "a.realsrv.com",
+  "a.exdynsrv.com", "adserver.juicyads.com", "ads.trafficjunky.net", "s.adtng.com",
+  "a.magsrv.com", "s.magsrv.com", "ad.vdo.ai", "hbopenbid.pubmatic.com",
+  "prebid.adnxs.com", "fastlane.rubiconproject.com"
 ];
 
 const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com"];
 const GOOGLE_ALLOWLIST = new Set(["www.google.com", "accounts.google.com", "www.gstatic.com"]);
+const PROTECTED_AUTH_PAY_CAPTCHA_DOMAINS = new Set([
+  "accounts.google.com", "myaccount.google.com", "login.microsoftonline.com", "login.live.com",
+  "appleid.apple.com", "github.com", "gitlab.com", "auth0.com", "okta.com",
+  "paypal.com", "stripe.com", "checkout.stripe.com", "js.stripe.com", "pay.google.com",
+  "pay.apple.com", "razorpay.com", "api.razorpay.com", "braintreegateway.com", "adyen.com",
+  "checkout.com", "checkout.shopify.com", "squareup.com", "square.site", "mollie.com",
+  "paddle.com", "lemonsqueezy.com", "fastspring.com", "klarna.com", "affirm.com",
+  "sslcommerz.com", "bkash.com", "nagad.com.bd", "bka.sh",
+  "challenges.cloudflare.com", "hcaptcha.com", "js.hcaptcha.com", "newassets.hcaptcha.com",
+  "recaptcha.net", "www.recaptcha.net", "arkoselabs.com", "funcaptcha.com"
+]);
 // Legally required cookie/privacy consent platforms must never be blocked at network level.
 const CONSENT_CMP_DOMAINS = new Set([
   "fundingchoicesmessages.google.com", "cookielaw.org", "onetrust.com", "cookiebot.com",
@@ -202,7 +221,14 @@ function isBlockedVideoAdRequest(url, host) {
 function isBlockedAdRequestUrl(url) {
   const host = extractHost(url);
   if (!host) return false;
-  if (GOOGLE_ALLOWLIST.has(host) || isYoutubeHost(host) || hostMatchesSet(host, CONSENT_CMP_DOMAINS)) return false;
+  if (
+    GOOGLE_ALLOWLIST.has(host) ||
+    isYoutubeHost(host) ||
+    hostMatchesSet(host, CONSENT_CMP_DOMAINS) ||
+    hostMatchesSet(host, PROTECTED_AUTH_PAY_CAPTCHA_DOMAINS)
+  ) {
+    return false;
+  }
   if (host.startsWith("adservice.google.")) return true;
   if (hostMatchesSet(host, adDomainSet)) return true;
   if (isBlockedVideoAdRequest(url, host)) return true;
@@ -320,7 +346,7 @@ function applyPrivacyConfig(msg) {
       Object.keys(msg.siteDarkModes).forEach((k) => {
         const clean = canonicalHost(String(k));
         const v = String(msg.siteDarkModes[k] || "").toLowerCase();
-        // Legacy "forced" migrates safely to "auto" (omitted) — never force-darken any website.
+        // Legacy "forced" migrates safely to "auto" (omitted).
         if (clean && (v === "native" || v === "off")) {
           nextModes[clean] = v;
         }
@@ -603,6 +629,19 @@ try {
     } catch (_) {}
     return false;
   });
+  if (browser.tabs && browser.tabs.onUpdated) {
+    browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+      if (typeof tabId !== "number") return;
+      if (changeInfo.status === "loading" || changeInfo.status === "complete" || changeInfo.url) {
+        browser.tabs.sendMessage(tabId, {
+          action: "apply_dark_mode",
+          darkEnabled: darkModeEnabled,
+          disabledHosts: Array.from(forceDarkDisabledHosts),
+          siteDarkModes: siteDarkModes
+        }).catch(() => {});
+      }
+    });
+  }
 } catch (_) {
   // Native messaging unavailable
 }

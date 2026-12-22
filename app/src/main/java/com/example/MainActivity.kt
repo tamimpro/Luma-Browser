@@ -53,16 +53,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -1104,7 +1109,9 @@ private fun LumaBrowserRoot(
                 !isInPipMode &&
                 activeTab != null &&
                 !activeTab.isHomepage
-            val bottomChromePaddingDp = with(density) { bottomChromeHeightPx.toDp() }.coerceAtLeast(80.dp)
+            val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+            val totalBottomChromePx = bottomChromeHeightPx + navBottomPx
+            val bottomChromePaddingDp = with(density) { totalBottomChromePx.toDp() }.coerceAtLeast(64.dp)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1178,7 +1185,7 @@ private fun LumaBrowserRoot(
                         tabSwitchDirection = tabSwitchDirection,
                         isScrollAtTop = isScrollAtTop,
                         addressBarVisible = addressBarVisible,
-                        bottomInsetPx = if (showBottomChrome && !addressBar.isEditing) bottomChromeHeightPx else 0,
+                        bottomInsetPx = if (showBottomChrome && !addressBar.isEditing) totalBottomChromePx else 0,
                         engineStatus = engineStatus,
                         isFullscreen = fullscreenState.isFullscreen,
                         isInPip = isInPipMode,
@@ -1248,17 +1255,17 @@ private fun LumaBrowserRoot(
                     }
                 }
 
-                // Snackbar positioned cleanly ABOVE the bottom address bar so it never covers chrome
+                // Snackbar positioned cleanly ABOVE the bottom address bar using a single union bottom inset
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .imePadding()
-                        .then(
-                            if (showBottomChrome) {
-                                Modifier.padding(bottom = with(density) { bottomChromeHeightPx.toDp() }.coerceAtLeast(72.dp) + 6.dp)
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
+                        .padding(
+                            bottom = if (showBottomChrome) {
+                                with(density) { bottomChromeHeightPx.toDp() }.coerceAtLeast(56.dp) + 6.dp
                             } else {
-                                Modifier.navigationBarsPadding().padding(bottom = 12.dp)
+                                12.dp
                             }
                         )
                         .padding(horizontal = 12.dp)
@@ -1269,8 +1276,8 @@ private fun LumaBrowserRoot(
                     )
                 }
 
-                // Layer 2: GPU-composited bottom chrome overlay synced to IME insets.
-                // Translates smoothly above the keyboard and hides on scroll without ever resizing GeckoView.
+                // Layer 2: GPU-composited bottom chrome overlay using a single union IME + navigation bar inset.
+                // Sits just above gesture/nav inset when closed and flush directly above the keyboard with zero gap when editing.
                 AnimatedVisibility(
                     visible = showBottomChrome,
                     enter = slideInVertically(
@@ -1284,7 +1291,7 @@ private fun LumaBrowserRoot(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .imePadding()
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         AnimatedVisibility(

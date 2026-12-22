@@ -294,14 +294,13 @@ fun FloatingAddressBar(
         color = MaterialTheme.colorScheme.background,
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .onSizeChanged { onHeightChanged(it.height) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = LumaSpace.sm, vertical = 6.dp),
+                .padding(start = LumaSpace.sm, end = LumaSpace.sm, top = 4.dp, bottom = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Suggestions list above the address bar when editing

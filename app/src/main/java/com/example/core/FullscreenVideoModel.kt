@@ -132,6 +132,44 @@ data class FullscreenVideoState(
             }
         }
 
+        fun isSeekCapable(
+            durationSec: Double,
+            isLive: Boolean,
+            seekStartSec: Double = 0.0,
+            seekEndSec: Double = durationSec
+        ): Boolean {
+            if (isLive) return false
+            if (!durationSec.isFinite() || durationSec <= 0.0) return false
+            if (!seekStartSec.isFinite() || !seekEndSec.isFinite()) return false
+            return (seekEndSec - seekStartSec) > 0.5
+        }
+
+        fun clampSeekTarget(
+            targetSec: Double,
+            seekStartSec: Double = 0.0,
+            seekEndSec: Double
+        ): Double {
+            if (!seekStartSec.isFinite() || !seekEndSec.isFinite() || seekEndSec <= seekStartSec) {
+                return 0.0
+            }
+            if (!targetSec.isFinite()) return seekStartSec.coerceAtLeast(0.0)
+            val lo = seekStartSec.coerceAtLeast(0.0)
+            val hi = seekEndSec.coerceAtLeast(lo)
+            return targetSec.coerceIn(lo, hi)
+        }
+
+        fun accumulateDoubleTapSeek(
+            currentSide: Int,
+            currentBurstSec: Int,
+            tapSide: Int,
+            stepSec: Int = 10
+        ): Pair<Int, Int> {
+            val normSide = if (tapSide < 0) -1 else 1
+            val safeStep = stepSec.coerceAtLeast(1)
+            val nextBurst = if (currentSide == normSide) currentBurstSec.coerceAtLeast(0) + safeStep else safeStep
+            return normSide to nextBurst
+        }
+
         /**
          * Parses a video_state message from the luma_helper content script (main frame or embedded iframe).
          * Never fabricates quality entries; keeps only real entries reported by the site player.

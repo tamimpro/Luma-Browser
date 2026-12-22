@@ -365,7 +365,25 @@ object PopupBlockerPolicy {
         "cuty.io",
         "linkvertise.com",
         "loot-link.com",
-        "work.ink"
+        "work.ink",
+        // Additional modern popunder, clickunder, and banner networks
+        "ad-maven.net",
+        "profitabledisplaynetwork.com",
+        "highperformancecpmgate.com",
+        "highrevenuecpmnetwork.com",
+        "cpmstar.com",
+        "exoclick.net",
+        "tsyndicate.net",
+        "popmyads.com",
+        "popunderzone.com",
+        "clickunder.net",
+        "onclkds.net",
+        "mbid.io",
+        "adsterra.net",
+        "undertone.net",
+        "teads.com",
+        "outbrain.org",
+        "mgid.io"
     )
 
     private val trustedAuthAndPaymentDomains: Set<String> = setOf(
@@ -383,15 +401,34 @@ object PopupBlockerPolicy {
         "checkout.stripe.com",
         "js.stripe.com",
         "pay.google.com",
+        "pay.apple.com",
         "razorpay.com",
         "api.razorpay.com",
         "braintreegateway.com",
         "adyen.com",
         "checkout.com",
+        "checkout.shopify.com",
+        "squareup.com",
+        "square.site",
+        "mollie.com",
+        "paddle.com",
+        "lemonsqueezy.com",
+        "fastspring.com",
+        "klarna.com",
+        "affirm.com",
         "sslcommerz.com",
         "bkash.com",
         "nagad.com.bd",
-        "bka.sh"
+        "bka.sh",
+        // Captcha and anti-bot verification services (never block)
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "js.hcaptcha.com",
+        "newassets.hcaptcha.com",
+        "recaptcha.net",
+        "www.recaptcha.net",
+        "arkoselabs.com",
+        "funcaptcha.com"
     )
 
     /**
@@ -415,12 +452,23 @@ object PopupBlockerPolicy {
     val fakeDownloadOrPopunderPathMarkers: List<String> = listOf(
         "/afu.php",
         "/popunder",
+        "/pop-under",
+        "/pop_under",
+        "/popunder.js",
+        "/pop.js",
         "/clickunder",
+        "/click-under",
+        "/click_under",
         "/adclick",
         "/ad_redirect",
         "/offer/redirect",
         "/fake-player",
+        "/fake_player",
+        "/fakeplay",
+        "/play-now-ad",
         "/download-now-ad",
+        "/download-ad",
+        "/dl-ad",
         "/inpage-push",
         "/inpage_push",
         "/inpage.js",
@@ -435,6 +483,21 @@ object PopupBlockerPolicy {
         "/corner-ad",
         "/slider-ad",
         "/vignette-ad",
+        "/interstitial-ad",
+        "/interstitial_ad",
+        "/banner-ad",
+        "/banner_ad",
+        "/ad-banner",
+        "/ad_banner",
+        "/ad-overlay",
+        "/ad_overlay",
+        "/ad-slot",
+        "/ad_slot",
+        "/pause-ad",
+        "/pause_ad",
+        "/video-ad",
+        "/video_ad",
+        "/adframe",
         "/sw-check-permissions",
         "/ntfc.php",
         "/pfe/current/",
@@ -461,8 +524,11 @@ object PopupBlockerPolicy {
 
     val blockedVideoAdDomains: Set<String> = linkedSetOf(
         "imasdk.googleapis.com",
+        "imasdk.google.com",
         "pubads.g.doubleclick.net",
+        "pubads.doubleclick.net",
         "securepubads.g.doubleclick.net",
+        "video-ad-stats.googlesyndication.com",
         "fwmrm.net",
         "springserve.com",
         "spotxchange.com",
@@ -479,9 +545,13 @@ object PopupBlockerPolicy {
         "adap.tv",
         "liveintent.com",
         "vast.exoclick.com",
+        "v.exoclick.com",
+        "ads.exosrv.com",
         "syndication.exosrv.com",
         "adserver.juicyads.com",
         "ads.trafficjunky.net",
+        "ads.stickyadstv.com",
+        "s.adtng.com",
         "a.magsrv.com",
         "s.magsrv.com"
     )
@@ -559,6 +629,7 @@ object PopupBlockerPolicy {
         if (host.isBlank()) return false
         if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(host)) return false
         if (isAllowedConsentPlatformHost(host)) return false
+        if (trustedAuthAndPaymentDomains.any { hostMatches(host, it) }) return false
         if (host.startsWith("adservice.google.")) return true
         if (blockedAdAndPopunderDomains.any { hostMatches(host, it) }) return true
 
@@ -585,7 +656,8 @@ object PopupBlockerPolicy {
             lower.contains("/signin") ||
             lower.contains("/login") ||
             lower.contains("/checkout") ||
-            lower.contains("/payment")
+            lower.contains("/payment") ||
+            lower.contains("/captcha")
     }
 
     fun isSameSite(urlA: String, urlB: String): Boolean {

@@ -237,7 +237,7 @@ fun GeckoSurfaceContainer(
                 val activeSession = session ?: return@LaunchedEffect
                 SafeUtils.safeRun("GeckoSurfaceRecovery") {
                     if (activeSession.isOpen) {
-                        gv.coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
+                        gv.coverUntilFirstPaint(bgArgb)
                         gv.releaseSession()
                         gv.setSession(activeSession)
                         activeSession.setActive(true)
@@ -292,7 +292,7 @@ fun GeckoSurfaceContainer(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
+                        coverUntilFirstPaint(bgArgb)
                         setDynamicToolbarMaxHeight(bottomInsetPx.coerceAtLeast(0))
                         setVerticalClipping(if (bottomInsetPx > 0 && !isFullscreen && !isInPip) -bottomInsetPx else 0)
                     }
@@ -333,7 +333,7 @@ fun GeckoSurfaceContainer(
                             gv.setVerticalClipping(if (effectiveBottomInset > 0) -effectiveBottomInset else 0)
                             onAttachGeckoView(gv)
                             if (session != null && gv.session !== session) {
-                                gv.coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
+                                gv.coverUntilFirstPaint(bgArgb)
                                 gv.setSession(session)
                             }
                         }

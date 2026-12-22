@@ -138,9 +138,9 @@ class Round23LogoOpeningAndShortcutTest {
             assertFalse("Em dash found in $rel", File(root, rel).readText().contains("\u2014"))
         }
 
-        // Exact version 1.1.21 / versionCode 23
+        // Exact version 1.1.22 / versionCode 24
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(23, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.21", BuildConfig.VERSION_NAME)
+        assertEquals(24, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.22", BuildConfig.VERSION_NAME)
     }
 }

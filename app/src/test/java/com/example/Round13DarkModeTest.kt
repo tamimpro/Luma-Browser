@@ -10,10 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure JVM tests for website dark-mode policy (updated for v1.0.14):
- * - Forced darkening has been completely removed (no FORCED enum, no SMART mode).
+ * Pure JVM tests for website dark-mode policy (updated for v1.1.22 AMOLED website dark theme):
  * - Per-site options are Auto / Native / Off with safe legacy "forced" -> AUTO migration.
- * - Sites without native dark stay in their original appearance; native dark sites use their own.
+ * - Under dark browser themes, AUTO resolves to NATIVE for native-dark sites and SMART_AMOLED for light sites.
+ * - Light browser themes and per-site OFF keep sites in their original light appearance.
  */
 class Round13DarkModeTest {
 
@@ -73,19 +73,19 @@ class Round13DarkModeTest {
     }
 
     @Test
-    fun resolveEffectiveModeNeverReturnsForced() {
+    fun resolveEffectiveModeSupportsSmartAmoledAndNativeWithoutLightThemeChanges() {
         assertEquals(
             setOf(SiteDarkMode.AUTO, SiteDarkMode.NATIVE, SiteDarkMode.OFF),
             SiteDarkMode.entries.toSet()
         )
         assertEquals(
-            setOf(ResolvedSiteDarkMode.OFF, ResolvedSiteDarkMode.NATIVE),
+            setOf(ResolvedSiteDarkMode.OFF, ResolvedSiteDarkMode.NATIVE, ResolvedSiteDarkMode.SMART_AMOLED),
             ResolvedSiteDarkMode.entries.toSet()
         )
 
-        // Under dark theme + AUTO, native preference is signaled (no forced inversion)
+        // Under dark theme + AUTO without native dark -> SMART_AMOLED
         assertEquals(
-            ResolvedSiteDarkMode.NATIVE,
+            ResolvedSiteDarkMode.SMART_AMOLED,
             DarkWebsitePolicy.resolveEffectiveMode(
                 urlOrHost = "https://bus-tickets.example/routes",
                 siteMode = SiteDarkMode.AUTO,
@@ -93,6 +93,19 @@ class Round13DarkModeTest {
                 isPrivateMode = false,
                 isSystemDark = true,
                 hasNativeDarkSupport = false
+            )
+        )
+
+        // Under dark theme + AUTO with native dark -> NATIVE (never double-darken)
+        assertEquals(
+            ResolvedSiteDarkMode.NATIVE,
+            DarkWebsitePolicy.resolveEffectiveMode(
+                urlOrHost = "https://news.example/article",
+                siteMode = SiteDarkMode.AUTO,
+                themeMode = LumaThemeMode.NEBULA,
+                isPrivateMode = false,
+                isSystemDark = true,
+                hasNativeDarkSupport = true
             )
         )
 
@@ -169,8 +182,8 @@ class Round13DarkModeTest {
     }
 
     @Test
-    fun shouldApplySmartDarkToHostAlwaysReturnsFalse() {
-        assertFalse(
+    fun shouldApplySmartDarkToHostTargetsLightSitesOnly() {
+        assertTrue(
             DarkWebsitePolicy.shouldApplySmartDarkToHost(
                 urlOrHost = "https://bus-tickets.example",
                 themeMode = LumaThemeMode.DEEP_SPACE,
@@ -190,6 +203,28 @@ class Round13DarkModeTest {
                 disabledHosts = emptySet(),
                 siteDarkModes = mapOf("news.example" to SiteDarkMode.NATIVE),
                 hasNativeDarkSupport = true
+            )
+        )
+        assertFalse(
+            DarkWebsitePolicy.shouldApplySmartDarkToHost(
+                urlOrHost = "https://bus-tickets.example",
+                themeMode = LumaThemeMode.LUNAR_LIGHT,
+                isPrivateMode = false,
+                isSystemDark = false,
+                disabledHosts = emptySet(),
+                siteDarkModes = emptyMap(),
+                hasNativeDarkSupport = false
+            )
+        )
+        assertFalse(
+            DarkWebsitePolicy.shouldApplySmartDarkToHost(
+                urlOrHost = "https://bus-tickets.example",
+                themeMode = LumaThemeMode.AMOLED_BLACK,
+                isPrivateMode = false,
+                isSystemDark = true,
+                disabledHosts = setOf("bus-tickets.example"),
+                siteDarkModes = emptyMap(),
+                hasNativeDarkSupport = false
             )
         )
     }

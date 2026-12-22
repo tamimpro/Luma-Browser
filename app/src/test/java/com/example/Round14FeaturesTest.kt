@@ -314,26 +314,37 @@ class Round14FeaturesTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun darkModeJsContainsZeroForcedDarkeningCssAndCleansLegacyArtifacts() {
+    fun darkModeJsUsesSmartAmoledWithoutGlobalInvertAndCleansOnOff() {
         val script = File("src/main/assets/extensions/luma_helper/dark_mode.js").readText()
-        assertFalse("dark_mode.js must not inject SMART_DARK_CSS", script.contains("SMART_DARK_CSS"))
-        assertFalse("dark_mode.js must not use MutationObserver", script.contains("MutationObserver"))
+        assertFalse("dark_mode.js must never use global invert()", script.contains("invert("))
+        assertFalse("dark_mode.js must never use hue-rotate()", script.contains("hue-rotate("))
         assertFalse("dark_mode.js must not use setInterval", script.contains("setInterval"))
-        assertTrue(script.contains("cleanupLegacyForcedArtifacts"))
+        assertTrue("dark_mode.js must persist host config in localStorage for zero-flash new tabs", script.contains("localStorage"))
+        assertTrue("dark_mode.js must restore original styles when OFF", script.contains("restoreSmartDarkArtifacts"))
+        assertTrue("dark_mode.js must use true AMOLED #000000", script.contains("#000000"))
         assertEquals(SiteDarkMode.AUTO, SiteDarkMode.fromId("forced"))
+        assertTrue(DarkWebsitePolicy.shouldApplySmartDarkToHost(
+            urlOrHost = "https://example.com",
+            themeMode = LumaThemeMode.NEBULA,
+            isPrivateMode = false,
+            isSystemDark = true,
+            disabledHosts = emptySet(),
+            hasNativeDarkSupport = false
+        ))
         assertFalse(DarkWebsitePolicy.shouldApplySmartDarkToHost(
             urlOrHost = "https://example.com",
             themeMode = LumaThemeMode.NEBULA,
             isPrivateMode = false,
             isSystemDark = true,
-            disabledHosts = emptySet()
+            disabledHosts = emptySet(),
+            hasNativeDarkSupport = true
         ))
     }
 
     @Test
-    fun versionIs1_1_18Code20WithSameApplicationId() {
+    fun versionIs1_1_22Code24WithSameApplicationId() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(23, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.21", BuildConfig.VERSION_NAME)
+        assertEquals(24, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.22", BuildConfig.VERSION_NAME)
     }
 }

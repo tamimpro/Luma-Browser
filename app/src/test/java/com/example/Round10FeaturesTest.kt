@@ -69,8 +69,8 @@ class Round10FeaturesTest {
                 disabledHosts = disabled
             )
         )
-        // Forced website darkening was completely removed in v1.0.14.
-        assertFalse(
+        // Non-disabled host without native dark gets smart AMOLED dark under dark theme
+        assertTrue(
             DarkWebsitePolicy.shouldApplySmartDarkToHost(
                 urlOrHost = "https://wikipedia.org/wiki/Moon",
                 themeMode = LumaThemeMode.DEEP_SPACE,

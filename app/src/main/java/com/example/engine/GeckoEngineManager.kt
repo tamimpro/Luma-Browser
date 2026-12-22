@@ -643,7 +643,7 @@ object GeckoEngineManager {
             LumaThemeMode.DYNAMIC -> if (systemDarkMode) 0 else 1
             else -> 0 // Dark
         }
-        val bgHex = if (darkActive) "#0B0F1E" else "#FFFFFF"
+        val bgHex = if (darkActive) "#000000" else "#FFFFFF"
         val branch = GeckoPreferenceController.PREF_BRANCH_USER
         GeckoPreferenceController.setGeckoPref("layout.css.prefers-color-scheme.content-override", contentOverride, branch)
         GeckoPreferenceController.setGeckoPref("ui.systemUsesDarkTheme", if (darkActive) 1 else 0, branch)

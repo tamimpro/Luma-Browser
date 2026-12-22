@@ -21,19 +21,31 @@
       "1xbet.com", "1win.pro", "1win.xyz", "melbet.com", "mostbet.com", "betwinner.com",
       "linebet.com", "pin-up.bet", "pin-up.casino", "parimatch.com", "glorycasino.com",
       "jeetbuzz.com", "baji999.live", "mcwcasino.com", "babu88.com", "krikya.com",
-      "nagad88.com", "crickex.com", "marvelbet.com"
+      "nagad88.com", "crickex.com", "marvelbet.com", "ad-maven.net",
+      "profitabledisplaynetwork.com", "highperformancecpmgate.com",
+      "highrevenuecpmnetwork.com", "cpmstar.com", "exoclick.net", "tsyndicate.net",
+      "popmyads.com", "popunderzone.com", "clickunder.net", "onclkds.net",
+      "mbid.io", "adsterra.net", "undertone.net", "teads.com", "outbrain.org", "mgid.io"
     ]);
     var pathMarkers = [
-      "/afu.php", "/popunder", "/clickunder", "/adclick", "/ad_redirect",
-      "/inpage-push", "/inpage_push", "/push-ad", "/ntfc.php", "/invoke.js"
+      "/afu.php", "/popunder", "/pop-under", "/pop_under", "/popunder.js", "/pop.js",
+      "/clickunder", "/click-under", "/click_under", "/adclick", "/ad_redirect",
+      "/fake-player", "/fake_player", "/fakeplay", "/play-now-ad",
+      "/download-now-ad", "/download-ad", "/dl-ad",
+      "/inpage-push", "/inpage_push", "/push-ad", "/interstitial-ad",
+      "/banner-ad", "/ad-banner", "/ad-overlay", "/pause-ad", "/video-ad",
+      "/ntfc.php", "/invoke.js", "/adframe"
     ];
 
     var videoAdDomainSet = new Set([
-      "imasdk.googleapis.com", "pubads.g.doubleclick.net", "securepubads.g.doubleclick.net",
-      "fwmrm.net", "springserve.com", "spotxchange.com", "spotx.tv", "innovid.com",
-      "flashtalking.com", "tremorhub.com", "connatix.com", "aniview.com", "vidazoo.com",
-      "vidoomy.com", "lkqd.net", "adap.tv", "vast.exoclick.com", "syndication.exosrv.com",
-      "adserver.juicyads.com", "ads.trafficjunky.net", "a.magsrv.com", "s.magsrv.com"
+      "imasdk.googleapis.com", "imasdk.google.com", "pubads.g.doubleclick.net",
+      "pubads.doubleclick.net", "securepubads.g.doubleclick.net",
+      "video-ad-stats.googlesyndication.com", "fwmrm.net", "springserve.com",
+      "spotxchange.com", "spotx.tv", "innovid.com", "flashtalking.com", "tremorhub.com",
+      "connatix.com", "aniview.com", "vidazoo.com", "vidoomy.com", "lkqd.net", "adap.tv",
+      "vast.exoclick.com", "v.exoclick.com", "ads.exosrv.com", "syndication.exosrv.com",
+      "adserver.juicyads.com", "ads.trafficjunky.net", "ads.stickyadstv.com",
+      "s.adtng.com", "a.magsrv.com", "s.magsrv.com"
     ]);
     var hiddenNodes = new WeakSet();
     var siteRememberedAdDomains = new Set();
@@ -779,6 +791,32 @@
       } catch (_) {}
     }
 
+    var FAKE_TRAP_TEXT_RE = /\b(play\s+now|watch\s+hd|stream\s+now|fast\s+download|direct\s+download|download\s+now|start\s+download|hd\s+player|video\s+is\s+ready)\b/i;
+
+    function neutralizeFakePlayOrDownloadTraps(el) {
+      if (!adBlockEnabled || !el || el.nodeType !== 1 || hiddenNodes.has(el)) return false;
+      if (isProtectedElement(el) || isRealPlayerControl(el)) return false;
+      try {
+        var tag = el.tagName;
+        if (tag !== "A" && tag !== "DIV" && tag !== "SECTION" && tag !== "ASIDE") return false;
+        var rect = el.getBoundingClientRect();
+        if (rect.width < 90 || rect.height < 36 || rect.width > (window.innerWidth || 400) * 1.05 || rect.height > 460) {
+          return false;
+        }
+        var href = tag === "A" ? resolveAnchorHref(el) : "";
+        var hasAdDest = (href && isKnownAdUrl(href)) || containsAdLinkOrIframe(el);
+        if (!hasAdDest) return false;
+        var text = (el.textContent || "").trim();
+        var hasFakeCue = (text.length > 0 && text.length <= 160 && FAKE_TRAP_TEXT_RE.test(text)) ||
+          (text.length <= 40 && !!el.querySelector("img, svg"));
+        if (hasFakeCue) {
+          collapseNodeAndEmptyWrapper(el);
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
     function scanDomForAds(root) {
       if (!adBlockEnabled || !root || !document.body || isPlaybackSmoothMode()) return;
       try {
@@ -794,6 +832,7 @@
           var node = candidates[i];
           if (hiddenNodes.has(node)) continue;
           if (neutralizeFullPageTapTrap(node)) continue;
+          if (neutralizeFakePlayOrDownloadTraps(node)) continue;
           if (isAdBannerOrFakeNotification(node)) {
             collapseNodeAndEmptyWrapper(node);
           }
@@ -1894,6 +1933,155 @@
       video.addEventListener("progress", function () {
         if (isDocumentFullscreen()) emitVideoState(video, false);
       }, { passive: true });
+
+      bindInlineDoubleTapSeek(video);
+    }
+
+    // Inline (non-fullscreen) video double-tap left/right +/-10s seek with accumulation
+    // and strict capability detection. Never interferes with single-tap controls, scrolling, or pinch zoom.
+    var inlineSeekHudEl = null;
+    var inlineSeekHudTimer = null;
+    var inlineBurstSide = 0;
+    var inlineBurstSec = 0;
+    var inlineBurstExpiresAt = 0;
+
+    function hideInlineSeekHud() {
+      if (inlineSeekHudTimer !== null) {
+        clearTimeout(inlineSeekHudTimer);
+        inlineSeekHudTimer = null;
+      }
+      if (inlineSeekHudEl && inlineSeekHudEl.parentNode) {
+        inlineSeekHudEl.parentNode.removeChild(inlineSeekHudEl);
+      }
+      inlineSeekHudEl = null;
+      inlineBurstSide = 0;
+      inlineBurstSec = 0;
+    }
+
+    function showInlineSeekHud(video, side, burstSec) {
+      try {
+        var rect = video.getBoundingClientRect();
+        if (rect.width < 120 || rect.height < 80) return;
+        if (!inlineSeekHudEl) {
+          inlineSeekHudEl = document.createElement("div");
+          inlineSeekHudEl.setAttribute("data-luma-seek-hud", "1");
+          inlineSeekHudEl.style.cssText = [
+            "position:fixed",
+            "z-index:2147483645",
+            "pointer-events:none",
+            "padding:8px 14px",
+            "border-radius:999px",
+            "background:rgba(10,14,24,0.82)",
+            "color:#FFFFFF",
+            "font-family:system-ui,-apple-system,sans-serif",
+            "font-size:13px",
+            "font-weight:600",
+            "letter-spacing:0.2px",
+            "box-shadow:0 4px 14px rgba(0,0,0,0.45)",
+            "transform:translate(-50%,-50%)",
+            "transition:opacity 140ms ease"
+          ].join(";");
+          document.body.appendChild(inlineSeekHudEl);
+        }
+        var x = side < 0 ? (rect.left + rect.width * 0.22) : (rect.left + rect.width * 0.78);
+        var y = rect.top + rect.height * 0.5;
+        inlineSeekHudEl.style.left = Math.round(x) + "px";
+        inlineSeekHudEl.style.top = Math.round(y) + "px";
+        inlineSeekHudEl.style.opacity = "1";
+        inlineSeekHudEl.textContent = side < 0 ? ("\u21BA -" + burstSec + "s") : ("+" + burstSec + "s \u21BB");
+        if (inlineSeekHudTimer !== null) clearTimeout(inlineSeekHudTimer);
+        inlineSeekHudTimer = setTimeout(function () {
+          hideInlineSeekHud();
+        }, 700);
+      } catch (_) {}
+    }
+
+    function bindInlineDoubleTapSeek(video) {
+      if (!video || video.getAttribute("data-luma-inline-dtap") === "1") return;
+      try {
+        video.setAttribute("data-luma-inline-dtap", "1");
+        var touchStartX = 0;
+        var touchStartY = 0;
+        var touchMoved = false;
+        var lastTapAt = 0;
+        var lastTapX = 0;
+        var lastTapY = 0;
+        var lastTapSide = 0;
+
+        video.addEventListener("touchstart", function (e) {
+          if (isDocumentFullscreen() || !e.touches || e.touches.length !== 1) {
+            touchMoved = true;
+            return;
+          }
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+          touchMoved = false;
+        }, { passive: true });
+
+        video.addEventListener("touchmove", function (e) {
+          if (!e.touches || e.touches.length !== 1) {
+            touchMoved = true;
+            return;
+          }
+          var dx = e.touches[0].clientX - touchStartX;
+          var dy = e.touches[0].clientY - touchStartY;
+          if ((dx * dx + dy * dy) > 196) {
+            touchMoved = true;
+          }
+        }, { passive: true });
+
+        video.addEventListener("touchend", function (e) {
+          if (isDocumentFullscreen() || touchMoved) return;
+          if (!e.changedTouches || e.changedTouches.length !== 1) return;
+          var range = resolveSeekRange(video);
+          if (!range.canSeek || video.error) return;
+          var rect = video.getBoundingClientRect();
+          if (rect.width < 120 || rect.height < 80) return;
+
+          var tx = e.changedTouches[0].clientX;
+          var ty = e.changedTouches[0].clientY;
+          var relX = (tx - rect.left) / rect.width;
+          var side = 0;
+          if (relX < 0.38) side = -1;
+          else if (relX > 0.62) side = 1;
+          else {
+            lastTapAt = 0;
+            return;
+          }
+
+          var now = Date.now();
+          var withinTime = (now - lastTapAt) > 40 && (now - lastTapAt) <= 320;
+          var dx = tx - lastTapX;
+          var dy = ty - lastTapY;
+          var withinDist = (dx * dx + dy * dy) <= 2304;
+          if (withinTime && withinDist && lastTapSide === side) {
+            var delta = side < 0 ? -10 : 10;
+            var baseNow = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+            var res = performRealSeek(video, baseNow + delta);
+            if (res.handled) {
+              if (now <= inlineBurstExpiresAt && inlineBurstSide === side) {
+                inlineBurstSec += 10;
+              } else {
+                inlineBurstSide = side;
+                inlineBurstSec = 10;
+              }
+              inlineBurstExpiresAt = now + 800;
+              showInlineSeekHud(video, side, inlineBurstSec);
+              emitVideoState(video, true, false);
+            }
+            // Allow rapid follow-up taps to continue accumulating without resetting
+            lastTapAt = now;
+            lastTapX = tx;
+            lastTapY = ty;
+            lastTapSide = side;
+          } else {
+            lastTapAt = now;
+            lastTapX = tx;
+            lastTapY = ty;
+            lastTapSide = side;
+          }
+        }, { passive: true });
+      } catch (_) {}
     }
 
     function bindAllVideos() {
@@ -1907,6 +2095,7 @@
 
     function handleFullscreenChange() {
       if (isDocumentFullscreen()) {
+        hideInlineSeekHud();
         pauseCosmeticWorkForPlayback();
         var v = findActiveVideoElement();
         if (v) {
@@ -2132,8 +2321,11 @@
                 sawAdded = true;
                 for (var j = 0; j < added.length; j++) {
                   var n = added[j];
-                  if (n && n.nodeType === 1 && (n.tagName === "VIDEO" || (n.querySelector && n.querySelector("video")))) {
-                    sawVideo = true;
+                  if (n && n.nodeType === 1) {
+                    if (n.hasAttribute && n.hasAttribute("data-luma-seek-hud")) continue;
+                    if (n.tagName === "VIDEO" || (n.querySelector && n.querySelector("video"))) {
+                      sawVideo = true;
+                    }
                   }
                 }
               }

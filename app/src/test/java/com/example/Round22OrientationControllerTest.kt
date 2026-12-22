@@ -496,7 +496,7 @@ class Round22OrientationControllerTest {
         }
 
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(23, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.21", BuildConfig.VERSION_NAME)
+        assertEquals(24, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.22", BuildConfig.VERSION_NAME)
     }
 }

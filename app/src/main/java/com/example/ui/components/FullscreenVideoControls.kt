@@ -267,15 +267,27 @@ fun FullscreenVideoControlsOverlay(
                                 return@detectTapGestures
                             }
                             if (offset.x < widthPx * 0.42f) {
+                                val (nextSide, nextBurst) = FullscreenVideoState.accumulateDoubleTapSeek(
+                                    currentSide = doubleTapSide,
+                                    currentBurstSec = doubleTapBurstSec,
+                                    tapSide = -1,
+                                    stepSec = 10
+                                )
                                 onSeekBy(-10.0)
-                                doubleTapBurstSec = if (doubleTapSide == -1) doubleTapBurstSec + 10 else 10
-                                doubleTapSide = -1
+                                doubleTapSide = nextSide
+                                doubleTapBurstSec = nextBurst
                                 doubleTapNonce++
                                 interactionNonce++
                             } else if (offset.x > widthPx * 0.58f) {
+                                val (nextSide, nextBurst) = FullscreenVideoState.accumulateDoubleTapSeek(
+                                    currentSide = doubleTapSide,
+                                    currentBurstSec = doubleTapBurstSec,
+                                    tapSide = 1,
+                                    stepSec = 10
+                                )
                                 onSeekBy(10.0)
-                                doubleTapBurstSec = if (doubleTapSide == 1) doubleTapBurstSec + 10 else 10
-                                doubleTapSide = 1
+                                doubleTapSide = nextSide
+                                doubleTapBurstSec = nextBurst
                                 doubleTapNonce++
                                 interactionNonce++
                             } else {
@@ -955,20 +967,27 @@ private fun VideoSeekBarWithBuffer(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var precisionScale by remember { mutableFloatStateOf(1f) }
 
+    LaunchedEffect(durationSec) {
+        if (!durationSec.isFinite() || durationSec <= 0.0) {
+            isDragging = false
+            onScrubStateChanged(false)
+        }
+    }
+
     val playedFraction = if (isDragging) {
-        dragFraction
-    } else if (durationSec > 0.0) {
+        dragFraction.coerceIn(0f, 1f)
+    } else if (durationSec.isFinite() && durationSec > 0.0) {
         (currentTimeSec / durationSec).toFloat().coerceIn(0f, 1f)
     } else {
         0f
     }
-    val bufferedFraction = if (durationSec > 0.0) {
+    val bufferedFraction = if (durationSec.isFinite() && durationSec > 0.0) {
         (bufferedEndSec / durationSec).toFloat().coerceIn(0f, 1f)
     } else {
         0f
     }
     val primaryColor = MaterialTheme.colorScheme.primary
-    val previewSeconds = (dragFraction * durationSec).coerceIn(0.0, durationSec.coerceAtLeast(0.0))
+    val previewSeconds = FullscreenVideoState.clampSeekTarget(dragFraction * durationSec, 0.0, durationSec)
 
     Box(
         modifier = Modifier
