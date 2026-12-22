@@ -85,6 +85,82 @@ fun LumaThemeMode.previewBackgroundColor(): Color = when (this) {
     LumaThemeMode.DYNAMIC -> DeepSpaceSurface
 }
 
+data class ChromeToolbarColors(
+    val toolbarBg: Color,
+    val omniboxBg: Color,
+    val omniboxFocusedBg: Color,
+    val inactiveChipBg: Color,
+    val activeChipBg: Color,
+    val closeBadgeBg: Color,
+    val topHairline: Color,
+    val iconTint: Color,
+    val subtleIconTint: Color,
+    val textTint: Color
+)
+
+fun resolveChromeToolbarColors(
+    themeMode: LumaThemeMode,
+    isPrivateMode: Boolean,
+    colorScheme: ColorScheme
+): ChromeToolbarColors {
+    val isLightTheme = !isPrivateMode && (
+        themeMode == LumaThemeMode.LUNAR_LIGHT ||
+            (themeMode == LumaThemeMode.DYNAMIC &&
+                colorScheme.background.red > 0.6f &&
+                colorScheme.background.green > 0.6f &&
+                colorScheme.background.blue > 0.6f)
+        )
+    if (isLightTheme) {
+        return ChromeToolbarColors(
+            toolbarBg = Color(0xFFF6F7F9),
+            omniboxBg = Color(0xFFE7EAEE),
+            omniboxFocusedBg = Color(0xFFE1E5EB),
+            inactiveChipBg = Color(0xFFE4E7EC),
+            activeChipBg = Color(0xFFFFFFFF),
+            closeBadgeBg = Color(0xFFDDE1E7),
+            topHairline = Color(0x14000000),
+            iconTint = Color(0xFF1F2329),
+            subtleIconTint = Color(0xFF5A616E),
+            textTint = Color(0xFF1F2329)
+        )
+    }
+
+    // Dark themes always use a calm flat neutral toolbar close to the page bottom (never a bright purple card).
+    val neutralToolbarBg = when {
+        isPrivateMode -> Color(0xFF161518)
+        themeMode == LumaThemeMode.AMOLED_BLACK -> Color(0xFF0A0A0C)
+        themeMode == LumaThemeMode.NEBULA -> Color(0xFF121215)
+        themeMode == LumaThemeMode.GALAXY -> Color(0xFF111215)
+        themeMode == LumaThemeMode.PLANET_SURFACE -> Color(0xFF121315)
+        themeMode == LumaThemeMode.DEEP_SPACE_STATION -> Color(0xFF0F1214)
+        themeMode == LumaThemeMode.AURORA_SKY -> Color(0xFF0F1313)
+        themeMode == LumaThemeMode.DYNAMIC -> Color(0xFF121214)
+        else -> Color(0xFF101216)
+    }
+    val neutralOmniboxBg = when {
+        isPrivateMode -> Color(0xFF26242A)
+        themeMode == LumaThemeMode.AMOLED_BLACK -> Color(0xFF1C1C20)
+        else -> Color(0xFF232428)
+    }
+    val neutralOmniboxFocusedBg = when {
+        isPrivateMode -> Color(0xFF2E2C33)
+        themeMode == LumaThemeMode.AMOLED_BLACK -> Color(0xFF232328)
+        else -> Color(0xFF2A2C31)
+    }
+    return ChromeToolbarColors(
+        toolbarBg = neutralToolbarBg,
+        omniboxBg = neutralOmniboxBg,
+        omniboxFocusedBg = neutralOmniboxFocusedBg,
+        inactiveChipBg = Color(0xFF242529),
+        activeChipBg = Color(0xFF1B1C20),
+        closeBadgeBg = Color(0xFF34363C),
+        topHairline = Color(0x18FFFFFF),
+        iconTint = Color(0xFFE6E8EC),
+        subtleIconTint = Color(0xFFA0A5AE),
+        textTint = Color(0xFFECEEF2)
+    )
+}
+
 private val DeepSpaceColorScheme = darkColorScheme(
     primary = DeepSpacePrimary,
     onPrimary = Color(0xFF09122E),

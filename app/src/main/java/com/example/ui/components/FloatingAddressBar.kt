@@ -2,10 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -26,6 +24,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -61,14 +60,13 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TabUnselected
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -87,19 +85,17 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -121,20 +117,29 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.core.AddressBarState
 import com.example.core.BrowserTab
+import com.example.core.LumaThemeMode
 import com.example.core.PageSecurityState
 import com.example.core.TabGroup
 import com.example.core.UrlUtils
 import com.example.data.UrlSuggestion
+import com.example.ui.theme.ChromeToolbarColors
 import com.example.ui.theme.LumaSpace
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import com.example.ui.theme.resolveChromeToolbarColors
 import kotlin.math.abs
 
 /**
- * Bottom one-row thumb-reachable chrome + full Chrome-style Tab Group Strip above it.
- * Placed in a root Column below the web viewport so page content ends cleanly above the bar.
+ * Chrome Android style flat full-width bottom toolbar.
+ * Reaches both display edges and extends seamlessly into the system gesture/navigation inset.
+ * No floating card, no outer margins, no glowing border, no shadow, no separate group bar.
+ *
+ * Measured heights above system navigation/gesture inset:
+ * - Group row (only when active tab belongs to a group and not editing URL): 60.dp
+ * - URL row: 64.dp
+ * - Total grouped: 124.dp + system nav inset
+ * - Total ungrouped / editing: 64.dp + system nav inset (or flush above IME keyboard)
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -170,6 +175,8 @@ fun FloatingAddressBar(
     onMoveTabToGroup: (tabId: String) -> Unit,
     onDuplicateTabFromStrip: (tabId: String) -> Unit,
     onReorderGroupTab: (groupId: String, fromTabId: String, toTabId: String) -> Unit,
+    themeMode: LumaThemeMode = LumaThemeMode.DEEP_SPACE,
+    isPrivateMode: Boolean = false,
     isKeyboardVisible: Boolean = false,
     onHeightChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
@@ -179,8 +186,12 @@ fun FloatingAddressBar(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+
+    val colorScheme = MaterialTheme.colorScheme
+    val toolbarColors = remember(themeMode, isPrivateMode, colorScheme) {
+        resolveChromeToolbarColors(themeMode, isPrivateMode, colorScheme)
+    }
 
     var fieldValue by remember {
         mutableStateOf(TextFieldValue(addressBarState.editingText))
@@ -206,7 +217,7 @@ fun FloatingAddressBar(
         label = "pageLoadProgress"
     )
 
-    // Keep TextFieldValue synced with policy (tapping bar selects all URL text)
+    // Keep TextFieldValue synced with policy (tapping omnibox selects all URL text)
     LaunchedEffect(
         addressBarState.isEditing,
         addressBarState.displayUrl,
@@ -248,66 +259,32 @@ fun FloatingAddressBar(
         }
     }
 
-    val focusHorizontalInset by animateDpAsState(
-        targetValue = if (addressBarState.isEditing) 0.dp else 2.dp,
-        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 190),
-        label = "barFocusInset"
-    )
-    val capsuleCornerRadius by animateDpAsState(
-        targetValue = if (addressBarState.isEditing) 20.dp else 24.dp,
-        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 200),
-        label = "barCornerRadius"
-    )
-    val capsuleBorderWidth by animateDpAsState(
-        targetValue = if (addressBarState.isEditing) 1.5.dp else 1.dp,
-        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
-        label = "barBorderWidth"
-    )
-    val focusScale by animateFloatAsState(
-        targetValue = if (addressBarState.isEditing && !reducedMotion) 1.006f else 1f,
-        animationSpec = LumaMotion.orbSpring(reducedMotion),
-        label = "barFocusScale"
-    )
-    val groupActiveColor = activeGroup?.let { Color(it.color.argb) }
-    val capsuleBorderColor by animateColorAsState(
-        targetValue = when {
-            addressBarState.isEditing -> MaterialTheme.colorScheme.primary
-            tab?.isPrivate == true -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-            groupActiveColor != null && groupTabs.isNotEmpty() -> groupActiveColor.copy(alpha = 0.48f)
-            else -> MaterialTheme.colorScheme.outline
-        },
-        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
-        label = "barBorderColor"
-    )
-    val pillBackgroundColor by animateColorAsState(
+    val omniboxBg by animateColorAsState(
         targetValue = if (addressBarState.isEditing) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            toolbarColors.omniboxFocusedBg
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+            toolbarColors.omniboxBg
         },
-        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 180),
-        label = "barPillBg"
+        animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 160),
+        label = "chromeOmniboxBg"
     )
 
-    // Address bar swipe state for group tab switching with boundary bounce
-    val barSwipeOffset = remember { Animatable(0f) }
-    val swipeThresholdPx = with(density) { 58.dp.toPx() }
+    val swipeThresholdPx = with(density) { 64.dp.toPx() }
     var previewNeighborIndex by remember { mutableIntStateOf(-1) }
+    var swipeAccumulatedPx by remember { mutableFloatStateOf(0f) }
     val activeIdxInGroup = remember(tab?.id, groupTabs) {
         groupTabs.indexOfFirst { it.id == tab?.id }
     }
-    val bottomOuterMargin = if (isKeyboardVisible || addressBarState.isEditing) 0.dp else 4.dp
-    val topOuterMargin = if (isKeyboardVisible || addressBarState.isEditing) 0.dp else 2.dp
 
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Suggestions list floats cleanly above the unified bottom chrome bar without inflating chrome height.
+        // Suggestions list floats above the flat bottom toolbar without inflating bottomChromeHeightPx.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AnimatedVisibility(
@@ -318,23 +295,23 @@ fun FloatingAddressBar(
                     fadeOut(LumaMotion.spec(reducedMotion, 120))
             ) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp,
+                    shape = RoundedCornerShape(16.dp),
+                    color = toolbarColors.toolbarBg,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .widthIn(max = 620.dp)
                         .fillMaxWidth()
                         .padding(bottom = LumaSpace.sm)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+                        .border(1.dp, toolbarColors.topHairline, RoundedCornerShape(16.dp))
                 ) {
                     LazyColumn(
                         modifier = Modifier.heightIn(max = 220.dp)
                     ) {
                         itemsIndexed(suggestions, key = { _, item -> item.url }) { _, item ->
                             val highlightColor = MaterialTheme.colorScheme.primary
-                            val titleColor = MaterialTheme.colorScheme.onSurface
-                            val urlColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            val titleColor = toolbarColors.textTint
+                            val urlColor = toolbarColors.subtleIconTint
                             val query = addressBarState.editingText
                             val highlightedTitle = remember(item.title, query, highlightColor, titleColor) {
                                 buildHighlightedSuggestionText(item.title, query, highlightColor, titleColor)
@@ -355,7 +332,7 @@ fun FloatingAddressBar(
                                 Icon(
                                     imageVector = if (item.isBookmark) Icons.Rounded.Bookmark else Icons.Rounded.History,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = toolbarColors.subtleIconTint,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(LumaSpace.md))
@@ -378,91 +355,109 @@ fun FloatingAddressBar(
                     }
                 }
             }
-
         }
 
-        // Solid edge-to-edge bottom chrome band covers the system navigation/gesture inset so no web pixels
-        // can ever bleed beneath the unified bar, while keeping keyboard open completely flush (0dp extra gap).
+        // Single flat full-width bottom toolbar extending edge-to-edge and down through the system nav/gesture inset.
+        // Zero card, zero rounded corners, zero glowing border, zero outer margins, zero shadow.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
+                .background(toolbarColors.toolbarBg)
+                .drawBehind {
+                    drawLine(
+                        color = toolbarColors.topHairline,
+                        start = Offset(0f, 0.5f),
+                        end = Offset(size.width, 0.5f),
+                        strokeWidth = 1f
+                    )
+                }
                 .windowInsetsPadding(
                     WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)
                 )
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-            contentAlignment = Alignment.Center
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .testTag("unified_bottom_chrome_bar")
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { onHeightChanged(it.height) }
-                    .padding(start = 6.dp, end = 6.dp, top = topOuterMargin, bottom = bottomOuterMargin),
-                contentAlignment = Alignment.Center
             ) {
-                // ONE single unified bottom bar container:
-                // - When grouped and not editing: compact 34dp favicon-only micro-row above 52dp URL row (86dp bar + margins).
-                // - When ungrouped or editing: 52dp URL row only (56-58dp total above system inset).
-                Surface(
-                    shape = RoundedCornerShape(capsuleCornerRadius),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = if (addressBarState.isEditing) 6.dp else 3.dp,
-                    shadowElevation = 0.dp,
+                // Group row: flat 60dp row directly above URL row, same toolbar background, no divider, no dot, no text.
+                AnimatedVisibility(
+                    visible = !addressBarState.isEditing && activeGroup != null && groupTabs.isNotEmpty(),
+                    enter = expandVertically(LumaMotion.spec(reducedMotion, 180)) +
+                        fadeIn(LumaMotion.spec(reducedMotion, 140)),
+                    exit = shrinkVertically(LumaMotion.spec(reducedMotion, 150)) +
+                        fadeOut(LumaMotion.spec(reducedMotion, 110))
+                ) {
+                    if (activeGroup != null) {
+                        TabGroupChromeRow(
+                            group = activeGroup,
+                            groupTabs = groupTabs,
+                            activeTabId = tab?.id,
+                            previewIndex = previewNeighborIndex,
+                            hasOtherGroups = otherGroups.isNotEmpty(),
+                            toolbarColors = toolbarColors,
+                            reducedMotion = reducedMotion,
+                            onSelectTab = { targetId ->
+                                val targetIdx = groupTabs.indexOfFirst { it.id == targetId }
+                                val dir = when {
+                                    activeIdxInGroup >= 0 && targetIdx > activeIdxInGroup -> 1
+                                    activeIdxInGroup >= 0 && targetIdx < activeIdxInGroup -> -1
+                                    else -> 0
+                                }
+                                onSelectGroupTab(targetId, dir)
+                            },
+                            onAddTabInGroup = { onNewBlankTabInGroup(activeGroup.id) },
+                            onOpenGroupOverview = { onTapGroupChip(activeGroup.id) },
+                            onCloseTab = onCloseTabFromStrip,
+                            onRemoveFromGroup = onRemoveTabFromGroup,
+                            onMoveToGroup = onMoveTabToGroup,
+                            onDuplicateTab = onDuplicateTabFromStrip,
+                            onReorderTab = { fromId, toId ->
+                                onReorderGroupTab(activeGroup.id, fromId, toId)
+                            }
+                        )
+                    }
+                }
+
+                // URL row: flat 64dp Chrome Android bottom toolbar arrangement:
+                // Left: Home icon | Center: Omnibox pill (lock/site-settings + domain/URL) | Right: +, [count], 3-dot menu.
+                Row(
                     modifier = Modifier
-                        .widthIn(max = 620.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = focusHorizontalInset)
-                        .graphicsLayer {
-                            translationX = barSwipeOffset.value
-                            scaleX = focusScale
-                            scaleY = focusScale
-                        }
+                        .height(64.dp)
+                        .padding(horizontal = 4.dp)
                         .then(
                             if (!addressBarState.isEditing && groupTabs.size > 1) {
                                 Modifier.pointerInput(tab?.id, groupTabs.size) {
                                     detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            swipeAccumulatedPx = 0f
+                                            previewNeighborIndex = -1
+                                        },
                                         onDragEnd = {
-                                            val delta = barSwipeOffset.value
-                                            scope.launch {
-                                                if (delta <= -swipeThresholdPx && activeIdxInGroup < groupTabs.lastIndex) {
-                                                    onSwipeGroupTab(1)
-                                                } else if (delta >= swipeThresholdPx && activeIdxInGroup > 0) {
-                                                    onSwipeGroupTab(-1)
-                                                }
-                                                previewNeighborIndex = -1
-                                                barSwipeOffset.animateTo(
-                                                    0f,
-                                                    animationSpec = LumaMotion.springCard(reducedMotion)
-                                                )
+                                            if (swipeAccumulatedPx <= -swipeThresholdPx && activeIdxInGroup < groupTabs.lastIndex) {
+                                                onSwipeGroupTab(1)
+                                            } else if (swipeAccumulatedPx >= swipeThresholdPx && activeIdxInGroup > 0) {
+                                                onSwipeGroupTab(-1)
                                             }
+                                            swipeAccumulatedPx = 0f
+                                            previewNeighborIndex = -1
                                         },
                                         onDragCancel = {
+                                            swipeAccumulatedPx = 0f
                                             previewNeighborIndex = -1
-                                            scope.launch {
-                                                barSwipeOffset.animateTo(0f, animationSpec = LumaMotion.springCard(reducedMotion))
-                                            }
                                         },
                                         onHorizontalDrag = { _, dragAmount ->
-                                            val nextOffset = barSwipeOffset.value + dragAmount
-                                            val draggingNext = nextOffset < 0f
-                                            val canMove = if (draggingNext) {
-                                                activeIdxInGroup in 0 until groupTabs.lastIndex
-                                            } else {
-                                                activeIdxInGroup > 0
-                                            }
-                                            val damped = if (canMove) {
-                                                nextOffset.coerceIn(-swipeThresholdPx * 1.4f, swipeThresholdPx * 1.4f)
-                                            } else {
-                                                (barSwipeOffset.value + dragAmount * 0.22f)
-                                                    .coerceIn(-swipeThresholdPx * 0.4f, swipeThresholdPx * 0.4f)
-                                            }
+                                            swipeAccumulatedPx += dragAmount
                                             previewNeighborIndex = when {
-                                                !canMove -> -1
-                                                damped <= -swipeThresholdPx * 0.55f -> activeIdxInGroup + 1
-                                                damped >= swipeThresholdPx * 0.55f -> activeIdxInGroup - 1
+                                                swipeAccumulatedPx <= -swipeThresholdPx * 0.55f &&
+                                                    activeIdxInGroup < groupTabs.lastIndex -> activeIdxInGroup + 1
+                                                swipeAccumulatedPx >= swipeThresholdPx * 0.55f &&
+                                                    activeIdxInGroup > 0 -> activeIdxInGroup - 1
                                                 else -> -1
                                             }
-                                            scope.launch { barSwipeOffset.snapTo(damped) }
                                         }
                                     )
                                 }
@@ -470,73 +465,11 @@ fun FloatingAddressBar(
                                 Modifier
                             }
                         )
-                        .clip(RoundedCornerShape(capsuleCornerRadius))
-                        .border(capsuleBorderWidth, capsuleBorderColor, RoundedCornerShape(capsuleCornerRadius))
-                        .testTag("unified_bottom_chrome_bar")
+                        .testTag("chrome_url_row"),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (tab?.isLoading == true && !addressBarState.isEditing) {
-                            OrbitalProgressBar(
-                                progress = animatedProgress.coerceAtLeast(0.06f),
-                                reducedMotion = reducedMotion,
-                                height = 2.dp
-                            )
-                        }
-
-                        // Compact favicon-only group micro-row living inside the SAME single container (no second card, no dot, no text, no divider).
-                        AnimatedVisibility(
-                            visible = !addressBarState.isEditing && activeGroup != null && groupTabs.isNotEmpty(),
-                            enter = expandVertically(LumaMotion.spec(reducedMotion, 180)) +
-                                fadeIn(LumaMotion.spec(reducedMotion, 150)),
-                            exit = shrinkVertically(LumaMotion.spec(reducedMotion, 150)) +
-                                fadeOut(LumaMotion.spec(reducedMotion, 120))
-                        ) {
-                            if (activeGroup != null) {
-                                TabGroupMicroRow(
-                                    group = activeGroup,
-                                    groupTabs = groupTabs,
-                                    activeTabId = tab?.id,
-                                    previewIndex = previewNeighborIndex,
-                                    hasOtherGroups = otherGroups.isNotEmpty(),
-                                    reducedMotion = reducedMotion,
-                                    onSelectTab = { targetId ->
-                                        val targetIdx = groupTabs.indexOfFirst { it.id == targetId }
-                                        val dir = when {
-                                            activeIdxInGroup >= 0 && targetIdx > activeIdxInGroup -> 1
-                                            activeIdxInGroup >= 0 && targetIdx < activeIdxInGroup -> -1
-                                            else -> 0
-                                        }
-                                        onSelectGroupTab(targetId, dir)
-                                    },
-                                    onAddTabInGroup = { onNewBlankTabInGroup(activeGroup.id) },
-                                    onCloseTab = onCloseTabFromStrip,
-                                    onRemoveFromGroup = onRemoveTabFromGroup,
-                                    onMoveToGroup = onMoveTabToGroup,
-                                    onDuplicateTab = onDuplicateTabFromStrip,
-                                    onReorderTab = { fromId, toId ->
-                                        onReorderGroupTab(activeGroup.id, fromId, toId)
-                                    }
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                        if (!addressBarState.isEditing && tab != null && !tab.isHomepage) {
-                            // Equal 48dp Home button (tap = homepage in current tab, longPress = homepage in new tab)
-                            HomeChromeButton(
-                                onClick = onGoHome,
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onOpenHomeInNewTab()
-                                }
-                            )
-                        } else if (!addressBarState.isEditing && tab?.isPrivate == true) {
+                    if (!addressBarState.isEditing) {
+                        if (tab?.isPrivate == true && tab.isHomepage) {
                             Box(
                                 modifier = Modifier.size(48.dp),
                                 contentAlignment = Alignment.Center
@@ -544,345 +477,353 @@ fun FloatingAddressBar(
                                 Icon(
                                     imageVector = Icons.Rounded.VisibilityOff,
                                     contentDescription = "Private tab",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
-                        // Central Address Field Pill (Shield + Host/Input + Reload/Stop inside pill)
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .widthIn(min = 84.dp)
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(pillBackgroundColor)
-                                .clickable(enabled = !addressBarState.isEditing) { onTapBar() }
-                                .padding(
-                                    start = if (!addressBarState.isEditing && tab != null && !tab.isHomepage) 2.dp else 12.dp,
-                                    end = if (!addressBarState.isEditing && tab != null && !tab.isHomepage) 2.dp else 6.dp
-                                ),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (!addressBarState.isEditing) {
-                                val committedUrl = if (tab == null || tab.isHomepage) {
-                                    ""
-                                } else {
-                                    UrlUtils.stripUserinfo(tab.url)
-                                }
-                                val isPendingFromBlank = tab != null && !tab.isHomepage &&
-                                    committedUrl.isBlank() && !tab.pendingUrl.isNullOrBlank()
-                                val onLoadedPage = tab != null && !tab.isHomepage && committedUrl.isNotBlank()
-                                if (onLoadedPage) {
-                                    val effectiveSecurity = when {
-                                        tab.securityState == PageSecurityState.SECURE && !tab.hasMixedContentWarning ->
-                                            PageSecurityState.SECURE
-                                        tab.securityState == PageSecurityState.INSECURE_WARNING || tab.hasMixedContentWarning ->
-                                            PageSecurityState.INSECURE_WARNING
-                                        committedUrl.startsWith("http://", ignoreCase = true) && !tab.isLoading ->
-                                            PageSecurityState.INSECURE_WARNING
-                                        committedUrl.startsWith("ftp://", ignoreCase = true) && !tab.isLoading ->
-                                            PageSecurityState.INSECURE_WARNING
-                                        else -> PageSecurityState.LOADING_NEUTRAL
-                                    }
-                                    val securityIcon = when (effectiveSecurity) {
-                                        PageSecurityState.SECURE -> Icons.Rounded.Lock
-                                        PageSecurityState.INSECURE_WARNING -> Icons.Rounded.WarningAmber
-                                        PageSecurityState.LOADING_NEUTRAL -> Icons.Rounded.Public
-                                    }
-                                    val securityTint = when (effectiveSecurity) {
-                                        PageSecurityState.SECURE -> MaterialTheme.colorScheme.primary
-                                        PageSecurityState.INSECURE_WARNING -> MaterialTheme.colorScheme.error
-                                        PageSecurityState.LOADING_NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                    val securityDesc = when (effectiveSecurity) {
-                                        PageSecurityState.SECURE -> "Secure connection and certificate info"
-                                        PageSecurityState.INSECURE_WARNING -> "Unencrypted or warning connection info"
-                                        PageSecurityState.LOADING_NEUTRAL -> "Connection status and site info"
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .defaultMinSize(minWidth = 38.dp, minHeight = 44.dp)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onTapShield)
-                                            .padding(horizontal = 6.dp)
-                                            .testTag("shield_button"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = securityIcon,
-                                                contentDescription = securityDesc,
-                                                tint = securityTint,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            if (tab.blockedTrackersCount > 0) {
-                                                Spacer(modifier = Modifier.width(2.dp))
-                                                Text(
-                                                    text = tab.blockedTrackersCount.coerceAtMost(99).toString(),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.testTag("toolbar_tracker_count")
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else if (isPendingFromBlank) {
-                                    Box(
-                                        modifier = Modifier
-                                            .defaultMinSize(minWidth = 36.dp, minHeight = 44.dp)
-                                            .padding(horizontal = 6.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Public,
-                                            contentDescription = "Loading page",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                }
-
-                                if (isPendingFromBlank) {
-                                    Text(
-                                        text = "Loading…",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("address_bar_loading_neutral")
-                                    )
-                                } else if (!onLoadedPage) {
-                                    Text(
-                                        text = "Search or enter address",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                } else {
-                                    val split = remember(committedUrl) {
-                                        UrlUtils.splitHostForDisplay(committedUrl)
-                                    }
-                                    val hostColor = MaterialTheme.colorScheme.onSurface
-                                    val subColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                                    val pathColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                                    val schemeWarningColor = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("address_bar_display_url"),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (split.schemePrefix.isNotEmpty()) {
-                                            Text(
-                                                text = split.schemePrefix,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = schemeWarningColor,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                        if (split.subdomainPrefix.isNotEmpty()) {
-                                            Text(
-                                                text = split.subdomainPrefix,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = subColor,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                        }
-                                        Text(
-                                            text = split.registrableDomain.ifBlank { split.fullHost },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = hostColor,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.testTag("address_bar_registrable_domain")
-                                        )
-                                        if (split.pathAndQuery.isNotEmpty()) {
-                                            Text(
-                                                text = split.pathAndQuery,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = pathColor,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (tab != null && !tab.isHomepage) {
-                                    ReloadChromeButton(
-                                        isLoading = tab.isLoading,
-                                        reducedMotion = reducedMotion,
-                                        onClick = onReloadOrStop
-                                    )
-                                } else if (voiceAvailable) {
-                                    IconButton(
-                                        onClick = onVoiceSearch,
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Mic,
-                                            contentDescription = "Voice search",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                BasicTextField(
-                                    value = fieldValue,
-                                    onValueChange = { updated ->
-                                        if (!addressBarState.isEditing) return@BasicTextField
-                                        val textChanged = updated.text != fieldValue.text
-                                        fieldValue = updated
-                                        if (textChanged) {
-                                            onTextChange(updated.text)
-                                        }
-                                    },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Uri,
-                                        imeAction = ImeAction.Go
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = { onSubmitUrl(fieldValue.text) }
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .focusRequester(focusRequester)
-                                        .testTag("address_bar_input"),
-                                    decorationBox = { innerTextField ->
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 36.dp),
-                                            contentAlignment = Alignment.CenterStart
-                                        ) {
-                                            if (fieldValue.text.isEmpty()) {
-                                                Text(
-                                                    text = "Search or enter URL",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            innerTextField()
-                                        }
-                                    }
-                                )
-                                if (fieldValue.text.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                fieldValue = TextFieldValue("")
-                                                onTextChange("")
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Clear address",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (addressBarState.isEditing) {
-                            if (voiceAvailable) {
-                                IconButton(
-                                    onClick = onVoiceSearch,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Mic,
-                                        contentDescription = "Voice search",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = onQrScan,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.QrCodeScanner,
-                                    contentDescription = "Scan QR code",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = onDismissEditing,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close address input",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    tint = toolbarColors.iconTint,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         } else {
-                            TabCountPillButton(
-                                count = tabCountInMode,
-                                onClick = onOpenTabSwitcher
+                            HomeChromeButton(
+                                iconTint = toolbarColors.iconTint,
+                                onClick = onGoHome,
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onOpenHomeInNewTab()
+                                }
                             )
-                            MenuChromeButton(onClick = onOpenMenu)
                         }
                     }
+
+                    // Wide rounded omnibox pill
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .widthIn(min = 96.dp)
+                            .height(44.dp)
+                            .padding(horizontal = if (addressBarState.isEditing) 6.dp else 4.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(omniboxBg)
+                            .clickable(enabled = !addressBarState.isEditing) { onTapBar() }
+                            .padding(
+                                start = if (!addressBarState.isEditing && tab != null && !tab.isHomepage) 4.dp else 14.dp,
+                                end = if (!addressBarState.isEditing) 12.dp else 8.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!addressBarState.isEditing) {
+                            val committedUrl = if (tab == null || tab.isHomepage) {
+                                ""
+                            } else {
+                                UrlUtils.stripUserinfo(tab.url)
+                            }
+                            val isPendingFromBlank = tab != null && !tab.isHomepage &&
+                                committedUrl.isBlank() && !tab.pendingUrl.isNullOrBlank()
+                            val onLoadedPage = tab != null && !tab.isHomepage && committedUrl.isNotBlank()
+                            if (onLoadedPage) {
+                                val effectiveSecurity = when {
+                                    tab.securityState == PageSecurityState.SECURE && !tab.hasMixedContentWarning ->
+                                        PageSecurityState.SECURE
+                                    tab.securityState == PageSecurityState.INSECURE_WARNING || tab.hasMixedContentWarning ->
+                                        PageSecurityState.INSECURE_WARNING
+                                    committedUrl.startsWith("http://", ignoreCase = true) && !tab.isLoading ->
+                                        PageSecurityState.INSECURE_WARNING
+                                    committedUrl.startsWith("ftp://", ignoreCase = true) && !tab.isLoading ->
+                                        PageSecurityState.INSECURE_WARNING
+                                    else -> PageSecurityState.LOADING_NEUTRAL
+                                }
+                                val securityIcon = when (effectiveSecurity) {
+                                    PageSecurityState.SECURE -> Icons.Rounded.Lock
+                                    PageSecurityState.INSECURE_WARNING -> Icons.Rounded.WarningAmber
+                                    PageSecurityState.LOADING_NEUTRAL -> Icons.Rounded.Public
+                                }
+                                val securityTint = when (effectiveSecurity) {
+                                    PageSecurityState.SECURE -> toolbarColors.subtleIconTint
+                                    PageSecurityState.INSECURE_WARNING -> MaterialTheme.colorScheme.error
+                                    PageSecurityState.LOADING_NEUTRAL -> toolbarColors.subtleIconTint
+                                }
+                                val securityDesc = when (effectiveSecurity) {
+                                    PageSecurityState.SECURE -> "Secure connection and site settings"
+                                    PageSecurityState.INSECURE_WARNING -> "Unencrypted or warning connection info"
+                                    PageSecurityState.LOADING_NEUTRAL -> "Connection status and site info"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 36.dp, minHeight = 44.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onTapShield)
+                                        .padding(horizontal = 6.dp)
+                                        .testTag("shield_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = securityIcon,
+                                            contentDescription = securityDesc,
+                                            tint = securityTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        if (tab.blockedTrackersCount > 0) {
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = tab.blockedTrackersCount.coerceAtMost(99).toString(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.testTag("toolbar_tracker_count")
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (isPendingFromBlank) {
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 32.dp, minHeight = 44.dp)
+                                        .padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = "Loading page",
+                                        tint = toolbarColors.subtleIconTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = toolbarColors.subtleIconTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+
+                            if (isPendingFromBlank) {
+                                Text(
+                                    text = "Loading...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = toolbarColors.subtleIconTint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("address_bar_loading_neutral")
+                                )
+                            } else if (!onLoadedPage) {
+                                Text(
+                                    text = "Search or enter address",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = toolbarColors.subtleIconTint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                val split = remember(committedUrl) {
+                                    UrlUtils.splitHostForDisplay(committedUrl)
+                                }
+                                val hostColor = toolbarColors.textTint
+                                val subColor = toolbarColors.subtleIconTint
+                                val pathColor = toolbarColors.subtleIconTint.copy(alpha = 0.85f)
+                                val schemeWarningColor = MaterialTheme.colorScheme.error.copy(alpha = 0.9f)
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("address_bar_display_url"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (split.schemePrefix.isNotEmpty()) {
+                                        Text(
+                                            text = split.schemePrefix,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = schemeWarningColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    if (split.subdomainPrefix.isNotEmpty()) {
+                                        Text(
+                                            text = split.subdomainPrefix,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = subColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    }
+                                    Text(
+                                        text = split.registrableDomain.ifBlank { split.fullHost },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = hostColor,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.testTag("address_bar_registrable_domain")
+                                    )
+                                    if (split.pathAndQuery.isNotEmpty()) {
+                                        Text(
+                                            text = split.pathAndQuery,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = pathColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            BasicTextField(
+                                value = fieldValue,
+                                onValueChange = { updated ->
+                                    if (!addressBarState.isEditing) return@BasicTextField
+                                    val textChanged = updated.text != fieldValue.text
+                                    fieldValue = updated
+                                    if (textChanged) {
+                                        onTextChange(updated.text)
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = toolbarColors.textTint
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Go
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onGo = { onSubmitUrl(fieldValue.text) }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(focusRequester)
+                                    .testTag("address_bar_input"),
+                                decorationBox = { innerTextField ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 36.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (fieldValue.text.isEmpty()) {
+                                            Text(
+                                                text = "Search or enter URL",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = toolbarColors.subtleIconTint
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                            if (fieldValue.text.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            fieldValue = TextFieldValue("")
+                                            onTextChange("")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear address",
+                                        tint = toolbarColors.subtleIconTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (addressBarState.isEditing) {
+                        if (voiceAvailable) {
+                            IconButton(
+                                onClick = onVoiceSearch,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "Voice search",
+                                    tint = toolbarColors.iconTint,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onQrScan,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "Scan QR code",
+                                tint = toolbarColors.iconTint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismissEditing,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close address input",
+                                tint = toolbarColors.subtleIconTint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    } else {
+                        NewTabChromeButton(
+                            iconTint = toolbarColors.iconTint,
+                            onClick = onOpenHomeInNewTab
+                        )
+                        TabCountPillButton(
+                            count = tabCountInMode,
+                            iconTint = toolbarColors.iconTint,
+                            onClick = onOpenTabSwitcher
+                        )
+                        MenuChromeButton(
+                            iconTint = toolbarColors.iconTint,
+                            onClick = onOpenMenu
+                        )
+                    }
+                }
+            }
+
+            // Thin progress indicator overlaid cleanly at the very top edge so row heights never jump during load.
+            if (tab?.isLoading == true && !addressBarState.isEditing) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                ) {
+                    OrbitalProgressBar(
+                        progress = animatedProgress.coerceAtLeast(0.06f),
+                        reducedMotion = reducedMotion,
+                        height = 2.dp
+                    )
                 }
             }
         }
     }
 }
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TabGroupMicroRow(
+private fun TabGroupChromeRow(
     group: TabGroup,
     groupTabs: List<BrowserTab>,
     activeTabId: String?,
     previewIndex: Int,
     hasOtherGroups: Boolean,
+    toolbarColors: ChromeToolbarColors,
     reducedMotion: Boolean,
     onSelectTab: (String) -> Unit,
     onAddTabInGroup: () -> Unit,
+    onOpenGroupOverview: () -> Unit,
     onCloseTab: (String) -> Unit,
     onRemoveFromGroup: (String) -> Unit,
     onMoveToGroup: (String) -> Unit,
@@ -893,7 +834,7 @@ private fun TabGroupMicroRow(
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val slotStepPx = with(density) { 40.dp.toPx() }
+    val slotStepPx = with(density) { 58.dp.toPx() }
 
     LaunchedEffect(activeTabId, groupTabs.size) {
         val activeIdx = groupTabs.indexOfFirst { it.id == activeTabId }
@@ -907,20 +848,22 @@ private fun TabGroupMicroRow(
     var draggingTabId by remember { mutableStateOf<String?>(null) }
     var dragAccumulatedPx by remember { mutableFloatStateOf(0f) }
 
-    // Compact 34dp micro-row directly inside the unified bottom bar container:
-    // No outer card, no separate border, no far-left dot, no text labels, no count badge, no divider.
+    // Flat 60dp Chrome Android group strip sharing exact same toolbar background as URL row.
+    // Circular 46dp chips with 24dp centered favicon, 2dp group-color ring + top-right close badge on active tab,
+    // plain '+' button and plain chevron-up button fixed at right. Zero text, zero dot, zero boxes.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(34.dp)
-            .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 0.dp)
-            .testTag("group_micro_row"),
+            .height(60.dp)
+            .padding(end = 4.dp)
+            .testTag("group_chrome_row"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         LazyRow(
             state = listState,
             modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             itemsIndexed(groupTabs, key = { _, item -> item.id }) { idx, pillTab ->
@@ -929,32 +872,31 @@ private fun TabGroupMicroRow(
                 val isDragging = draggingTabId == pillTab.id
                 var menuOpen by remember(pillTab.id) { mutableStateOf(false) }
 
-                val bgColor by animateColorAsState(
+                val circleBg by animateColorAsState(
                     targetValue = when {
-                        isActive -> groupColor.copy(alpha = 0.24f)
-                        isPreview -> groupColor.copy(alpha = 0.16f)
-                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        isActive -> toolbarColors.activeChipBg
+                        isPreview -> toolbarColors.activeChipBg
+                        else -> toolbarColors.inactiveChipBg
                     },
                     animationSpec = LumaMotion.spec(reducedMotion, 140),
-                    label = "faviconChipBg"
+                    label = "circleChipBg"
                 )
-                val borderColor by animateColorAsState(
+                val ringColor by animateColorAsState(
                     targetValue = when {
                         isActive || isDragging -> groupColor
                         isPreview -> groupColor.copy(alpha = 0.6f)
-                        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+                        else -> Color.Transparent
                     },
                     animationSpec = LumaMotion.spec(reducedMotion, 140),
-                    label = "faviconChipBorder"
+                    label = "circleChipRing"
                 )
                 val chipScale by animateFloatAsState(
                     targetValue = when {
-                        isDragging -> 1.1f
-                        isActive -> 1.03f
+                        isDragging -> 1.08f
                         else -> 1f
                     },
                     animationSpec = LumaMotion.springCard(reducedMotion),
-                    label = "faviconChipScale"
+                    label = "circleChipScale"
                 )
                 val accessibilityLabel = if (pillTab.isHomepage) {
                     if (isActive) "Active tab: Home" else "Home tab"
@@ -963,16 +905,29 @@ private fun TabGroupMicroRow(
                     if (isActive) "Active tab: $base" else base
                 }
 
-                Box {
+                Box(
+                    modifier = Modifier
+                        .animateItem(placementSpec = LumaMotion.springSnappy(reducedMotion))
+                        .size(width = 50.dp, height = 52.dp)
+                        .graphicsLayer {
+                            scaleX = chipScale
+                            scaleY = chipScale
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    // 46dp circular favicon chip
                     Box(
                         modifier = Modifier
-                            .animateItem(placementSpec = LumaMotion.springSnappy(reducedMotion))
-                            .size(width = 34.dp, height = 30.dp)
-                            .graphicsLayer {
-                                scaleX = chipScale
-                                scaleY = chipScale
-                            }
-                            .clip(RoundedCornerShape(9.dp))
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(circleBg)
+                            .then(
+                                if (isActive || isDragging || isPreview) {
+                                    Modifier.border(width = 2.dp, color = ringColor, shape = CircleShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onSelectTab(pillTab.id) }
                             .pointerInput(pillTab.id, groupTabs) {
                                 var totalMoved = 0f
@@ -1021,31 +976,53 @@ private fun TabGroupMicroRow(
                             .testTag("group_strip_favicon_${pillTab.id}"),
                         contentAlignment = Alignment.Center
                     ) {
+                        if (pillTab.isHomepage) {
+                            Icon(
+                                imageVector = Icons.Rounded.Home,
+                                contentDescription = null,
+                                tint = toolbarColors.iconTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else {
+                            SiteFavicon(
+                                url = pillTab.url,
+                                title = pillTab.title,
+                                size = 24.dp,
+                                cornerRadius = 12.dp,
+                                useNeutralGlobeFallback = true,
+                                fallbackTint = toolbarColors.subtleIconTint
+                            )
+                        }
+                    }
+
+                    // Active tab overlapping circular close cross badge at top-right edge (Chrome style).
+                    if (isActive) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(bgColor)
-                                .border(
-                                    width = if (isActive || isDragging) 1.75.dp else 0.75.dp,
-                                    color = borderColor,
-                                    shape = RoundedCornerShape(9.dp)
-                                ),
+                                .align(Alignment.TopEnd)
+                                .zIndex(2f)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(toolbarColors.toolbarBg)
+                                .clickable { onCloseTab(pillTab.id) }
+                                .semantics {
+                                    contentDescription = "Close active tab"
+                                }
+                                .testTag("group_strip_close_active_badge"),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (pillTab.isHomepage) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(toolbarColors.closeBadgeBg),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Home,
+                                    imageVector = Icons.Rounded.Close,
                                     contentDescription = null,
-                                    tint = if (isActive) groupColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            } else {
-                                SiteFavicon(
-                                    url = pillTab.url,
-                                    title = pillTab.title,
-                                    size = 18.dp,
-                                    cornerRadius = 5.dp
+                                    tint = toolbarColors.iconTint,
+                                    modifier = Modifier.size(11.dp)
                                 )
                             }
                         }
@@ -1094,74 +1071,33 @@ private fun TabGroupMicroRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(6.dp))
-
-        // Compact 32x28dp '+' button inside the same unified bar (opens new tab in group without keyboard).
-        Box(
+        // Fixed plain '+' icon button (no box around it) opens new tab in same group without keyboard.
+        IconButton(
+            onClick = onAddTabInGroup,
             modifier = Modifier
-                .size(width = 32.dp, height = 28.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(groupColor.copy(alpha = 0.14f))
-                .clickable(onClick = onAddTabInGroup)
-                .semantics {
-                    contentDescription = "New tab in group"
-                }
-                .testTag("group_strip_add_button"),
-            contentAlignment = Alignment.Center
+                .size(48.dp)
+                .testTag("group_strip_add_button")
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                tint = groupColor,
-                modifier = Modifier.size(18.dp)
+                contentDescription = "New tab in group",
+                tint = toolbarColors.iconTint,
+                modifier = Modifier.size(24.dp)
             )
         }
-    }
-}
 
-@Composable
-private fun ShimmerProgressBar(
-    progress: Float,
-    reducedMotion: Boolean
-) {
-    val primary = MaterialTheme.colorScheme.primary
-    val highlight = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.55f)
-    val shimmerOffset = if (reducedMotion) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "progressShimmer")
-        val value by transition.animateFloat(
-            initialValue = -0.35f,
-            targetValue = 1.35f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1050, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "progressShimmerX"
-        )
-        value
-    }
-
-    androidx.compose.foundation.Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(2.5.dp)
-    ) {
-        val fillW = size.width * progress.coerceIn(0.05f, 1f)
-        drawRect(
-            color = primary,
-            size = androidx.compose.ui.geometry.Size(fillW, size.height)
-        )
-        if (!reducedMotion && fillW > 12f) {
-            val sweepCenter = fillW * shimmerOffset
-            val sweepW = (fillW * 0.35f).coerceAtLeast(24f)
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(Color.Transparent, highlight, Color.Transparent),
-                    start = Offset(sweepCenter - sweepW, 0f),
-                    end = Offset(sweepCenter + sweepW, 0f)
-                ),
-                size = androidx.compose.ui.geometry.Size(fillW, size.height)
+        // Fixed plain chevron-up icon button (no box around it) opens tab group overview.
+        IconButton(
+            onClick = onOpenGroupOverview,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("group_strip_expand_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "Open tab group overview",
+                tint = toolbarColors.iconTint,
+                modifier = Modifier.size(24.dp)
             )
         }
     }
@@ -1170,6 +1106,7 @@ private fun ShimmerProgressBar(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeChromeButton(
+    iconTint: Color,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1191,46 +1128,31 @@ private fun HomeChromeButton(
         Icon(
             imageVector = Icons.Rounded.Home,
             contentDescription = "Home (hold for new tab)",
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(21.dp)
+            tint = iconTint,
+            modifier = Modifier.size(23.dp)
         )
     }
 }
 
 @Composable
-private fun ReloadChromeButton(
-    isLoading: Boolean,
-    reducedMotion: Boolean,
+private fun NewTabChromeButton(
+    iconTint: Color,
     onClick: () -> Unit
 ) {
-    val rotation: Float = if (isLoading && !reducedMotion) {
-        val transition = rememberInfiniteTransition(label = "reloadSpin")
-        val anim by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "reloadAngle"
-        )
-        anim
-    } else {
-        0f
-    }
-
+    val interaction = remember { MutableInteractionSource() }
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(width = 40.dp, height = 44.dp)
+        interactionSource = interaction,
+        modifier = Modifier
+            .size(48.dp)
+            .pressScale(interaction, pressedScale = 0.92f)
+            .testTag("new_tab_chrome_button")
     ) {
         Icon(
-            imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-            contentDescription = if (isLoading) "Stop" else "Reload",
-            modifier = Modifier
-                .size(19.dp)
-                .graphicsLayer {
-                    if (isLoading && !reducedMotion) rotationZ = rotation
-                }
+            imageVector = Icons.Rounded.Add,
+            contentDescription = "New tab",
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
         )
     }
 }
@@ -1238,7 +1160,8 @@ private fun ReloadChromeButton(
 @Composable
 fun TabCountPillButton(
     count: Int,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    iconTint: Color = MaterialTheme.colorScheme.onSurface
 ) {
     val interaction = remember { MutableInteractionSource() }
     Box(
@@ -1256,17 +1179,18 @@ fun TabCountPillButton(
     ) {
         Box(
             modifier = Modifier
-                .size(24.dp)
+                .size(22.dp)
                 .border(
-                    1.7.dp,
-                    MaterialTheme.colorScheme.onSurface,
-                    RoundedCornerShape(7.dp)
+                    1.8.dp,
+                    iconTint,
+                    RoundedCornerShape(6.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = count.coerceAtMost(99).toString(),
                 style = MaterialTheme.typography.labelSmall,
+                color = iconTint,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -1274,7 +1198,10 @@ fun TabCountPillButton(
 }
 
 @Composable
-fun MenuChromeButton(onClick: () -> Unit) {
+fun MenuChromeButton(
+    onClick: () -> Unit,
+    iconTint: Color = MaterialTheme.colorScheme.onSurface
+) {
     val interaction = remember { MutableInteractionSource() }
     IconButton(
         onClick = onClick,
@@ -1287,7 +1214,8 @@ fun MenuChromeButton(onClick: () -> Unit) {
         Icon(
             imageVector = Icons.Rounded.MoreVert,
             contentDescription = "Browser menu",
-            modifier = Modifier.size(21.dp)
+            tint = iconTint,
+            modifier = Modifier.size(22.dp)
         )
     }
 }

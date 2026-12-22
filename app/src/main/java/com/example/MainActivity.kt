@@ -1111,7 +1111,7 @@ private fun LumaBrowserRoot(
                 !activeTab.isHomepage
             val navBottomPx = WindowInsets.navigationBars.getBottom(density)
             val navBottomDp = with(density) { navBottomPx.toDp() }
-            val fallbackChromeDp = if (activeGroup != null && groupTabs.isNotEmpty() && !addressBar.isEditing) 92.dp else 58.dp
+            val fallbackChromeDp = if (activeGroup != null && groupTabs.isNotEmpty() && !addressBar.isEditing) 124.dp else 64.dp
             val effectiveChromeDp = if (bottomChromeHeightPx > 0) {
                 with(density) { bottomChromeHeightPx.toDp() }
             } else {
@@ -1554,6 +1554,8 @@ private fun LumaBrowserRoot(
                             onReorderGroupTab = { gid, fromId, toId ->
                                 viewModel.reorderGroupTab(gid, fromId, toId)
                             },
+                            themeMode = settings.themeMode,
+                            isPrivateMode = activeTab?.isPrivate == true,
                             isKeyboardVisible = imeVisible,
                             onHeightChanged = { h -> bottomChromeHeightPx = h }
                         )

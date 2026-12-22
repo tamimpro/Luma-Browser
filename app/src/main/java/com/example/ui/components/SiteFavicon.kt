@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +44,8 @@ fun SiteFavicon(
     faviconUrlOverride: String = "",
     size: Dp = 24.dp,
     cornerRadius: Dp = 6.dp,
+    useNeutralGlobeFallback: Boolean = false,
+    fallbackTint: Color? = null,
     modifier: Modifier = Modifier
 ) {
     val resolvedFavicon = remember(url, faviconUrlOverride) {
@@ -56,6 +61,16 @@ fun SiteFavicon(
         val seed = (host.ifBlank { title }).hashCode()
         monogramPalette[abs(seed) % monogramPalette.size]
     }
+    val fallbackContent: @Composable () -> Unit = {
+        if (useNeutralGlobeFallback) {
+            NeutralGlobeBadge(
+                size = size,
+                tint = fallbackTint ?: MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            MonogramBadge(letter = letter, tint = badgeColor, size = size)
+        }
+    }
 
     val shape = RoundedCornerShape(cornerRadius)
     Box(
@@ -65,7 +80,7 @@ fun SiteFavicon(
         contentAlignment = Alignment.Center
     ) {
         if (resolvedFavicon.isBlank()) {
-            MonogramBadge(letter = letter, tint = badgeColor, size = size)
+            fallbackContent()
         } else {
             val context = LocalContext.current
             SubcomposeAsyncImage(
@@ -79,13 +94,31 @@ fun SiteFavicon(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 loading = {
-                    MonogramBadge(letter = letter, tint = badgeColor, size = size)
+                    fallbackContent()
                 },
                 error = {
-                    MonogramBadge(letter = letter, tint = badgeColor, size = size)
+                    fallbackContent()
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun NeutralGlobeBadge(
+    size: Dp,
+    tint: Color
+) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Public,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size((size * 0.85f).coerceAtLeast(16.dp))
+        )
     }
 }
 
