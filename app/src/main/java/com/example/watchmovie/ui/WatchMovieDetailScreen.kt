@@ -100,6 +100,18 @@ fun WatchMovieDetailScreen(
     val activeSeason = seasons.getOrNull(selectedSeasonIdx.coerceIn(0, (seasons.size - 1).coerceAtLeast(0)))
 
     val movieProgress = progressMap[item.id]
+    val totalEpisodeCount = remember(seasons) { seasons.sumOf { it.episodes.size } }
+    val isMultiEpisodeSeries = totalEpisodeCount > 1
+    val resumeEpisodePair = remember(seasons, progressMap) {
+        seasons.firstNotNullOfOrNull { s ->
+            s.episodes.firstOrNull { ep ->
+                val epKey = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, ep.seasonNumber, ep.episodeNumber)
+                val p = progressMap[epKey]
+                p != null && !p.completed && p.positionMs > 10_000L
+            }?.let { ep -> s to ep }
+        }
+    }
+    val firstEp = activeSeason?.episodes?.firstOrNull()
     val firstPlayable = detail?.directPlayableStreams?.firstOrNull()
         ?: activeSeason?.episodes?.firstNotNullOfOrNull { ep -> ep.streams.firstOrNull { it.kind == StreamKind.DIRECT_PLAYABLE } }
 
@@ -199,12 +211,23 @@ fun WatchMovieDetailScreen(
                 Button(
                     onClick = {
                         when {
+                            resumeEpisodePair != null -> {
+                                val (rs, rep) = resumeEpisodePair
+                                val repStream = rep.streams.firstOrNull { it.kind == StreamKind.DIRECT_PLAYABLE }
+                                    ?: rep.streams.firstOrNull()
+                                    ?: WatchStreamSource(
+                                        id = "ep_${rep.id}",
+                                        label = rep.codeLabel,
+                                        url = rep.episodeUrl.ifBlank { item.detailUrl },
+                                        kind = StreamKind.WEB_HOST_PAGE
+                                    )
+                                onPlayStream(item, repStream, rs, rep, seasons)
+                            }
                             firstPlayable != null -> {
                                 val ep = activeSeason?.episodes?.firstOrNull { e -> e.streams.any { it.id == firstPlayable.id } }
                                 onPlayStream(item, firstPlayable, if (ep != null) activeSeason else null, ep, seasons)
                             }
-                            activeSeason?.episodes?.firstOrNull() != null -> {
-                                val firstEp = activeSeason.episodes.first()
+                            firstEp != null && activeSeason != null -> {
                                 val epStream = firstEp.streams.firstOrNull() ?: WatchStreamSource(
                                     id = "ep_${firstEp.id}",
                                     label = firstEp.codeLabel,
@@ -245,6 +268,8 @@ fun WatchMovieDetailScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = when {
+                            resumeEpisodePair != null -> "Resume ${resumeEpisodePair.second.codeLabel}"
+                            isMultiEpisodeSeries && firstEp != null -> "Play ${firstEp.codeLabel}"
                             movieProgress != null && !movieProgress.completed && movieProgress.positionMs > 10_000L ->
                                 "Resume (${WatchLanguageUtils.formatDuration(movieProgress.positionMs)})"
                             else -> "Play"
@@ -327,7 +352,15 @@ fun WatchMovieDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Episodes", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Episodes", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            if (totalEpisodeCount > 0) {
+                                BadgePill(text = "$totalEpisodeCount", containerColor = WatchColors.SurfaceElevated)
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Autoplay next", color = WatchColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
                             Switch(checked = prefs.autoplayNextEpisode, onCheckedChange = onUpdateAutoplay)
@@ -452,7 +485,7 @@ fun WatchMovieDetailScreen(
             }
         }
 
-        if (detail != null && detail.streams.isNotEmpty()) {
+        if (detail != null && detail.streams.isNotEmpty() && seasons.isEmpty()) {
             item {
                 Spacer(modifier = Modifier.height(18.dp))
                 HorizontalDivider(color = WatchColors.Outline)

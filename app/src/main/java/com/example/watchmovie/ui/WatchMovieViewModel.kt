@@ -78,6 +78,18 @@ fun normalizeSeasons(seasons: List<WatchSeason>): List<WatchSeason> =
             season.copy(episodes = season.episodes.sortedBy { it.episodeNumber })
         }
 
+fun countTotalEpisodes(seasons: List<WatchSeason>): Int =
+    normalizeSeasons(seasons).sumOf { it.episodes.size }
+
+fun shouldShowEpisodeListBeforePlayback(
+    detail: WatchMediaDetail,
+    resumeSeasonNumber: Int? = null,
+    resumeEpisodeNumber: Int? = null
+): Boolean {
+    if (resumeSeasonNumber != null && resumeEpisodeNumber != null) return false
+    return countTotalEpisodes(detail.seasons) > 1
+}
+
 fun selectInitialPlaybackTarget(detail: WatchMediaDetail): InitialPlaybackTarget {
     val orderedSeasons = normalizeSeasons(detail.seasons)
     if (orderedSeasons.isNotEmpty()) {
@@ -323,6 +335,13 @@ class WatchMovieViewModel(
                         _detailError.value = null
                         val orderedSeasons = normalizeSeasons(detail.seasons)
                         if (orderedSeasons.isNotEmpty()) {
+                            val normalizedDetail = detail.copy(seasons = orderedSeasons)
+                            _detailState.value = normalizedDetail
+                            if (shouldShowEpisodeListBeforePlayback(normalizedDetail, resumeSeasonNumber, resumeEpisodeNumber)) {
+                                backStack.add(_route.value)
+                                _route.value = WatchMovieRoute.Detail(normalizedDetail.item)
+                                return@fold
+                            }
                             val targetPair = if (resumeSeasonNumber != null && resumeEpisodeNumber != null) {
                                 orderedSeasons.firstNotNullOfOrNull { s ->
                                     s.episodes.firstOrNull {
@@ -508,6 +527,27 @@ class WatchMovieViewModel(
         explicitFallbacks: List<WatchStreamSource> = emptyList()
     ) {
         if (stream.kind != StreamKind.DIRECT_PLAYABLE || !SafeUrlValidator.isSafeHttpsUrl(stream.url)) {
+            if (episode != null) {
+                val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, episode.seasonNumber, episode.episodeNumber)
+                val cached = synchronized(resolvedStreamCache) { resolvedStreamCache[cacheKey] }
+                if (cached != null) {
+                    val resolvedList = listOf(cached.stream) + cached.fallbackStreams
+                    val epStreams = (resolvedList + episode.streams).distinctBy { it.url }
+                    playItem(
+                        item = item,
+                        stream = cached.stream,
+                        season = season,
+                        episode = episode.copy(
+                            streams = epStreams,
+                            subtitles = (episode.subtitles + cached.subtitles).distinctBy { it.url }
+                        ),
+                        allSeasons = allSeasons,
+                        detail = detail,
+                        explicitFallbacks = epStreams.filter { it.url != cached.stream.url }
+                    )
+                    return
+                }
+            }
             resolveAndPlayStream(item, stream, season, episode, allSeasons, detail)
             return
         }

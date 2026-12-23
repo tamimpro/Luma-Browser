@@ -3,6 +3,7 @@ package com.example.watchmovie.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -47,6 +48,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -134,15 +136,19 @@ fun WatchMovieRoot(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(WatchColors.Background)
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .background(if (isPlayerRoute) Color.Black else WatchColors.Background)
+            .let { mod ->
+                if (isPlayerRoute) mod
+                else mod.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            }
             .testTag("watch_movie_root")
     ) {
         val useRail = maxWidth >= 600.dp
         val currentMainTab = (route as? WatchMovieRoute.Main)?.tab
 
         Scaffold(
-            containerColor = WatchColors.Background,
+            containerColor = if (isPlayerRoute) Color.Black else WatchColors.Background,
+            contentWindowInsets = if (isPlayerRoute) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail && currentMainTab != null) {
@@ -212,7 +218,15 @@ fun WatchMovieRoot(
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     AnimatedContent(
                         targetState = route,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        contentKey = { routeContentKey(it) },
+                        transitionSpec = {
+                            if (targetState is WatchMovieRoute.Player && initialState !is WatchMovieRoute.Player) {
+                                (fadeIn(tween(240)) + scaleIn(initialScale = 0.98f, animationSpec = tween(240))) togetherWith
+                                    fadeOut(tween(180))
+                            } else {
+                                fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                            }
+                        },
                         label = "watchMovieRoute"
                     ) { current ->
                         when (current) {
@@ -419,6 +433,12 @@ private fun tabIcon(tab: WatchMovieTab) = when (tab) {
     WatchMovieTab.SEARCH -> Icons.Rounded.Search
     WatchMovieTab.MY_LIST -> Icons.Rounded.Bookmark
     WatchMovieTab.HISTORY -> Icons.Rounded.History
+}
+
+private fun routeContentKey(route: WatchMovieRoute): String = when (route) {
+    is WatchMovieRoute.Main -> "main_${route.tab.name}"
+    is WatchMovieRoute.Detail -> "detail_${route.item.id}"
+    is WatchMovieRoute.Player -> "player"
 }
 
 private fun tabLabel(tab: WatchMovieTab) = when (tab) {

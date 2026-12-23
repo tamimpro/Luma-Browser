@@ -4,8 +4,13 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
+import android.os.Build
 import android.util.TypedValue
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -133,6 +138,54 @@ import kotlin.math.roundToInt
 
 private enum class PlayerSheet { NONE, AUDIO_SUB, QUALITY, SPEED, EPISODES }
 
+internal fun shouldKeepScreenAwake(
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    isRecovering: Boolean,
+    isSwitchingEpisode: Boolean,
+    isEnded: Boolean,
+    hasError: Boolean
+): Boolean {
+    if (isEnded || hasError) return false
+    return isPlaying || isBuffering || isRecovering || isSwitchingEpisode
+}
+
+private fun applyImmersiveFullscreen(
+    window: Window?,
+    view: View,
+    enabled: Boolean,
+    restoreCutoutMode: Int? = null
+) {
+    if (window == null) return
+    val insetsController = WindowCompat.getInsetsController(window, view)
+    if (enabled) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = lp
+            }
+        }
+        insetsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController.hide(
+            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
+        )
+    } else {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && restoreCutoutMode != null) {
+            val lp = window.attributes
+            if (lp.layoutInDisplayCutoutMode != restoreCutoutMode) {
+                lp.layoutInDisplayCutoutMode = restoreCutoutMode
+                window.attributes = lp
+            }
+        }
+        insetsController.show(
+            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
+        )
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun WatchPlayerScreen(
@@ -189,8 +242,18 @@ fun WatchPlayerScreen(
     }
     val uiState by controller.uiState.collectAsStateWithLifecycle()
 
+    val orientationHost = LocalOrientationController.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var forcedLandscape by remember { mutableStateOf(true) }
+
     LaunchedEffect(request.progressKey, request.stream.url) {
         nextEpisodeCountdown = null
+        forcedLandscape = true
+        orientationHost.onWatchPlayerActiveChanged(true)
+        if (!orientationHost.isInPipModeNow()) {
+            orientationHost.requestWatchMovieLandscape("watch_episode_switch_enter")
+            applyImmersiveFullscreen(activity?.window, view, enabled = true)
+        }
         controller.load(request, autoPlay = true)
     }
 
@@ -209,10 +272,6 @@ fun WatchPlayerScreen(
         }
     }
 
-    val orientationHost = LocalOrientationController.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var forcedLandscape by remember { mutableStateOf(true) }
-
     LaunchedEffect(uiState.isEnded, nextEpisodeCountdown) {
         if (uiState.isEnded && nextEpisodeCountdown == null) {
             forcedLandscape = false
@@ -223,27 +282,69 @@ fun WatchPlayerScreen(
         }
     }
 
+    val keepScreenAwake = shouldKeepScreenAwake(
+        isPlaying = uiState.isPlaying,
+        isBuffering = uiState.isBuffering,
+        isRecovering = uiState.isRecovering,
+        isSwitchingEpisode = isSwitchingEpisode,
+        isEnded = uiState.isEnded,
+        hasError = uiState.errorMessage != null
+    )
+    val latestKeepScreenAwake by rememberUpdatedState(keepScreenAwake)
+
+    LaunchedEffect(keepScreenAwake, activity, view) {
+        view.keepScreenOn = keepScreenAwake
+        val win = activity?.window
+        if (keepScreenAwake) {
+            win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     DisposableEffect(activity, lifecycleOwner, orientationHost) {
         val window = activity?.window
-        val insetsController = window?.let { WindowCompat.getInsetsController(it, view) }
-        insetsController?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
-        view.keepScreenOn = true
+        val previousCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window?.attributes?.layoutInDisplayCutoutMode
+        } else {
+            null
+        }
+        if (!orientationHost.isInPipModeNow()) {
+            applyImmersiveFullscreen(window, view, enabled = true)
+        }
         orientationHost.onWatchPlayerActiveChanged(true)
         if (forcedLandscape && !orientationHost.isInPipModeNow()) {
             orientationHost.requestWatchMovieLandscape("watch_player_enter")
         }
 
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && !orientationHost.isInPipModeNow()) {
+                applyImmersiveFullscreen(window, view, enabled = true)
+            }
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    view.keepScreenOn = false
+                    activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     orientationHost.releaseWatchMovieOrientation(
                         reason = "watch_lifecycle_${event.name.lowercase()}",
                         immediateDefault = true
                     )
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    val awake = latestKeepScreenAwake
+                    view.keepScreenOn = awake
+                    if (awake) {
+                        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    if (!orientationHost.isInPipModeNow()) {
+                        applyImmersiveFullscreen(window, view, enabled = true)
+                    }
                     orientationHost.onWatchPlayerActiveChanged(true)
                     if (forcedLandscape && !orientationHost.isInPipModeNow()) {
                         orientationHost.requestWatchMovieLandscape("watch_lifecycle_resume")
@@ -261,8 +362,17 @@ fun WatchPlayerScreen(
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            if (view.viewTreeObserver.isAlive) {
+                view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+            }
             view.keepScreenOn = false
-            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            applyImmersiveFullscreen(
+                window = window,
+                view = view,
+                enabled = false,
+                restoreCutoutMode = previousCutoutMode
+            )
             orientationHost.onWatchPlayerActiveChanged(false)
             onPlayingChanged(false)
             controller.release()
