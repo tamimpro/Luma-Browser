@@ -761,6 +761,7 @@ internal fun MediaDownloadsSettingsPage(
     onSetBackgroundCrossfadeSeconds: (Int) -> Unit,
     onSetAodAudioVisualEnabled: (Boolean) -> Unit,
     onSetLockScreenVfxEnabled: (Boolean) -> Unit,
+    onSetEnhancedVideoPlayerEnabled: (Boolean) -> Unit = {},
     onSetPreferMaxAudioQuality: (Boolean) -> Unit,
     onSetAudioEqEnabled: (Boolean) -> Unit,
     onSelectAudioEqPreset: (AudioEqPreset) -> Unit,
@@ -837,6 +838,25 @@ internal fun MediaDownloadsSettingsPage(
                     checked = settings.backgroundPlayEnabled,
                     switchTag = "background_play_switch",
                     onCheckedChange = onSetBackgroundPlay
+                )
+            }
+        }
+        item(key = "enhanced_video_player") {
+            SettingsCardContainer(
+                highlighted = highlightItemId == "enhanced_video_player",
+                tag = "settings_item_enhanced_video_player"
+            ) {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.PlayCircleOutline,
+                    title = "Luma enhanced player controls",
+                    description = if (settings.enhancedVideoPlayerEnabled) {
+                        "ON uses Luma's custom fullscreen overlay on HTML5 sites. YouTube keeps its own player."
+                    } else {
+                        "OFF (default) uses each website's own inline and fullscreen player controls."
+                    },
+                    checked = settings.enhancedVideoPlayerEnabled,
+                    switchTag = "enhanced_video_player_switch",
+                    onCheckedChange = onSetEnhancedVideoPlayerEnabled
                 )
             }
         }

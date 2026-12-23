@@ -35,13 +35,26 @@
     "pushub.net", "pushhouse.net", "push.house", "rollerads.com", "mybid.io", "kadam.net",
     "dao.ad", "daopush.com", "froggyads.com", "mondiad.com", "exdynsrv.com", "tzegilo.com",
     "glizauvo.net", "stoampaliy.net", "grookilteepsou.net", "vemtoutcheeg.com", "mgid.com",
-    "taboola.com", "outbrain.com", "revcontent.com", "adskeeper.com", "adskeeper.co.uk"
+    "taboola.com", "outbrain.com", "revcontent.com", "adskeeper.com", "adskeeper.co.uk",
+    "trafficjunky.com", "juicyads.net", "plugrush.net", "ero-advertising.net", "adxpansion.com",
+    "traffichaus.com", "adultadworld.com", "popads.media", "chaturbate.com", "bongacams.com",
+    "stripchat.com", "livejasmin.com", "cam4.com", "camsoda.com", "myfreecams.com",
+    "flirt4free.com", "imlive.com", "xcams.com", "cams.com", "adultfriendfinder.com",
+    "jerkmate.com", "nutaku.net", "bet365.com", "stake.com", "bc.game", "roobet.com",
+    "betfair.com", "betway.com", "22bet.com", "megapari.com", "betano.com",
+    "888casino.com", "888sport.com", "dafabet.com", "10cric.com", "melbet.org",
+    "1xbet.mobi", "mostbet.org", "parimatch.in", "baji.live", "jeetwin.com",
+    "babu88.live", "jili.games", "jilibet.com", "pgsoft.com", "slotomania.com",
+    "betsson.com", "unibet.com", "williamhill.com", "bwin.com"
   ];
   let pathMarkers = [
     "/inpage-push", "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
     "/social-bar", "/socialbar", "/anchor-ad", "/sticky-ad", "/floating-ad", "/corner-ad",
     "/slider-ad", "/vignette-ad", "/popunder", "/clickunder", "/afu.php", "/ntfc.php",
-    "/invoke.js", "/pagead/js/adsbygoogle", "/tag/js/gpt.js", "/apstag.js"
+    "/invoke.js", "/pagead/js/adsbygoogle", "/tag/js/gpt.js", "/apstag.js",
+    "/adult-ad", "/adult_ad", "/cam-ad", "/cam_ad", "/casino-ad", "/casino_ad",
+    "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
+    "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/"
   ];
 
   const PROTECTED_TAGS = new Set([
@@ -59,9 +72,9 @@
 
   const LOGIN_CHECKOUT_TEXT_RE = /\b(sign\s+in|log\s+in|login|create\s+account|two-?factor|verification\s+code|continue\s+with\s+(?:google|apple)|add\s+to\s+cart|buy\s+now|proceed\s+to\s+checkout|checkout|place\s+order|view\s+cart|shopping\s+bag|pay\s+now)\b/i;
 
-  const AD_ATTR_RE = /(?:^|[-_\s])(inpage[-_]?push|ipush|push[-_]?notif(?:ication)?[-_]?ad|notif[-_]?ad|ad[-_]?notif|social[-_]?bar|sticky[-_]?ad|fixed[-_]?ad|bottom[-_]?ad|float(?:ing)?[-_]?ad|corner[-_]?ad|anchor[-_]?ad|ad[-_]?anchor|vignette[-_]?ad|google[-_]?vignette|adsbygoogle|pop[-_]?ad|popunder|slider[-_]?ad|slide[-_]?in[-_]?ad|gambling[-_]?ad|casino[-_]?ad|bet[-_]?banner|banner[-_]?ad|ad[-_]?banner|ad[-_]?card|ad[-_]?overlay|ad[-_]?popup|ad[-_]?modal|ad[-_]?slot|ad[-_]?wrapper|ad[-_]?container|ad[-_]?unit|ad[-_]?toast|ezmob[-_]?footer|adthrive[-_]?footer|mv[-_]?ad[-_]?footer|primis[-_]?sticky|connatix[-_]?sticky|vdo[-_]?ai|monetag|adsterra|propellerads|exoclick|mgid|taboola|outbrain|adskeeper|hilltopads|evadav|galaksion|rollerads|richads)(?:$|[-_\s\d])/i;
+  const AD_ATTR_RE = /(?:^|[-_\s])(inpage[-_]?push|ipush|push[-_]?notif(?:ication)?[-_]?ad|notif[-_]?ad|ad[-_]?notif|social[-_]?bar|sticky[-_]?ad|fixed[-_]?ad|bottom[-_]?ad|float(?:ing)?[-_]?ad|corner[-_]?ad|anchor[-_]?ad|ad[-_]?anchor|vignette[-_]?ad|google[-_]?vignette|adsbygoogle|pop[-_]?ad|popunder|slider[-_]?ad|slide[-_]?in[-_]?ad|adult[-_]?ad|cam[-_]?ad|slot[-_]?ad|sportsbook[-_]?ad|gambling[-_]?ad|casino[-_]?ad|bet[-_]?banner|banner[-_]?ad|ad[-_]?banner|ad[-_]?card|ad[-_]?overlay|ad[-_]?popup|ad[-_]?modal|ad[-_]?slot|ad[-_]?wrapper|ad[-_]?container|ad[-_]?unit|ad[-_]?toast|ezmob[-_]?footer|adthrive[-_]?footer|mv[-_]?ad[-_]?footer|primis[-_]?sticky|connatix[-_]?sticky|vdo[-_]?ai|monetag|adsterra|propellerads|exoclick|trafficjunky|juicyads|mgid|taboola|outbrain|adskeeper|hilltopads|evadav|galaksion|rollerads|richads)(?:$|[-_\s\d])/i;
 
-  const AD_CTA_TEXT_RE = /\b(sponsored|advertisement|promoted|ad\s+by|ads\s+by|play\s+now|claim\s+(?:your\s+)?bonus|cash\s*out|free\s+spins?|deposit\s+bonus|welcome\s+bonus|withdraw\s+now|bet\s+now|spin\s*(?:&|and)\s*win|win\s+(?:real\s+)?cash|jackpot|1xbet|1win|melbet|mostbet|betwinner|linebet|pin-?up|parimatch|glory\s*casino|jeetbuzz|baji\s*999|babu\s*88|krikya|nagad\s*88|crickex|marvelbet|claim\s+prize|you\s+won|bonus\s+waiting|new\s+message|1\s+unread\s+message|tap\s+to\s+claim|install\s+now|update\s+required|virus\s+detected)\b/i;
+  const AD_CTA_TEXT_RE = /\b(sponsored|advertisement|promoted|ad\s+by|ads\s+by|play\s+now|claim\s+(?:your\s+)?bonus|cash\s*out|free\s+spins?|deposit\s+bonus|welcome\s+bonus|withdraw\s+now|bet\s+now|spin\s*(?:&|and)\s*win|win\s+(?:real\s+)?cash|jackpot|1xbet|1win|melbet|mostbet|betwinner|linebet|pin-?up|parimatch|glory\s*casino|jeetbuzz|baji\s*999|babu\s*88|krikya|nagad\s*88|crickex|marvelbet|bet365|stake\.com|bc\.game|roobet|22bet|megapari|betano|dafabet|10cric|jili\s*bet|live\s+cams?|sex\s+chat|adult\s+dating|hot\s+singles|meet\s+singles|18\+\s+only|chaturbate|stripchat|bongacams|livejasmin|camsoda|jerkmate|claim\s+prize|you\s+won|bonus\s+waiting|new\s+message|1\s+unread\s+message|tap\s+to\s+claim|install\s+now|update\s+required|virus\s+detected)\b/i;
 
   const CLOSE_CROSS_TEXT_RE = /^(?:[×✕✖╳✘✗xX]|close|dismiss|skip|hide)$/;
   const CLOSE_ATTR_RE = /(?:^|[-_\s])(close|dismiss|cancel|remove|exit|cross|btn[-_]?x|x[-_]?btn)(?:$|[-_\s\d])/i;
@@ -141,7 +154,21 @@
     "[class*='trc_related_container']",
     ".OUTBRAIN",
     "[class*='mgid-widget']",
-    "[id*='M_ScriptRoot']"
+    "[id*='M_ScriptRoot']",
+    "[class*='casino-ad']",
+    "[id*='casino-ad']",
+    "[class*='adult-ad']",
+    "[id*='adult-ad']",
+    "[class*='gambling-ad']",
+    "[id*='gambling-ad']",
+    "[class*='bet-banner']",
+    "[id*='bet-banner']",
+    "iframe[src*='trafficjunky']",
+    "iframe[src*='juicyads']",
+    "iframe[src*='exoclick']",
+    "iframe[src*='chaturbate']",
+    "iframe[src*='stripchat']",
+    "iframe[src*='bongacams']"
   ].join(",\n") + ` {
     display: none !important;
     visibility: hidden !important;
@@ -773,7 +800,7 @@
   }
 
   function scanRootTargeted(root) {
-    if (!enabled || !root || isFullscreenPaused()) return;
+    if (!enabled || !root || isScrollingNow || isFullscreenPaused()) return;
     try {
       const visited = new Set();
       const check = (node) => {
@@ -807,10 +834,10 @@
         }
       }
 
-      // 2. Targeted selector scan across the full DOM (no 320-node top-of-document blind spot)
+      // 2. Targeted selector scan capped conservatively to protect scroll/frame smoothness.
       if (root.querySelectorAll) {
         const matches = root.querySelectorAll(CANDIDATE_SELECTOR);
-        const limit = Math.min(matches.length, 600);
+        const limit = Math.min(matches.length, 240);
         for (let i = 0; i < limit; i++) {
           check(matches[i]);
         }
@@ -818,39 +845,51 @@
     } catch (_) {}
   }
 
+  let flushTimer = null;
   function flushPendingCandidates() {
     flushScheduled = false;
+    flushTimer = null;
     if (!enabled || isFullscreenPaused()) {
       pendingCandidates.clear();
       return;
     }
+    if (isScrollingNow) {
+      return;
+    }
     const batch = Array.from(pendingCandidates);
     pendingCandidates.clear();
-    const limit = Math.min(batch.length, 240);
+    const limit = Math.min(batch.length, 60);
     for (let i = 0; i < limit; i++) {
       const node = batch[i];
       if (!node || !node.isConnected) continue;
       evaluateElement(node);
-      if (node.getAttribute && node.getAttribute(HIDDEN_ATTR) !== "1" && node.children && node.children.length > 0 && node.children.length <= 12) {
+      if (node.getAttribute && node.getAttribute(HIDDEN_ATTR) !== "1" && node.children && node.children.length > 0 && node.children.length <= 8) {
         for (let j = 0; j < node.children.length; j++) {
           evaluateElement(node.children[j]);
         }
       }
     }
+    if (batch.length > limit) {
+      for (let i = limit; i < Math.min(batch.length, 180); i++) {
+        pendingCandidates.add(batch[i]);
+      }
+      scheduleFlush();
+    }
+  }
+
+  function scheduleFlush() {
+    if (flushScheduled || !enabled || isScrollingNow || isFullscreenPaused()) return;
+    flushScheduled = true;
+    flushTimer = setTimeout(flushPendingCandidates, 160);
   }
 
   function queueCandidate(node) {
     if (!enabled || !node || node.nodeType !== 1) return;
     if (node.id === STYLE_ID) return;
-    pendingCandidates.add(node);
-    if (!flushScheduled) {
-      flushScheduled = true;
-      if (typeof queueMicrotask === "function") {
-        queueMicrotask(flushPendingCandidates);
-      } else {
-        Promise.resolve().then(flushPendingCandidates);
-      }
+    if (pendingCandidates.size < 200) {
+      pendingCandidates.add(node);
     }
+    scheduleFlush();
   }
 
   function handleMutations(mutations) {
@@ -1006,11 +1045,20 @@
   window.addEventListener("scroll", () => {
     if (!enabled || hostFullscreenActive) return;
     isScrollingNow = true;
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+      flushScheduled = false;
+    }
     if (scrollSettleTimer) clearTimeout(scrollSettleTimer);
     scrollSettleTimer = setTimeout(() => {
       scrollSettleTimer = null;
       isScrollingNow = false;
-      scanRootTargeted(document);
-    }, 180);
+      if (pendingCandidates.size > 0) {
+        scheduleFlush();
+      } else {
+        scanRootTargeted(document);
+      }
+    }, 350);
   }, { passive: true });
 })();

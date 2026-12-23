@@ -865,10 +865,30 @@
     }
   }
 
+  let isDarkScrollActive = false;
+  let darkScrollTimer = null;
+  try {
+    window.addEventListener("scroll", () => {
+      isDarkScrollActive = true;
+      if (darkScrollTimer !== null) clearTimeout(darkScrollTimer);
+      darkScrollTimer = setTimeout(() => {
+        darkScrollTimer = null;
+        isDarkScrollActive = false;
+        if (pendingNodes.length > 0 && scanTimer === null && activeEffectiveMode === "smart") {
+          scanTimer = setTimeout(flushPendingNodes, 60);
+        }
+      }, 250);
+    }, { passive: true });
+  } catch (_) {}
+
   function flushPendingNodes() {
     scanTimer = null;
     if (activeEffectiveMode !== "smart" || pendingNodes.length === 0) {
       pendingNodes = [];
+      return;
+    }
+    if (isDarkScrollActive) {
+      scanTimer = setTimeout(flushPendingNodes, 250);
       return;
     }
     const batch = pendingNodes.splice(0, 60);

@@ -458,9 +458,12 @@ class Round22OrientationControllerTest {
             }
 
         assertEquals(
-            "ONLY MainActivity.kt may assign Activity.requestedOrientation (single controller sink). Found: $writers",
-            listOf("app/src/main/java/com/example/MainActivity.kt"),
-            writers
+            "ONLY MainActivity.kt and WebAppActivity.kt may assign Activity.requestedOrientation (official controller sinks). Found: $writers",
+            listOf(
+                "app/src/main/java/com/example/MainActivity.kt",
+                "app/src/main/java/com/example/webapp/WebAppActivity.kt"
+            ).sorted(),
+            writers.sorted()
         )
 
         val mainText = File(root, "app/src/main/java/com/example/MainActivity.kt").readText()
@@ -472,6 +475,15 @@ class Round22OrientationControllerTest {
         assertTrue(mainText.contains("OrientationController"))
         assertTrue(mainText.contains("LocalOrientationController"))
         assertTrue(mainText.contains("resetOnColdStart"))
+
+        val webAppText = File(root, "app/src/main/java/com/example/webapp/WebAppActivity.kt").readText()
+        assertEquals(
+            "WebAppActivity.kt must have exactly ONE requestedOrientation assignment sink",
+            1,
+            writePattern.findAll(webAppText).count()
+        )
+        assertTrue(webAppText.contains("OrientationController"))
+        assertTrue(webAppText.contains("resetOnColdStart"))
 
         val watchPlayerText = File(root, "app/src/main/java/com/example/watchmovie/player/WatchPlayerScreen.kt").readText()
         assertFalse(watchPlayerText.contains("requestedOrientation"))
@@ -496,7 +508,7 @@ class Round22OrientationControllerTest {
         }
 
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(28, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.26", BuildConfig.VERSION_NAME)
+        assertEquals(29, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.27", BuildConfig.VERSION_NAME)
     }
 }

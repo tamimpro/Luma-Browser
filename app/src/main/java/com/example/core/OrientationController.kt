@@ -15,10 +15,23 @@ enum class OrientationOwner {
 }
 
 /**
+ * Explicit lifecycle phase tracked by [OrientationController] across normal browser
+ * and standalone web-app activities.
+ */
+enum class OrientationPhase {
+    NORMAL,
+    ENTERING_FULLSCREEN,
+    FULLSCREEN,
+    EXITING_FULLSCREEN,
+    RESTORED
+}
+
+/**
  * Snapshot of the pure-Kotlin [OrientationController] state, suitable for deterministic
  * unit testing without an Android Activity.
  */
 data class OrientationControllerState(
+    val phase: OrientationPhase = OrientationPhase.NORMAL,
     val owner: OrientationOwner = OrientationOwner.NONE,
     val appliedRequestedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
     val lastReason: String = "cold_start",
@@ -97,6 +110,7 @@ class OrientationController(
      */
     fun resetOnColdStart(reason: String = "cold_start"): OrientationAction {
         state = OrientationControllerState(
+            phase = OrientationPhase.NORMAL,
             owner = OrientationOwner.NONE,
             appliedRequestedOrientation = DEFAULT_ORIENTATION,
             lastReason = reason,
@@ -163,9 +177,14 @@ class OrientationController(
         if (owner == OrientationOwner.NONE) {
             return forceReleaseToDefault(reason = "invalid_owner_$reason")
         }
-        val safeSnapshot = if (state.owner == owner && state.preLockSnapshot != null) {
-            state.preLockSnapshot!!
-        } else if (state.owner != OrientationOwner.NONE && state.preLockSnapshot != null) {
+        // Capture pre-fullscreen snapshot exactly once at entry; never overwrite while active or exiting.
+        val alreadyHoldingSnapshot = state.preLockSnapshot != null && (
+            state.owner != OrientationOwner.NONE ||
+                state.phase == OrientationPhase.ENTERING_FULLSCREEN ||
+                state.phase == OrientationPhase.FULLSCREEN ||
+                state.portraitHoldActive
+            )
+        val safeSnapshot = if (alreadyHoldingSnapshot) {
             state.preLockSnapshot!!
         } else {
             preLockSnapshot.copy(
@@ -175,6 +194,7 @@ class OrientationController(
 
         if (isInMultiWindow || safeSnapshot.isInMultiWindow) {
             state = state.copy(
+                phase = OrientationPhase.FULLSCREEN,
                 owner = owner,
                 appliedRequestedOrientation = DEFAULT_ORIENTATION,
                 lastReason = "${reason}_multi_window_skip",
@@ -199,6 +219,7 @@ class OrientationController(
         }
         val changed = desired != state.appliedRequestedOrientation || state.owner != owner || state.portraitHoldActive
         state = state.copy(
+            phase = OrientationPhase.FULLSCREEN,
             owner = owner,
             appliedRequestedOrientation = desired,
             lastReason = reason,
@@ -259,6 +280,7 @@ class OrientationController(
 
         return if (shouldSnapPortrait) {
             state = state.copy(
+                phase = OrientationPhase.EXITING_FULLSCREEN,
                 owner = OrientationOwner.NONE,
                 appliedRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
                 lastReason = reason,
@@ -276,6 +298,7 @@ class OrientationController(
             )
         } else {
             state = state.copy(
+                phase = OrientationPhase.RESTORED,
                 owner = OrientationOwner.NONE,
                 appliedRequestedOrientation = restoreReq,
                 lastReason = reason,
@@ -306,6 +329,7 @@ class OrientationController(
             state.portraitHoldActive ||
             state.appliedRequestedOrientation != DEFAULT_ORIENTATION
         state = state.copy(
+            phase = OrientationPhase.RESTORED,
             owner = OrientationOwner.NONE,
             appliedRequestedOrientation = DEFAULT_ORIENTATION,
             lastReason = reason,
@@ -389,6 +413,7 @@ class OrientationController(
                     sanitizeRestoredOrientation(state.portraitHoldTargetRestore)
                 }
                 state = state.copy(
+                    phase = OrientationPhase.RESTORED,
                     owner = OrientationOwner.NONE,
                     appliedRequestedOrientation = restoreReq,
                     lastReason = "portrait_hold_released",

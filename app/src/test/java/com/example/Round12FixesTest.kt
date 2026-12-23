@@ -85,12 +85,22 @@ class Round12FixesTest {
             isYoutubeHost = false
         )
         assertEquals(
-            FullscreenOverlayPlacement.NATIVE_CONTROLS,
+            FullscreenOverlayPlacement.HIDDEN,
             FullscreenOverlayPolicy.resolvePlacement(
                 isFullscreen = true,
                 isInPip = false,
                 activeTabUrl = "https://video.example.org/watch/1",
                 videoState = activeGeneric
+            )
+        )
+        assertEquals(
+            FullscreenOverlayPlacement.NATIVE_CONTROLS,
+            FullscreenOverlayPolicy.resolvePlacement(
+                isFullscreen = true,
+                isInPip = false,
+                activeTabUrl = "https://video.example.org/watch/1",
+                videoState = activeGeneric,
+                enhancedVideoPlayerEnabled = true
             )
         )
         assertEquals(

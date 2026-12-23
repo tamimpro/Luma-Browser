@@ -157,6 +157,7 @@ data class BrowserSettings(
     val spatialAudioEnabled: Boolean = false,
     val aodAudioVisualEnabled: Boolean = true,
     val lockScreenVfxEnabled: Boolean = true,
+    val enhancedVideoPlayerEnabled: Boolean = false,
     val lastSeenTipIndex: Int = 0
 ) {
     val effectiveDohUri: String

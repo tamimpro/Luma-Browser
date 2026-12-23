@@ -3,12 +3,17 @@ package com.example.webapp
 import android.app.ActivityManager
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Rational
+import android.view.OrientationEventListener
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -72,8 +77,14 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
 import com.example.core.BrowserSettings
+import com.example.core.FullscreenOrientation
+import com.example.core.FullscreenStateMachine
+import com.example.core.GoogleDomainPolicy
 import com.example.core.InstalledWebApp
+import com.example.core.OrientationAction
 import com.example.core.OrientationController
+import com.example.core.OrientationOwner
+import com.example.core.PreFullscreenOrientationSnapshot
 import com.example.core.SafeUtils
 import com.example.core.ScopeNavigationDecision
 import com.example.core.WebAppDisplayMode
@@ -82,8 +93,11 @@ import com.example.data.SettingsStore
 import com.example.data.WebAppRegistry
 import com.example.engine.GeckoEngineManager
 import com.example.ui.theme.LumaBrowserTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -102,6 +116,14 @@ class WebAppActivity : ComponentActivity() {
         const val EXTRA_START_URL = "extra_start_url"
     }
 
+    private val orientationController = OrientationController()
+    private var portraitHoldListener: OrientationEventListener? = null
+    private var orientationWatchdogJob: Job? = null
+    private var videoWidth: Int = 0
+    private var videoHeight: Int = 0
+    private var activityResumed: Boolean = false
+    private var previousVideoStateListener: ((JSONObject) -> Unit)? = null
+    private var standaloneVideoStateListener: ((JSONObject) -> Unit)? = null
     private var activeApp: InstalledWebApp? = null
     private var activeBitmap: Bitmap? = null
     private var geckoSession: GeckoSession? = null
@@ -117,6 +139,7 @@ class WebAppActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        applyOrientationAction(orientationController.resetOnColdStart("webapp_cold_start"))
         WebAppRegistry.ensureLoaded(this)
 
         val resolved = resolveAppFromIntent(intent)
@@ -132,6 +155,7 @@ class WebAppActivity : ComponentActivity() {
         activeBitmap = iconBmp
         applyTaskDescription(resolved, iconBmp)
         applySystemBarAppearance(resolved)
+        installVideoAspectListener()
 
         lifecycleScope.launch {
             val loadedSettings = runCatching {
@@ -198,17 +222,52 @@ class WebAppActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(true, it.startUrl) }
+        runOrientationWatchdogOnce("webapp_on_resume")
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(false, it.startUrl) }
+        if (!isFullscreen && !isInPip.value) {
+            runOrientationWatchdogOnce("webapp_on_pause")
+        }
+        super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isFullscreen && !isInPip.value) {
+            runOrientationWatchdogOnce("webapp_on_config")
+        }
+    }
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            val action = orientationController.forceReleaseToDefault("webapp_enter_pip")
+            applyOrientationAction(action)
+        } else if (!isFullscreen) {
+            runOrientationWatchdogOnce("webapp_exit_pip")
+        }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (isFullscreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentSettings.backgroundPlayEnabled) {
             SafeUtils.safeRun("WebAppActivity") {
+                val aspect = if (videoWidth > 0 && videoHeight > 0) {
+                    val ratio = videoWidth.toFloat() / videoHeight.toFloat()
+                    if (ratio in 0.42f..2.39f) Rational(videoWidth, videoHeight) else Rational(16, 9)
+                } else {
+                    Rational(16, 9)
+                }
                 val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
+                    .setAspectRatio(aspect)
                     .build()
                 enterPictureInPictureMode(params)
             }
@@ -216,7 +275,17 @@ class WebAppActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopOrientationWatchdog()
+        disablePortraitHoldListener()
+        activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(false, it.startUrl) }
+        if (GeckoEngineManager.onVideoStateListener === standaloneVideoStateListener) {
+            GeckoEngineManager.onVideoStateListener = previousVideoStateListener
+        }
+        standaloneVideoStateListener = null
+        previousVideoStateListener = null
         if (isFinishing) {
+            val action = orientationController.forceReleaseToDefault("webapp_destroy")
+            applyOrientationAction(action)
             SafeUtils.safeRun("WebAppActivity") {
                 geckoSession?.close()
                 geckoSession = null
@@ -244,9 +313,14 @@ class WebAppActivity : ComponentActivity() {
     private fun ensureSessionReady(app: InstalledWebApp, settings: BrowserSettings) {
         if (geckoSession != null) return
         val runtime = GeckoEngineManager.getOrCreateRuntime(applicationContext, settings) ?: return
+        val initialUseTp = GoogleDomainPolicy.shouldEnableTrackingProtection(
+            app.startUrl,
+            settings.privacyLevel,
+            null
+        )
         val sessionSettings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
-            .useTrackingProtection(true)
+            .useTrackingProtection(initialUseTp)
             .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
             .build()
         val session = GeckoSession(sessionSettings)
@@ -255,6 +329,17 @@ class WebAppActivity : ComponentActivity() {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 if (!url.isNullOrBlank()) {
                     currentUrl = url
+                    val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(
+                        url,
+                        currentSettings.privacyLevel,
+                        null
+                    )
+                    if (session.settings.useTrackingProtection != useTp) {
+                        session.settings.useTrackingProtection = useTp
+                    }
+                    if (activityResumed) {
+                        GeckoEngineManager.notifyStandaloneAppMode(true, url)
+                    }
                 }
             }
 
@@ -293,11 +378,43 @@ class WebAppActivity : ComponentActivity() {
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
-                isFullscreen = fullScreen
                 if (fullScreen) {
+                    val snapshot = capturePreFullscreenSnapshot()
+                    isFullscreen = true
+                    val targetOrientation = resolveStandaloneFullscreenOrientation()
+                    if (!isInMultiWindowMode) {
+                        val action = orientationController.requestFullscreenOrientation(
+                            owner = OrientationOwner.BROWSER_FULLSCREEN,
+                            targetOrientation = targetOrientation,
+                            reason = "webapp_fullscreen_enter",
+                            preLockSnapshot = snapshot,
+                            isInMultiWindow = isInMultiWindowMode
+                        )
+                        applyOrientationAction(action)
+                    }
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    applyDisplayCutoutMode(true)
                     applyImmersiveMode(true)
+                    GeckoEngineManager.notifyFullscreenState(true)
+                    GeckoEngineManager.sendVideoCommand("request_state")
                 } else {
+                    isFullscreen = false
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    applyDisplayCutoutMode(false)
                     applyImmersiveMode(app.displayMode == WebAppDisplayMode.FULLSCREEN)
+                    val action = orientationController.releaseOwner(
+                        owner = OrientationOwner.BROWSER_FULLSCREEN,
+                        reason = "webapp_fullscreen_exit",
+                        isInMultiWindow = isInMultiWindowMode,
+                        nowMs = SystemClock.elapsedRealtime(),
+                        immediateDefault = isInMultiWindowMode
+                    )
+                    applyOrientationAction(action)
+                    GeckoEngineManager.notifyFullscreenState(false)
+                    window.decorView.post {
+                        window.decorView.requestApplyInsets()
+                        window.decorView.requestLayout()
+                    }
                 }
             }
         }
@@ -305,6 +422,7 @@ class WebAppActivity : ComponentActivity() {
         session.open(runtime)
         session.loadUri(app.startUrl)
         geckoSession = session
+        GeckoEngineManager.notifyStandaloneAppMode(true, app.startUrl)
         if (app.displayMode == WebAppDisplayMode.FULLSCREEN) {
             applyImmersiveMode(true)
         }
@@ -366,6 +484,187 @@ class WebAppActivity : ComponentActivity() {
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun applyDisplayCutoutMode(fullscreenActive: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            SafeUtils.safeRun("WebAppActivity") {
+                val attrs = window.attributes
+                attrs.layoutInDisplayCutoutMode = if (fullscreenActive) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+                window.attributes = attrs
+            }
+        }
+    }
+
+    private fun isSystemAutoRotateEnabled(): Boolean {
+        return SafeUtils.safeCall("WebAppActivity", true) {
+            Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 1
+        }
+    }
+
+    private fun capturePreFullscreenSnapshot(): PreFullscreenOrientationSnapshot {
+        return orientationController.captureSafeSnapshot(
+            currentIsLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
+            currentRequestedOrientation = requestedOrientation,
+            isInMultiWindow = isInMultiWindowMode
+        )
+    }
+
+    private fun orientationForAspect(width: Int, height: Int): FullscreenOrientation {
+        return if (com.example.core.VideoAspect(width, height).isLandscape) {
+            FullscreenOrientation.LANDSCAPE
+        } else {
+            FullscreenOrientation.PORTRAIT
+        }
+    }
+
+    private fun resolveStandaloneFullscreenOrientation(): FullscreenOrientation {
+        if (videoWidth > 0 && videoHeight > 0) {
+            return orientationForAspect(videoWidth, videoHeight)
+        }
+        val lowerUrl = currentUrl.lowercase()
+        return if (lowerUrl.contains("/shorts/")) {
+            FullscreenOrientation.PORTRAIT
+        } else {
+            FullscreenOrientation.LANDSCAPE
+        }
+    }
+
+    private fun installVideoAspectListener() {
+        val prev = GeckoEngineManager.onVideoStateListener
+        previousVideoStateListener = prev
+        val listener: (JSONObject) -> Unit = { json ->
+            prev?.invoke(json)
+            if (activityResumed) {
+                val w = json.optInt("videoWidth", 0)
+                val h = json.optInt("videoHeight", 0)
+                if (w > 0 && h > 0) {
+                    videoWidth = w
+                    videoHeight = h
+                    if (isFullscreen && !isInMultiWindowMode) {
+                        val desired = orientationForAspect(w, h)
+                        val snapshot = orientationController.state.preLockSnapshot ?: capturePreFullscreenSnapshot()
+                        val action = orientationController.requestFullscreenOrientation(
+                            owner = OrientationOwner.BROWSER_FULLSCREEN,
+                            targetOrientation = desired,
+                            reason = "webapp_video_aspect",
+                            preLockSnapshot = snapshot,
+                            isInMultiWindow = isInMultiWindowMode
+                        )
+                        if (action.changed) {
+                            runOnUiThread { applyOrientationAction(action) }
+                        }
+                    }
+                }
+            }
+        }
+        standaloneVideoStateListener = listener
+        GeckoEngineManager.onVideoStateListener = listener
+    }
+
+    private fun disablePortraitHoldListener() {
+        SafeUtils.safeRun("WebAppActivity") {
+            portraitHoldListener?.disable()
+        }
+        portraitHoldListener = null
+    }
+
+    private fun enablePortraitHoldListenerIfNeeded() {
+        if (!orientationController.state.portraitHoldActive || portraitHoldListener != null) return
+        SafeUtils.safeRun("WebAppActivity") {
+            val listener = object : OrientationEventListener(this@WebAppActivity) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (!orientationController.state.portraitHoldActive) {
+                        disablePortraitHoldListener()
+                        return
+                    }
+                    val deg = if (orientation == ORIENTATION_UNKNOWN) null else orientation
+                    val action = orientationController.evaluateWatchdog(
+                        actualRequestedOrientation = requestedOrientation,
+                        isBrowserFullscreenActive = isFullscreen && !isInPip.value,
+                        isWatchFullscreenActive = false,
+                        isInMultiWindow = isInMultiWindowMode,
+                        autoRotateEnabled = isSystemAutoRotateEnabled(),
+                        configIsPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT,
+                        sensorDegrees = deg,
+                        nowMs = SystemClock.elapsedRealtime()
+                    )
+                    if (action != null) {
+                        applyOrientationAction(action)
+                    }
+                }
+            }
+            if (listener.canDetectOrientation()) {
+                portraitHoldListener = listener
+                listener.enable()
+            }
+        }
+    }
+
+    private fun stopOrientationWatchdog() {
+        orientationWatchdogJob?.cancel()
+        orientationWatchdogJob = null
+    }
+
+    private fun ensureOrientationWatchdogRunning() {
+        if (orientationWatchdogJob?.isActive == true) return
+        orientationWatchdogJob = lifecycleScope.launch {
+            while (true) {
+                delay(OrientationController.WATCHDOG_INTERVAL_MS)
+                val keepWatching = runOrientationWatchdogOnce("webapp_watchdog_tick")
+                if (!keepWatching) break
+            }
+            orientationWatchdogJob = null
+        }
+    }
+
+    private fun runOrientationWatchdogOnce(reason: String): Boolean {
+        val action = orientationController.evaluateWatchdog(
+            actualRequestedOrientation = requestedOrientation,
+            isBrowserFullscreenActive = isFullscreen && !isInPip.value,
+            isWatchFullscreenActive = false,
+            isInMultiWindow = isInMultiWindowMode,
+            autoRotateEnabled = isSystemAutoRotateEnabled(),
+            configIsPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT,
+            sensorDegrees = null,
+            nowMs = SystemClock.elapsedRealtime()
+        )
+        if (action != null) {
+            applyOrientationAction(action)
+        }
+        val st = orientationController.state
+        return st.owner != OrientationOwner.NONE ||
+            st.portraitHoldActive ||
+            OrientationController.isAnyExplicitLock(requestedOrientation)
+    }
+
+    /**
+     * Single sink in WebAppActivity allowed to write Activity.requestedOrientation.
+     */
+    private fun applyOrientationAction(action: OrientationAction) {
+        SafeUtils.safeRun("WebAppActivity") {
+            if (requestedOrientation != action.requestedOrientation) {
+                requestedOrientation = action.requestedOrientation
+                window.decorView.post {
+                    window.decorView.requestApplyInsets()
+                    window.decorView.requestLayout()
+                }
+            }
+        }
+        if (orientationController.state.portraitHoldActive) {
+            enablePortraitHoldListenerIfNeeded()
+        } else {
+            disablePortraitHoldListener()
+        }
+        if (action.needsWatchdog || orientationController.state.portraitHoldActive || orientationController.state.owner != OrientationOwner.NONE) {
+            ensureOrientationWatchdogRunning()
+        } else {
+            stopOrientationWatchdog()
         }
     }
 }

@@ -51,7 +51,17 @@ const DEFAULT_AD_DOMAINS = [
   "ad-maven.net", "profitabledisplaynetwork.com", "highperformancecpmgate.com",
   "highrevenuecpmnetwork.com", "cpmstar.com", "exoclick.net", "tsyndicate.net",
   "popmyads.com", "popunderzone.com", "clickunder.net", "onclkds.net",
-  "mbid.io", "adsterra.net", "undertone.net", "teads.com", "outbrain.org", "mgid.io"
+  "mbid.io", "adsterra.net", "undertone.net", "teads.com", "outbrain.org", "mgid.io",
+  "trafficjunky.com", "juicyads.net", "plugrush.net", "ero-advertising.net", "adxpansion.com",
+  "traffichaus.com", "adultadworld.com", "popads.media", "chaturbate.com", "bongacams.com",
+  "stripchat.com", "livejasmin.com", "cam4.com", "camsoda.com", "myfreecams.com",
+  "flirt4free.com", "imlive.com", "xcams.com", "cams.com", "adultfriendfinder.com",
+  "jerkmate.com", "nutaku.net", "bet365.com", "stake.com", "bc.game", "roobet.com",
+  "betfair.com", "betway.com", "22bet.com", "megapari.com", "betano.com",
+  "888casino.com", "888sport.com", "dafabet.com", "10cric.com", "melbet.org",
+  "1xbet.mobi", "mostbet.org", "parimatch.in", "baji.live", "jeetwin.com",
+  "babu88.live", "jili.games", "jilibet.com", "pgsoft.com", "slotomania.com",
+  "betsson.com", "unibet.com", "williamhill.com", "bwin.com"
 ];
 
 const DEFAULT_PATH_MARKERS = [
@@ -65,7 +75,10 @@ const DEFAULT_PATH_MARKERS = [
   "/ad-slot", "/ad_slot", "/pause-ad", "/pause_ad", "/video-ad", "/video_ad",
   "/sw-check-permissions", "/ntfc.php", "/pfe/current/", "/invoke.js",
   "/popunder.js", "/pop.js", "/adframe", "/pagead/js/adsbygoogle",
-  "/pagead/managed/js/adsense", "/tag/js/gpt.js", "/gpt/pubads_impl", "/apstag.js"
+  "/pagead/managed/js/adsense", "/tag/js/gpt.js", "/gpt/pubads_impl", "/apstag.js",
+  "/adult-ad", "/adult_ad", "/cam-ad", "/cam_ad", "/casino-ad", "/casino_ad",
+  "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
+  "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/"
 ];
 
 const DEFAULT_QUERY_KEYS = [
@@ -120,6 +133,7 @@ const DOWNLOAD_FILE_EXT_RE = /\.(apk|apks|xapk|zip|rar|7z|tar|gz|tgz|bz2|xz|pdf|
 let backgroundPlayEnabled = true;
 let crossfadeEnabled = true;
 let crossfadeSeconds = 5;
+const standaloneAppHosts = new Set();
 const VIDEO_AD_TAG_RE = /(\/(?:ima3\.js|vast(?:\.xml|\.php|\/|_tag|$)|vmap(?:\.xml|\/|$)|vpaid|preroll|midroll|postroll|pause[-_]?ad|adtag|gampad\/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)/i;
 
 let adDomainSet = new Set(DEFAULT_AD_DOMAINS);
@@ -650,6 +664,17 @@ try {
         action: "fullscreen_state",
         active: !!msg.active
       });
+    } else if (msg.action === "standalone_app_mode") {
+      const h = canonicalHost(String(msg.host || extractHost(msg.appUrl || "")));
+      if (h) {
+        if (msg.active) standaloneAppHosts.add(h);
+        else standaloneAppHosts.delete(h);
+      }
+      sendToActiveTabs({
+        action: "apply_standalone_mode",
+        active: !!msg.active,
+        host: h
+      });
     } else if (msg.action === "close_player_overlay") {
       sendToActiveTabs({ action: "close_player_overlay" });
     } else if (msg.action === "cancel_crossfade") {
@@ -688,10 +713,14 @@ try {
         return false;
       }
       if (msg.type === "get_media_config") {
+        const senderHost = canonicalHost(extractHost(msg.pageUrl || (sender && sender.url) || ""));
+        const isStandalone = !!(senderHost && (standaloneAppHosts.has(senderHost) ||
+          Array.from(standaloneAppHosts).some((h) => senderHost.endsWith("." + h))));
         sendResponse({
           backgroundPlayEnabled: backgroundPlayEnabled,
           crossfadeEnabled: crossfadeEnabled,
-          crossfadeSeconds: crossfadeSeconds
+          crossfadeSeconds: crossfadeSeconds,
+          standaloneAppMode: isStandalone
         });
         return false;
       }

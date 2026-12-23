@@ -674,7 +674,7 @@ fun FullscreenVideoControlsOverlay(
                             modifier = Modifier.size(68.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (state.isBuffering) {
+                            if (state.shouldShowBufferingSpinner()) {
                                 CircularProgressIndicator(
                                     color = Color.White,
                                     strokeWidth = 2.5.dp,

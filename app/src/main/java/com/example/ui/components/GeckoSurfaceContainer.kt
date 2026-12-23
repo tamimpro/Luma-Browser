@@ -104,6 +104,7 @@ fun GeckoSurfaceContainer(
     isFullscreen: Boolean,
     isInPip: Boolean,
     fullscreenVideoState: FullscreenVideoState = FullscreenVideoState(),
+    enhancedVideoPlayerEnabled: Boolean = false,
     surfaceRecoveryToken: Int = 0,
     settingsReady: Boolean,
     sessionManager: TabSessionManager,
@@ -466,7 +467,8 @@ fun GeckoSurfaceContainer(
                 isFullscreen = isFullscreen,
                 isInPip = isInPip,
                 activeTabUrl = activeTab.url,
-                videoState = fullscreenVideoState
+                videoState = fullscreenVideoState,
+                enhancedVideoPlayerEnabled = enhancedVideoPlayerEnabled
             )
             when (overlayPlacement) {
                 FullscreenOverlayPlacement.HIDDEN -> Unit

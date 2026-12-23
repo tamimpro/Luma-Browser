@@ -870,6 +870,20 @@ object GeckoEngineManager {
         }
     }
 
+    fun notifyStandaloneAppMode(active: Boolean, appUrl: String) {
+        val port = helperPort ?: return
+        SafeUtils.safeRun(TAG) {
+            val host = GoogleDomainPolicy.normalizeHost(appUrl)
+            port.postMessage(
+                JSONObject()
+                    .put("action", "standalone_app_mode")
+                    .put("active", active)
+                    .put("host", host)
+                    .put("appUrl", appUrl)
+            )
+        }
+    }
+
     fun fetchUrlForDownload(
         context: Context,
         settings: BrowserSettings,

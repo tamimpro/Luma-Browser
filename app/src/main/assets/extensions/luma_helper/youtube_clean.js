@@ -25,6 +25,35 @@
     var lastCrossfadePostTs = 0;
     var boundVideoEl = null;
 
+    var standaloneAppMode = false;
+    var openAppSweepRafPending = false;
+    var overlayReportRafPending = false;
+
+    function detectDisplayModeStandalone() {
+      try {
+        if (window.navigator && window.navigator.standalone === true) return true;
+        if (window.matchMedia) {
+          if (window.matchMedia("(display-mode: standalone)").matches) return true;
+          if (window.matchMedia("(display-mode: fullscreen)").matches) return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function applyStandaloneFlag(active) {
+      standaloneAppMode = !!active || detectDisplayModeStandalone();
+      try {
+        var root = doc.documentElement;
+        if (!root) return;
+        if (standaloneAppMode) {
+          root.setAttribute("data-luma-standalone-yt", "1");
+          scheduleOpenAppSweep();
+        } else {
+          root.removeAttribute("data-luma-standalone-yt");
+        }
+      } catch (_) {}
+    }
+
     function buildStyleCss() {
       return (
         "ytm-app-install-banner, ytm-smart-app-banner, .ytm-app-install-banner, " +
@@ -32,6 +61,18 @@
         "ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, " +
         "ytm-companion-ad-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay " +
         "{ display: none !important; }" +
+        // Scoped strictly to standalone shortcut app mode: remove top-right Open App pill cleanly.
+        "html[data-luma-standalone-yt='1'] ytm-open-app-button, " +
+        "html[data-luma-standalone-yt='1'] .open-app-button, " +
+        "html[data-luma-standalone-yt='1'] .mobile-topbar-header-open-app-button, " +
+        "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer a[href*='applink'], " +
+        "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer a[href^='intent://'], " +
+        "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer a[href*='play.google.com/store/apps'], " +
+        "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer [aria-label='Open app' i], " +
+        "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer [aria-label='Use app' i], " +
+        "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer [aria-label='Get app' i], " +
+        "html[data-luma-standalone-yt='1'] [data-luma-open-app-hidden='1'] " +
+        "{ display: none !important; width: 0 !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; pointer-events: none !important; }" +
         // Cosmetic YouTube Premium header logo (desktop & mobile) - pure CSS, preserves
         // exact element dimensions, hitbox, href, country code, and home-tap behavior.
         ":root { --luma-yt-premium-logo: " + PREMIUM_SVG_LIGHT + "; }" +
@@ -255,19 +296,113 @@
       return null;
     }
 
+    var OPEN_APP_TEXT_RE = /^(?:open\s+app|use\s+app|get\s+app)$/i;
+    var PROTECTED_TOPBAR_RE = /\b(sign\s*in|log\s*in|account|profile|avatar|search|menu|more|settings|home|back|cast|notification|notifications|create|upload)\b/i;
+
+    function isProtectedTopbarControl(el) {
+      if (!el) return true;
+      try {
+        var tag = (el.tagName || "").toUpperCase();
+        if (tag === "YTM-SEARCH-BOX" || tag === "YTM-HOME-LOGO") return true;
+        var cls = (typeof el.className === "string" ? el.className : "") + " " + (el.id || "");
+        var aria = el.getAttribute ? (el.getAttribute("aria-label") || "") : "";
+        var txt = (el.textContent || "").trim();
+        if (PROTECTED_TOPBAR_RE.test(aria) || PROTECTED_TOPBAR_RE.test(cls)) return true;
+        if (txt.length > 0 && PROTECTED_TOPBAR_RE.test(txt) && !OPEN_APP_TEXT_RE.test(txt)) return true;
+        if (el.querySelector && el.querySelector("input, img.yt-img-shadow, img.avatar, ytm-profile-icon")) return true;
+      } catch (_) {}
+      return false;
+    }
+
+    function hideOpenAppButtonsInTopbar() {
+      if (!standaloneAppMode) return;
+      try {
+        var topbars = doc.querySelectorAll("ytm-mobile-topbar-renderer, header");
+        for (var t = 0; t < topbars.length; t++) {
+          var bar = topbars[t];
+          var controls = bar.querySelectorAll("a, button, ytm-open-app-button, ytm-button-renderer, yt-button-view-model");
+          for (var i = 0; i < controls.length; i++) {
+            var el = controls[i];
+            if (el.getAttribute && el.getAttribute("data-luma-open-app-hidden") === "1") continue;
+            if (isProtectedTopbarControl(el)) continue;
+            var tag = (el.tagName || "").toUpperCase();
+            var href = el.getAttribute ? (el.getAttribute("href") || "").toLowerCase() : "";
+            var aria = el.getAttribute ? (el.getAttribute("aria-label") || "").trim() : "";
+            var txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+            var matchByTag = tag === "YTM-OPEN-APP-BUTTON";
+            var matchByHref = href.indexOf("intent://") === 0 ||
+              href.indexOf("applink") !== -1 ||
+              href.indexOf("play.google.com/store/apps") !== -1;
+            var matchByLabel = OPEN_APP_TEXT_RE.test(aria) || OPEN_APP_TEXT_RE.test(txt);
+            if (matchByTag || matchByHref || matchByLabel) {
+              el.setAttribute("data-luma-open-app-hidden", "1");
+              el.style.setProperty("display", "none", "important");
+              var wrap = el.closest ? el.closest("ytm-button-renderer, yt-button-view-model") : null;
+              if (wrap && wrap !== el && !isProtectedTopbarControl(wrap)) {
+                var wText = (wrap.textContent || "").replace(/\s+/g, " ").trim();
+                if (!wText || OPEN_APP_TEXT_RE.test(wText)) {
+                  wrap.setAttribute("data-luma-open-app-hidden", "1");
+                  wrap.style.setProperty("display", "none", "important");
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    function scheduleOpenAppSweep() {
+      if (!standaloneAppMode || openAppSweepRafPending) return;
+      openAppSweepRafPending = true;
+      var run = function () {
+        openAppSweepRafPending = false;
+        hideOpenAppButtonsInTopbar();
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(run);
+      } else {
+        run();
+      }
+    }
+
+    function scheduleOverlayReport() {
+      if (overlayReportRafPending) return;
+      overlayReportRafPending = true;
+      var run = function () {
+        overlayReportRafPending = false;
+        reportOverlayState();
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(run);
+      } else {
+        run();
+      }
+    }
+
     function isFullscreenToggleClick(target) {
-      if (!target || typeof target.closest !== "function") return false;
-      var btn = target.closest(
+      if (!target) return false;
+      var el = target.nodeType === 1 ? target : target.parentElement;
+      if (!el || typeof el.closest !== "function") return false;
+      var btn = el.closest(
         ".ytp-fullscreen-button, button.fullscreen-icon, [aria-label*='Exit full screen' i], [aria-label*='Exit fullscreen' i]"
       );
       if (btn) return true;
       if (doc.fullscreenElement || doc.webkitFullscreenElement) {
-        var anyFsBtn = target.closest(
-          "button[aria-label*='Full screen' i], button[aria-label*='Fullscreen' i], .player-control-fullscreen-button"
+        var anyFsBtn = el.closest(
+          "button[aria-label*='Full screen' i], button[aria-label*='Fullscreen' i], .player-control-fullscreen-button, .fullscreen-icon"
         );
         if (anyFsBtn) return true;
       }
       return false;
+    }
+
+    function isOverlayRelatedClick(target) {
+      if (!target) return false;
+      var el = target.nodeType === 1 ? target : target.parentElement;
+      if (!el || typeof el.closest !== "function") return false;
+      return !!el.closest(
+        ".ytp-settings-button, .ytp-settings-menu, ytm-bottom-sheet-renderer, .ytm-menu-popup-renderer, tp-yt-paper-dialog, ytm-player-settings-dialog, button[aria-label*='More' i], button[aria-label*='Settings' i], button[aria-label*='Quality' i], button[aria-label*='Caption' i], button[aria-label*='Speed' i]"
+      );
     }
 
     function reportOverlayState(forceOpen) {
@@ -317,16 +452,53 @@
         reportOverlayState(false);
         return;
       }
-      reportOverlayState();
+      // Only track overlay state when clicking a settings/menu trigger or when inside fullscreen.
+      if ((doc.fullscreenElement || doc.webkitFullscreenElement) && isOverlayRelatedClick(e.target)) {
+        scheduleOverlayReport();
+      } else if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+        reportOverlayState(false);
+      }
     }, true);
+
+    function emitVideoAspectIfAvailable() {
+      try {
+        var v = findMainVideo();
+        if (!v || !v.videoWidth || !v.videoHeight) return;
+        safeSend({
+          type: "video_state",
+          pageUrl: window.location.href || "",
+          hasVideo: true,
+          videoWidth: v.videoWidth,
+          videoHeight: v.videoHeight,
+          duration: Number.isFinite(v.duration) ? v.duration : -1,
+          currentTime: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+          paused: !!v.paused,
+          buffering: v.readyState < 3
+        });
+      } catch (_) {}
+    }
 
     function handleYoutubeFullscreenChange() {
       if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
         reportOverlayState(false);
+      } else {
+        emitVideoAspectIfAvailable();
       }
     }
     doc.addEventListener("fullscreenchange", handleYoutubeFullscreenChange, { passive: true });
     doc.addEventListener("webkitfullscreenchange", handleYoutubeFullscreenChange, { passive: true });
+    window.addEventListener("yt-navigate-finish", function () {
+      if (standaloneAppMode) scheduleOpenAppSweep();
+    }, { passive: true });
+    window.addEventListener("popstate", function () {
+      if (standaloneAppMode) scheduleOpenAppSweep();
+    }, { passive: true });
+    window.addEventListener("load", function () {
+      if (standaloneAppMode) scheduleOpenAppSweep();
+    }, { passive: true });
+    doc.addEventListener("DOMContentLoaded", function () {
+      if (standaloneAppMode) scheduleOpenAppSweep();
+    }, { passive: true });
 
     // Event-driven video discovery & Spotify-style single-session crossfade.
     function findMainVideo() {
@@ -585,11 +757,21 @@
       if (!backgroundPlayEnabled || !crossfadeEnabled) {
         resetCrossfade("settings_disabled");
       }
+      if (cfg && typeof cfg.standaloneAppMode === "boolean") {
+        applyStandaloneFlag(cfg.standaloneAppMode);
+      }
+    }
+
+    if (detectDisplayModeStandalone()) {
+      applyStandaloneFlag(true);
     }
 
     if (typeof browser !== "undefined" && browser.runtime && browser.runtime.sendMessage) {
       try {
-        browser.runtime.sendMessage({ type: "get_media_config" }).then(function (resp) {
+        browser.runtime.sendMessage({
+          type: "get_media_config",
+          pageUrl: window.location.href || ""
+        }).then(function (resp) {
           applyMediaConfig(resp);
         }).catch(function () {});
       } catch (_) {}
@@ -601,6 +783,10 @@
           if (!msg) return;
           if (msg.action === "apply_media_config") {
             applyMediaConfig(msg);
+            return;
+          }
+          if (msg.action === "apply_standalone_mode") {
+            applyStandaloneFlag(!!msg.active);
             return;
           }
           if (msg.action === "close_player_overlay") {

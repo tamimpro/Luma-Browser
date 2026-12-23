@@ -82,6 +82,7 @@ class SettingsStore(context: Context) {
         val SPATIAL_AUDIO_ENABLED = booleanPreferencesKey("spatial_audio_enabled")
         val AOD_AUDIO_VISUAL_ENABLED = booleanPreferencesKey("aod_audio_visual_enabled")
         val LOCK_SCREEN_VFX_ENABLED = booleanPreferencesKey("lock_screen_vfx_enabled")
+        val ENHANCED_VIDEO_PLAYER_ENABLED = booleanPreferencesKey("enhanced_video_player_enabled")
         val LAST_SEEN_TIP_INDEX = intPreferencesKey("last_seen_tip_index")
     }
 
@@ -136,6 +137,7 @@ class SettingsStore(context: Context) {
                 spatialAudioEnabled = prefs[Keys.SPATIAL_AUDIO_ENABLED] ?: false,
                 aodAudioVisualEnabled = prefs[Keys.AOD_AUDIO_VISUAL_ENABLED] ?: true,
                 lockScreenVfxEnabled = prefs[Keys.LOCK_SCREEN_VFX_ENABLED] ?: true,
+                enhancedVideoPlayerEnabled = prefs[Keys.ENHANCED_VIDEO_PLAYER_ENABLED] ?: false,
                 lastSeenTipIndex = (prefs[Keys.LAST_SEEN_TIP_INDEX] ?: 0).coerceAtLeast(0)
             )
         }
@@ -396,6 +398,10 @@ class SettingsStore(context: Context) {
 
     suspend fun setLockScreenVfxEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.LOCK_SCREEN_VFX_ENABLED] = enabled }
+    }
+
+    suspend fun setEnhancedVideoPlayerEnabled(enabled: Boolean) = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.ENHANCED_VIDEO_PLAYER_ENABLED] = enabled }
     }
 
     suspend fun setLastSeenTipIndex(index: Int) = SafeUtils.safeRun("SettingsStore") {

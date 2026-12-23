@@ -10,6 +10,8 @@
   let lastPostMs = 0;
   let resumePendingOnOnline = false;
   let statusPill = null;
+  let lastBannerText = "";
+  let scanTimer = null;
 
   function collectBufferedRanges(video) {
     const ranges = [];
@@ -55,7 +57,10 @@
 
   function showOrUpdateBanner(text) {
     try {
-      if (!text) {
+      const next = text || "";
+      if (next === lastBannerText) return;
+      lastBannerText = next;
+      if (!next) {
         if (statusPill) {
           statusPill.style.opacity = "0";
           statusPill.style.pointerEvents = "none";
@@ -76,7 +81,7 @@
         const host = document.fullscreenElement || document.documentElement || document.body;
         if (statusPill.parentElement !== host) host.appendChild(statusPill);
       }
-      statusPill.textContent = text;
+      statusPill.textContent = next;
       statusPill.style.opacity = "1";
     } catch (_) {}
   }
@@ -159,7 +164,7 @@
     video.addEventListener("seeking", () => {
       if (navigator.onLine === false && !isPositionBuffered(video, Number(video.currentTime || 0))) {
         resumePendingOnOnline = true;
-        reportState(video, "seek_outside_buffer_offline", true);
+        setTimeout(() => reportState(video, "seek_outside_buffer_offline", true), 0);
       }
     }, { passive: true });
 
@@ -206,9 +211,24 @@
     vids.forEach((v) => reportState(v, "fullscreen_change", true));
   }, { passive: true });
 
+  function scheduleScanVideos() {
+    if (scanTimer !== null) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      scanVideos();
+    }, 400);
+  }
+
   scanVideos();
   try {
-    const mo = new MutationObserver(() => scanVideos());
+    const mo = new MutationObserver((mutations) => {
+      for (let i = 0; i < mutations.length; i++) {
+        if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
+          scheduleScanVideos();
+          return;
+        }
+      }
+    });
     mo.observe(document.documentElement || document, { childList: true, subtree: true });
   } catch (_) {}
 })();

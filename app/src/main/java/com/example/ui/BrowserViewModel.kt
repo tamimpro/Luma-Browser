@@ -282,6 +282,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var pendingEntryUpdateRelease: ReleaseAssetInfo? = null
     @Volatile
     private var fullscreenOverlayOpen: Boolean = false
+    private var fullscreenOverlayOpenAtMs: Long = 0L
+    private var lastSeekDispatchedAtMs: Long = 0L
+    private var lastSeekDispatchedTargetSec: Double = -1.0
     @Volatile
     private var explicitFullscreenExitRequested: Boolean = false
     @Volatile
@@ -461,10 +464,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         GeckoEngineManager.onFullscreenOverlayStateListener = { _, isOpen ->
             fullscreenOverlayOpen = isOpen
+            fullscreenOverlayOpenAtMs = if (isOpen) android.os.SystemClock.elapsedRealtime() else 0L
         }
         GeckoEngineManager.onFullscreenExitIntentListener = { _ ->
             fullscreenExitIntentAtMs = android.os.SystemClock.elapsedRealtime()
             fullscreenOverlayOpen = false
+            fullscreenOverlayOpenAtMs = 0L
         }
         GeckoEngineManager.onCrossfadeStateListener = { phase, _, nextUrl, nextTitle ->
             if (phase == CrossfadePhase.HANDOFF.name && nextTitle.isNotBlank()) {
@@ -2016,6 +2021,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsStore.setLockScreenVfxEnabled(enabled) }
     }
 
+    fun setEnhancedVideoPlayerEnabled(enabled: Boolean) {
+        val next = _settings.value.copy(enhancedVideoPlayerEnabled = enabled)
+        _settings.value = next
+        viewModelScope.launch { settingsStore.setEnhancedVideoPlayerEnabled(enabled) }
+    }
+
     fun resetThemeDefaults() {
         val next = _settings.value.copy(
             themeMode = LumaThemeMode.NEBULA,
@@ -2615,9 +2626,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val cur = _fullscreenVideoState.value
         if (!cur.showSeekBar) return
         val clamped = com.example.core.FullscreenVideoState.clampSeekTarget(seconds, 0.0, cur.durationSec)
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (nowMs - lastSeekDispatchedAtMs < 120L &&
+            kotlin.math.abs(clamped - lastSeekDispatchedTargetSec) < 0.15
+        ) {
+            return
+        }
+        lastSeekDispatchedAtMs = nowMs
+        lastSeekDispatchedTargetSec = clamped
+        val bufferedHit = cur.isTargetBuffered(clamped)
         sessionManager.mediaSeekTo(tabId, clamped)
         _fullscreenVideoState.value = cur.copy(
             currentTimeSec = clamped,
+            isBuffering = if (bufferedHit) false else cur.isBuffering,
             seekPendingUntilMs = System.currentTimeMillis() + 650L
         )
     }
@@ -2631,9 +2652,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             0.0,
             cur.durationSec
         )
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        lastSeekDispatchedAtMs = nowMs
+        lastSeekDispatchedTargetSec = target
+        val bufferedHit = cur.isTargetBuffered(target)
         sessionManager.mediaSeekBy(tabId, deltaSeconds, cur.currentTimeSec)
         _fullscreenVideoState.value = cur.copy(
             currentTimeSec = target,
+            isBuffering = if (bufferedHit) false else cur.isBuffering,
             seekPendingUntilMs = System.currentTimeMillis() + 650L
         )
     }
@@ -2678,6 +2704,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _fullscreenState.value = transition.state
         if (!transition.state.isFullscreen) {
             fullscreenOverlayOpen = false
+            fullscreenOverlayOpenAtMs = 0L
             fullscreenExitIntentAtMs = 0L
         }
         _fullscreenEffectEvents.tryEmit(transition)
@@ -2951,20 +2978,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             null
         }
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val freshOverlayOpen = fullscreenOverlayOpen &&
+            fullscreenOverlayOpenAtMs > 0L &&
+            (nowElapsed - fullscreenOverlayOpenAtMs) <= 6000L
+        if (fullscreenOverlayOpen && !freshOverlayOpen) {
+            fullscreenOverlayOpen = false
+            fullscreenOverlayOpenAtMs = 0L
+        }
         val recentUserExitIntent = !entered && fullscreenExitIntentAtMs > 0L &&
-            (android.os.SystemClock.elapsedRealtime() - fullscreenExitIntentAtMs) <= 2000L
+            (nowElapsed - fullscreenExitIntentAtMs) <= 2500L
         val transition = FullscreenStateMachine.onGeckoFullScreenChangedGuarded(
             current = _fullscreenState.value,
             tabId = tabId,
             activeTabId = _clusterState.value.activeTabId,
             entered = entered,
-            settingsOverlayWasOpen = fullscreenOverlayOpen,
+            settingsOverlayWasOpen = freshOverlayOpen,
             explicitExitRequested = explicitFullscreenExitRequested || recentUserExitIntent,
             currentSnapshot = snapshot
         )
         if (!entered && transition.state.isFullscreen && transition.effect == com.example.core.FullscreenEffect.None) {
-            // Stay in fullscreen when closing an in-player settings overlay.
+            // Stay in fullscreen only when a fresh settings overlay was dismissed, and clear the flag immediately.
             fullscreenOverlayOpen = false
+            fullscreenOverlayOpenAtMs = 0L
             return
         }
         _fullscreenState.value = transition.state
@@ -2985,6 +3021,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             GeckoEngineManager.sendVideoCommand("request_state")
         } else {
             fullscreenOverlayOpen = false
+            fullscreenOverlayOpenAtMs = 0L
             fullscreenExitIntentAtMs = 0L
             _fullscreenVideoState.value = _fullscreenVideoState.value.copy(isControlsLocked = false)
             onConfigurationOrKeyboardChanged()

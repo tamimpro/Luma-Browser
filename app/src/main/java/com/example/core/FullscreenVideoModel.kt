@@ -75,6 +75,17 @@ data class FullscreenVideoState(
     val showPreviousControl: Boolean
         get() = hasPrevious
 
+    fun isTargetBuffered(targetSec: Double): Boolean {
+        if (!targetSec.isFinite() || targetSec < 0.0) return false
+        return bufferedEndSec > 0.0 && targetSec <= bufferedEndSec - 0.1
+    }
+
+    fun shouldShowBufferingSpinner(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isBuffering) return false
+        if (seekPendingUntilMs > nowMs && isTargetBuffered(currentTimeSec)) return false
+        return true
+    }
+
     fun visibleControls(): Set<FullscreenControlType> {
         if (!hasActiveVideo) return setOf(FullscreenControlType.EXIT_FULLSCREEN)
         if (isControlsLocked) return setOf(FullscreenControlType.LOCK)
@@ -314,11 +325,20 @@ object FullscreenOverlayPolicy {
         isFullscreen: Boolean,
         isInPip: Boolean,
         activeTabUrl: String,
-        videoState: FullscreenVideoState
+        videoState: FullscreenVideoState,
+        enhancedVideoPlayerEnabled: Boolean = false
     ): FullscreenOverlayPlacement {
         if (!isFullscreen || isInPip) return FullscreenOverlayPlacement.HIDDEN
         if (isYoutubeFullscreenContext(activeTabUrl, videoState)) {
             return FullscreenOverlayPlacement.HIDDEN
+        }
+        // Website player is default: never replace the site's own controls unless user explicitly enables it.
+        if (!enhancedVideoPlayerEnabled) {
+            return if (videoState.hasActiveVideo) {
+                FullscreenOverlayPlacement.HIDDEN
+            } else {
+                FullscreenOverlayPlacement.GENERIC_FALLBACK_TOP_CENTER
+            }
         }
         return if (videoState.showNativeOverlay) {
             FullscreenOverlayPlacement.NATIVE_CONTROLS
