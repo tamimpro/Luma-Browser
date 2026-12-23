@@ -271,7 +271,7 @@
     if (!el || el.nodeType !== 1) return true;
     const cls = ((typeof el.className === "string" ? el.className : "") + " " + (el.id || "")).toLowerCase();
     if (!cls) return false;
-    return /(?:leaflet|gm-style|mapbox|map-container|video-js|jwplayer|plyr__video|shaka-video|\bqr[-_]?code\b|qrcode|recharts|apexcharts|highcharts|echarts|\bchart[-_]?container\b|captcha|turnstile|hcaptcha|recaptcha)/.test(cls);
+    return /(?:leaflet|gm-style|mapbox|map-container|video-js|jwplayer|plyr__video|shaka-video|\bqr[-_]?code\b|qrcode|recharts|apexcharts|highcharts|echarts|\bchart[-_]?container\b|\b(?:brand[-_]?logo|site[-_]?logo|logo[-_]?mark|avatar|heatmap|sparkline)\b|captcha|turnstile|hcaptcha|recaptcha)/.test(cls);
   }
 
   function isIconFontElement(style) {
@@ -410,7 +410,14 @@
       const metas = document.querySelectorAll("meta[name='color-scheme']");
       for (let i = 0; i < metas.length; i++) {
         const content = (metas[i].getAttribute("content") || "").toLowerCase();
-        if (/\bdark\b/.test(content) && trueLum !== null && trueLum < 0.28) {
+        if (/\bdark\b/.test(content) && (trueLum === null || trueLum < 0.30)) {
+          return true;
+        }
+      }
+
+      if (root) {
+        const rootScheme = (getComputedStyle(root).colorScheme || "").toLowerCase();
+        if (/\bdark\b/.test(rootScheme) && (trueLum !== null && trueLum < 0.28)) {
           return true;
         }
       }
@@ -551,7 +558,8 @@
   function remapElement(el) {
     if (!el || el.nodeType !== 1 || activeEffectiveMode !== "smart") return;
     if (SKIP_TAGS.has(el.tagName)) return;
-    if (el.namespaceURI === "http://www.w3.org/2000/svg") return;
+    if (el.tagName === "SVG" || el.namespaceURI === "http://www.w3.org/2000/svg") return;
+    if (el.closest && el.closest("svg")) return;
     if (isProtectedContainer(el)) return;
 
     let style;
@@ -736,10 +744,10 @@
     result.total = total;
     result.passRate = Math.round(passRate * 100) / 100;
     result.criticalFailures = criticalFailures;
-    if (criticalFailures >= 3) {
+    if (criticalFailures >= 2) {
       result.pass = false;
       result.reason = "low_contrast_controls";
-    } else if (passRate < 0.78) {
+    } else if (passRate < 0.85) {
       result.pass = false;
       result.reason = "low_contrast";
     }
@@ -971,6 +979,14 @@
     return "auto";
   }
 
+  function isHostInLearnedList(msg) {
+    if (!msg || !Array.isArray(msg.learnedFallbackHosts) || !pageHost) return false;
+    return msg.learnedFallbackHosts.some((h) => {
+      const clean = String(h || "").toLowerCase().replace(/^(www\.|m\.)/, "");
+      return clean && (clean === pageHost || pageHost.endsWith("." + clean));
+    });
+  }
+
   function applyCurrentPolicy(isUserOverrideChange) {
     if (isUserOverrideChange) {
       gateCheckedForLoad = false;
@@ -1151,6 +1167,10 @@
         configResolved = true;
         darkEnabled = !!resp.darkEnabled || isIncognitoContext;
         hostMode = resolveModeFromMessage(resp);
+        if (hostMode === "auto" && isHostInLearnedList(resp)) {
+          learnedOriginalFallback = true;
+          writeLearnedOriginalFallback(true);
+        }
         writeCachedHint(darkEnabled, hostMode);
         applyCurrentPolicy(false);
       }).catch(() => {
@@ -1193,6 +1213,16 @@
         configResolved = true;
         darkEnabled = !!msg.darkEnabled || isIncognitoContext;
         hostMode = resolveModeFromMessage(msg);
+        if (hostMode === "auto" && isHostInLearnedList(msg)) {
+          learnedOriginalFallback = true;
+          writeLearnedOriginalFallback(true);
+        } else if (hostMode === "amoled" || hostMode === "native") {
+          learnedOriginalFallback = false;
+          writeLearnedOriginalFallback(false);
+        } else if (hostMode === "auto" && Array.isArray(msg.learnedFallbackHosts) && !isHostInLearnedList(msg) && prevHostMode !== "auto") {
+          learnedOriginalFallback = false;
+          writeLearnedOriginalFallback(false);
+        }
         writeCachedHint(darkEnabled, hostMode);
         const userChanged = prevHostMode !== hostMode || prevDark !== darkEnabled;
         applyCurrentPolicy(userChanged);

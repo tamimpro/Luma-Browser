@@ -9,8 +9,11 @@ import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import com.example.core.AudioCapabilities
+import com.example.core.AudioOutputHealth
 import com.example.core.AudioOutputRoute
 import com.example.core.AudioQualityPolicy
+import com.example.core.AudioQualitySelector
+import com.example.core.AudioRecoveryPolicy
 import com.example.core.BrowserSettings
 import com.example.core.SafeUtils
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,12 +33,21 @@ object AudioOutputController {
     private val _capabilities = MutableStateFlow(AudioCapabilities())
     val capabilities: StateFlow<AudioCapabilities> = _capabilities.asStateFlow()
 
+    private val recoveryPolicy = AudioRecoveryPolicy()
+    private val _outputHealth = MutableStateFlow(AudioOutputHealth())
+    val outputHealth: StateFlow<AudioOutputHealth> = _outputHealth.asStateFlow()
+
     private var initialized = false
     private var appContext: Context? = null
     private var audioManager: AudioManager? = null
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var deviceCallback: AudioDeviceCallback? = null
+    private var eqProbeDone = false
+    private var eqProbeAvailable = false
+    private var loudProbeDone = false
+    private var loudProbeAvailable = false
+    private var lastRoute: AudioOutputRoute? = null
 
     fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -108,9 +120,21 @@ object AudioOutputController {
 
     fun refreshCapabilities(): AudioCapabilities {
         val (route, name) = detectActiveRoute()
+        val routeChanged = lastRoute != null && lastRoute != route
+        lastRoute = route
         val spatialSupported = checkSpatializerSupport()
-        val eqReady = equalizer != null || probeEqualizerAvailable()
-        val loudReady = loudnessEnhancer != null || probeLoudnessAvailable()
+        // Never allocate/release session-0 effects repeatedly on every route change callback;
+        // probe once at startup to prevent AudioFlinger dropouts on OEM firmware.
+        if (!eqProbeDone) {
+            eqProbeAvailable = equalizer != null || probeEqualizerAvailable()
+            eqProbeDone = true
+        }
+        if (!loudProbeDone) {
+            loudProbeAvailable = loudnessEnhancer != null || probeLoudnessAvailable()
+            loudProbeDone = true
+        }
+        val eqReady = equalizer != null || eqProbeAvailable
+        val loudReady = loudnessEnhancer != null || loudProbeAvailable
         val note = buildString {
             if (!eqReady && !loudReady) {
                 append("System audio effects (session 0) are restricted by this device firmware.")
@@ -118,6 +142,8 @@ object AudioOutputController {
                 append("Equalizer effect is unavailable on this device firmware.")
             } else if (!loudReady) {
                 append("Loudness enhancer is unavailable on this device firmware.")
+            } else if (routeChanged) {
+                append("Audio route updated to $name. Effects remain bypassed when OFF.")
             } else {
                 append("Effects attach to Android's output mix when enabled; left bypassed when OFF.")
             }
@@ -132,6 +158,26 @@ object AudioOutputController {
         )
         _capabilities.value = next
         return next
+    }
+
+    fun resetRecoveryForPlayback() {
+        recoveryPolicy.resetForNewPlayback()
+        _outputHealth.value = recoveryPolicy.state
+    }
+
+    /**
+     * Attempts at most one bounded recovery when audio output fails, preserving playback
+     * position. Returns true if caller should execute recovery, false if unrecoverable.
+     */
+    fun recordFailureAndShouldRecover(reason: String, positionMs: Long): Boolean {
+        val shouldRecover = recoveryPolicy.onOutputFailure(reason, positionMs)
+        _outputHealth.value = recoveryPolicy.state
+        return shouldRecover
+    }
+
+    fun markOutputRecovered() {
+        recoveryPolicy.onRecovered()
+        _outputHealth.value = recoveryPolicy.state
     }
 
     private fun probeEqualizerAvailable(): Boolean {
@@ -156,6 +202,13 @@ object AudioOutputController {
      */
     fun applySettings(context: Context, settings: BrowserSettings) {
         ensureInitialized(context)
+        if (!AudioQualitySelector.shouldAttachEffects(settings.audioEqEnabled, settings.audioLoudnessEnabled)) {
+            // Complete bypass when both effects are OFF (zero resampling or DSP overhead).
+            releaseEqualizer()
+            releaseLoudness()
+            refreshCapabilities()
+            return
+        }
         // EQ
         if (settings.audioEqEnabled) {
             SafeUtils.safeRun("AudioOutput") {

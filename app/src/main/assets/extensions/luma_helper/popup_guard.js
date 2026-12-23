@@ -35,7 +35,9 @@
       "888casino.com", "888sport.com", "dafabet.com", "10cric.com", "melbet.org",
       "1xbet.mobi", "mostbet.org", "parimatch.in", "baji.live", "jeetwin.com",
       "babu88.live", "jili.games", "jilibet.com", "pgsoft.com", "slotomania.com",
-      "betsson.com", "unibet.com", "williamhill.com", "bwin.com"
+      "betsson.com", "unibet.com", "williamhill.com", "bwin.com",
+      "hot-india.com", "go.hot-india.com", "creative.hot-india.com",
+      "lelylakybyhawu.com", "pxl-eu.lelylakybyhawu.com"
     ]);
     var pathMarkers = [
       "/afu.php", "/popunder", "/pop-under", "/pop_under", "/popunder.js", "/pop.js",
@@ -47,8 +49,13 @@
       "/ntfc.php", "/invoke.js", "/adframe",
       "/adult-ad", "/adult_ad", "/cam-ad", "/cam_ad", "/casino-ad", "/casino_ad",
       "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
-      "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/"
+      "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
+      "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid"
     ];
+    var ROTATING_PXL_HOST_RE = /^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$/i;
+    var HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;
+    var ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
+    var BELOWVID_QUERY_RE = /(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams)\.[a-z]{2,}[^&]*)(?:&|$)/i;
 
     var videoAdDomainSet = new Set([
       "imasdk.googleapis.com", "imasdk.google.com", "pubads.g.doubleclick.net",
@@ -139,6 +146,7 @@
       if (host) {
         var canon = canonicalHost(host);
         if (host.indexOf("adservice.google.") === 0) return true;
+        if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host)) return true;
         if (adDomainSet.has(host) || siteRememberedAdDomains.has(host) || siteRememberedAdDomains.has(canon)) return true;
         var idx = host.indexOf(".");
         while (idx !== -1) {
@@ -148,6 +156,15 @@
         }
       }
       var lower = url.toLowerCase();
+      if (ROTATING_CLICK_PATH_RE.test(lower)) return true;
+      var qPos = lower.indexOf("?");
+      if (qPos !== -1) {
+        var q = lower.slice(qPos + 1);
+        if (BELOWVID_QUERY_RE.test(q)) return true;
+        if (q.indexOf("belowvid") !== -1 && (q.indexOf("realdomain=") !== -1 || q.indexOf("source=bck-") !== -1 || q.indexOf("target=") !== -1)) {
+          return true;
+        }
+      }
       for (var i = 0; i < pathMarkers.length; i++) {
         if (lower.indexOf(pathMarkers[i]) !== -1) return true;
       }
@@ -578,7 +595,7 @@
     // PART 2: COSMETIC IN-PAGE AD FILTERING (PAUSED DURING PLAYBACK/FULLSCREEN)
     // =========================================================================
 
-    var AD_ATTR_RE = /(?:^|[-_\s])(inpage[-_]?push|ipush|push[-_]?notif(?:ication)?[-_]?ad|notif[-_]?ad|ad[-_]?notif|sticky[-_]?ad|fixed[-_]?ad|bottom[-_]?ad|float(?:ing)?[-_]?ad|pop[-_]?ad|popunder|adult[-_]?ad|cam[-_]?ad|slot[-_]?ad|sportsbook[-_]?ad|gambling[-_]?ad|casino[-_]?ad|bet[-_]?banner|banner[-_]?ad|ad[-_]?banner|ad[-_]?card|ad[-_]?overlay|ad[-_]?popup|ad[-_]?modal|ad[-_]?slot|ad[-_]?wrapper|monetag|adsterra|propellerads|exoclick|trafficjunky|juicyads|mgid|taboola|outbrain|adskeeper)(?:$|[-_\s\d])/i;
+    var AD_ATTR_RE = /(?:^|[-_\s])(inpage[-_]?push|ipush|push[-_]?notif(?:ication)?[-_]?ad|notif[-_]?ad|ad[-_]?notif|sticky[-_]?ad|fixed[-_]?ad|bottom[-_]?ad|float(?:ing)?[-_]?ad|pop[-_]?ad|popunder|adult[-_]?ad|cam[-_]?ad|slot[-_]?ad|sportsbook[-_]?ad|gambling[-_]?ad|casino[-_]?ad|below[-_]?vid(?:eo)?|bck[-_]?belowvid|bet[-_]?banner|banner[-_]?ad|ad[-_]?banner|ad[-_]?card|ad[-_]?overlay|ad[-_]?popup|ad[-_]?modal|ad[-_]?slot|ad[-_]?wrapper|monetag|adsterra|propellerads|exoclick|trafficjunky|juicyads|mgid|taboola|outbrain|adskeeper|hot[-_]?india)(?:$|[-_\s\d])/i;
     var GAMBLING_CTA_RE = /\b(play\s+now|claim\s+(?:your\s+)?bonus|cash\s*out|free\s+spins?|deposit\s+bonus|welcome\s+bonus|withdraw\s+now|bet\s+now|spin\s*(?:&|and)\s*win|win\s+(?:real\s+)?cash|jackpot|1xbet|1win|melbet|mostbet|betwinner|linebet|pin-?up|parimatch|glory\s*casino|jeetbuzz|baji\s*999|babu\s*88|krikya|nagad\s*88|crickex|marvelbet|bet365|stake\.com|bc\.game|roobet|22bet|megapari|betano|dafabet|10cric|jili\s*bet|live\s+cams?|sex\s+chat|adult\s+dating|hot\s+singles|meet\s+singles|18\+\s+only|chaturbate|stripchat|bongacams|livejasmin|camsoda|jerkmate|claim\s+prize|you\s+won|bonus\s+waiting)\b/i;
     var CONSENT_RE = /\b(cookie|cookies|gdpr|ccpa|privacy\s+preferences|privacy\s+policy|consent|accept\s+all|reject\s+all|manage\s+preferences|we\s+use\s+cookies)\b/i;
     var AUTH_FORM_RE = /\b(sign\s+in|log\s+in|password|two-?factor|verification\s+code|create\s+account)\b/i;
@@ -2209,6 +2226,27 @@
                 video.playbackRate = msg.value;
               }
               break;
+            case "set_ducked": {
+              var factor = (typeof msg.value === "number" && msg.value >= 0.05 && msg.value <= 1.0) ? msg.value : 0.22;
+              if (!video.dataset.lumaPreDuckVolume) {
+                video.dataset.lumaPreDuckVolume = String(Number.isFinite(video.volume) ? video.volume : 1.0);
+              }
+              var baseVol = parseFloat(video.dataset.lumaPreDuckVolume);
+              if (Number.isFinite(baseVol)) {
+                video.volume = Math.max(0.0, Math.min(1.0, baseVol * factor));
+              }
+              break;
+            }
+            case "unduck": {
+              if (video.dataset.lumaPreDuckVolume) {
+                var restoreVol = parseFloat(video.dataset.lumaPreDuckVolume);
+                if (Number.isFinite(restoreVol)) {
+                  video.volume = Math.max(0.0, Math.min(1.0, restoreVol));
+                }
+                delete video.dataset.lumaPreDuckVolume;
+              }
+              break;
+            }
             case "set_quality":
               if (msg.qualityId) {
                 handled = applyQualitySelection(video, String(msg.qualityId), false);

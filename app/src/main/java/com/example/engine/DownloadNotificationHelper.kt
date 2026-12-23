@@ -179,8 +179,9 @@ object DownloadNotificationHelper {
         if (!canPostNotifications(context)) return
         SafeUtils.safeRun("DownloadNotif") {
             ensureChannels(context)
-            val openIntent = buildOpenFilePendingIntent(context, downloadId, localUri, mimeType)
-                ?: openAppPendingIntent(context, downloadId)
+            val openDownloadsIntent = openAppPendingIntent(context, downloadId)
+            val openFileIntent = buildOpenFilePendingIntent(context, downloadId, localUri, mimeType)
+                ?: openDownloadsIntent
             val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE)
                 .setSmallIcon(R.drawable.ic_stat_luma)
                 .setContentTitle("Download complete")
@@ -188,8 +189,8 @@ object DownloadNotificationHelper {
                 .setAutoCancel(true)
                 .setOngoing(false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .setContentIntent(openIntent)
-                .addAction(0, "Open", openIntent)
+                .setContentIntent(openDownloadsIntent)
+                .addAction(0, "Open", openFileIntent)
 
             NotificationManagerCompat.from(context).notify(notificationId(downloadId), builder.build())
         }

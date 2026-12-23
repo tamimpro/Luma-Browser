@@ -27,6 +27,9 @@ import com.example.MainActivity
 import com.example.R
 import com.example.core.AmbientVfxMode
 import com.example.core.AodVisualPolicy
+import com.example.core.AudioFocusActionType
+import com.example.core.AudioFocusSignal
+import com.example.core.AudioSessionStateMachine
 import com.example.core.SafeUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +68,12 @@ object MediaPlaybackBridge {
     var onStopCommand: (() -> Unit)? = null
     var onNextCommand: (() -> Unit)? = null
     var onSeekToCommand: ((Double) -> Unit)? = null
+    var onDuckCommand: ((Float) -> Unit)? = null
+    var onUnduckCommand: (() -> Unit)? = null
+    var onRecoverAudioCommand: ((positionMs: Long, wasPlaying: Boolean) -> Unit)? = null
+
+    @Volatile
+    var isTransitioningTrack: Boolean = false
 
     fun canUseFullScreenIntent(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
@@ -115,6 +124,7 @@ class MediaPlaybackService : Service() {
     private var mediaSession: MediaSession? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
+    private val focusStateMachine = AudioSessionStateMachine()
     private var hasAudioFocus = false
     private var noisyReceiverRegistered = false
     private var screenReceiverRegistered = false
@@ -160,14 +170,26 @@ class MediaPlaybackService : Service() {
     }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                hasAudioFocus = false
-                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                hasAudioFocus = true
+        val signal = when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> AudioFocusSignal.LOSS
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> AudioFocusSignal.LOSS_TRANSIENT
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> AudioFocusSignal.LOSS_TRANSIENT_CAN_DUCK
+            AudioManager.AUDIOFOCUS_GAIN -> AudioFocusSignal.GAIN
+            else -> return@OnAudioFocusChangeListener
+        }
+        val wasPlaying = MediaPlaybackBridge.mediaInfo.value.isPlaying
+        val decision = focusStateMachine.onFocusChange(signal, wasPlaying)
+        hasAudioFocus = decision.hasFocus
+        SafeUtils.safeRun("MediaService") {
+            when (decision.action) {
+                AudioFocusActionType.PAUSE -> MediaPlaybackBridge.onPauseCommand?.invoke()
+                AudioFocusActionType.RESUME -> {
+                    MediaPlaybackBridge.onUnduckCommand?.invoke()
+                    MediaPlaybackBridge.onPlayCommand?.invoke()
+                }
+                AudioFocusActionType.DUCK -> MediaPlaybackBridge.onDuckCommand?.invoke(decision.volumeFactor)
+                AudioFocusActionType.UNDUCK -> MediaPlaybackBridge.onUnduckCommand?.invoke()
+                AudioFocusActionType.NONE -> Unit
             }
         }
     }
@@ -289,13 +311,14 @@ class MediaPlaybackService : Service() {
         }
 
         val info = MediaPlaybackBridge.mediaInfo.value
-        if (!info.isActive) {
+        if (!info.isActive && !MediaPlaybackBridge.isTransitioningTrack) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
         if (info.isPlaying) {
+            AudioOutputController.resetRecoveryForPlayback()
             requestAudioFocus()
         }
 
@@ -435,7 +458,9 @@ class MediaPlaybackService : Service() {
                 .build()
             focusRequest = req
             val res = am.requestAudioFocus(req)
-            hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            val granted = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            hasAudioFocus = granted
+            focusStateMachine.onFocusRequested(granted)
         }
     }
 
@@ -444,6 +469,7 @@ class MediaPlaybackService : Service() {
             val am = audioManager ?: return@safeRun
             focusRequest?.let { am.abandonAudioFocusRequest(it) }
             hasAudioFocus = false
+            focusStateMachine.onFocusAbandoned()
         }
     }
 

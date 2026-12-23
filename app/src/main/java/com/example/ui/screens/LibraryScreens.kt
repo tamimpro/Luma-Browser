@@ -39,11 +39,13 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import com.example.core.DownloadOrderHelper
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -279,6 +281,7 @@ fun DownloadsScreen(
     onResume: (Long) -> Unit = {},
     onCancel: (Long) -> Unit = {},
     onRetry: (Long) -> Unit = {},
+    onOpenSourceLink: (String) -> Unit = {},
     onDelete: (Long) -> Unit,
     onClearAll: () -> Unit,
     onBack: () -> Unit
@@ -286,16 +289,19 @@ fun DownloadsScreen(
     val reducedMotion = rememberReducedMotion()
     val listState = rememberLazyListState()
     var highlightedId by remember(focusDownloadId) { mutableStateOf(focusDownloadId) }
+    val orderedDownloads = remember(downloads, focusDownloadId) {
+        DownloadOrderHelper.prioritizeFocused(downloads, focusDownloadId) { it.id }
+    }
 
-    LaunchedEffect(focusDownloadId, downloads.size) {
+    LaunchedEffect(focusDownloadId, orderedDownloads.size) {
         val targetId = focusDownloadId ?: return@LaunchedEffect
-        val idx = downloads.indexOfFirst { it.id == targetId }
+        val idx = orderedDownloads.indexOfFirst { it.id == targetId }
         if (idx >= 0) {
             highlightedId = targetId
             try {
                 listState.animateScrollToItem(idx)
             } catch (_: Throwable) {}
-            delay(2600L)
+            delay(4500L)
             if (highlightedId == targetId) {
                 highlightedId = null
             }
@@ -332,7 +338,7 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(downloads, key = { it.id }) { item ->
+                items(orderedDownloads, key = { it.id }) { item ->
                     val status = runCatching { DownloadStatus.valueOf(item.status) }
                         .getOrDefault(DownloadStatus.FAILED)
                     val metrics = liveMetrics[item.id]
@@ -502,6 +508,18 @@ fun DownloadsScreen(
                                                 .testTag("download_retry_button_${item.id}")
                                         ) {
                                             Icon(Icons.Rounded.Refresh, contentDescription = "Retry download")
+                                        }
+                                        if (item.url.startsWith("http://", ignoreCase = true) ||
+                                            item.url.startsWith("https://", ignoreCase = true)
+                                        ) {
+                                            IconButton(
+                                                onClick = { onOpenSourceLink(item.url) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_open_link_button_${item.id}")
+                                            ) {
+                                                Icon(Icons.Rounded.OpenInNew, contentDescription = "Open download link")
+                                            }
                                         }
                                         IconButton(
                                             onClick = { onDelete(item.id) },

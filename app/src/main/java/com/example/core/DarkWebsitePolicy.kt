@@ -301,6 +301,37 @@ object DarkWebsitePolicy {
         return if (disabled) normalized + key else normalized - key
     }
 
+    /** True if the site (or parent domain) previously triggered an automatic safety fallback to Original. */
+    fun isLearnedFallbackHost(
+        urlOrHost: String,
+        learnedFallbackHosts: Set<String>
+    ): Boolean {
+        if (learnedFallbackHosts.isEmpty()) return false
+        val raw = GoogleDomainPolicy.normalizeHost(urlOrHost)
+        val canon = canonicalHostKey(urlOrHost)
+        if (raw.isBlank() && canon.isBlank()) return false
+        return learnedFallbackHosts.any { entry ->
+            val clean = canonicalHostKey(entry)
+            clean.isNotBlank() && (clean == canon || clean == raw || canon.endsWith(".$clean"))
+        }
+    }
+
+    /** Adds or removes a canonical host from the persisted learned fallback set (capped at 200 entries). */
+    fun withLearnedFallbackHost(
+        current: Set<String>,
+        urlOrHost: String,
+        add: Boolean
+    ): Set<String> {
+        val key = canonicalHostKey(urlOrHost)
+        if (key.isBlank()) return current
+        val normalized = current.map { canonicalHostKey(it) }.filter { it.isNotBlank() }
+        return if (add) {
+            (normalized + key).distinct().takeLast(200).toSet()
+        } else {
+            normalized.filterNot { it == key }.toSet()
+        }
+    }
+
     /**
      * Observable user-facing label describing the effective website dark-mode state.
      * Uses live page-reported telemetry when available for the active host.

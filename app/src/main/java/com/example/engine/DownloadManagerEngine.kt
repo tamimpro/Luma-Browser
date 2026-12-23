@@ -8,7 +8,9 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.core.DownloadDedupeTracker
 import com.example.core.LocalNetworkPolicy
+import com.example.core.NoticeTimingPolicy
 import com.example.core.ParsedFtpUrl
 import com.example.core.SafeUtils
 import com.example.core.UrlUtils
@@ -134,6 +136,7 @@ object DownloadManagerEngine {
     )
 
     private val activeHandles = ConcurrentHashMap<Long, ActiveDownloadHandle>()
+    private val dedupeTracker = DownloadDedupeTracker()
     private val _liveMetrics = MutableStateFlow<Map<Long, DownloadLiveMetrics>>(emptyMap())
     val liveMetrics: StateFlow<Map<Long, DownloadLiveMetrics>> = _liveMetrics.asStateFlow()
 
@@ -285,6 +288,15 @@ object DownloadManagerEngine {
     ): Job {
         val appContext = context.applicationContext
         return engineScope.launch {
+            val duplicateId = dedupeTracker.findDuplicate(request.url)
+            if (duplicateId != null) {
+                val existing = repository.findDownloadById(duplicateId)
+                if (existing != null) {
+                    onDownloadStarted?.invoke(existing.id, existing.fileName)
+                }
+                onStatusMessage("Download already in progress.")
+                return@launch
+            }
             val captured = GeckoEngineManager.lookupRequestHeadersForDownload(request.url)
             val enrichedRequest = request.copy(
                 referer = request.referer.ifBlank { captured?.referer.orEmpty() },
@@ -306,13 +318,35 @@ object DownloadManagerEngine {
                     totalBytes = -1L,
                     status = DownloadStatus.DOWNLOADING.name,
                     referer = enrichedRequest.referer,
-                    connectionModeNote = "Checking multi-thread support..."
+                    connectionModeNote = "Starting download..."
                 )
             )
             if (rowId <= 0L) {
                 onStatusMessage("Could not start download.")
                 return@launch
             }
+            dedupeTracker.register(enrichedRequest.url, rowId)
+            publishLiveMetrics(
+                DownloadLiveMetrics(
+                    downloadId = rowId,
+                    bytesDownloaded = 0L,
+                    totalBytes = -1L,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    activeThreads = 1,
+                    connectionModeNote = "Starting download..."
+                )
+            )
+            DownloadNotificationHelper.showProgress(
+                context = appContext,
+                downloadId = rowId,
+                fileName = initialName,
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                speedBytesPerSec = 0L,
+                etaSeconds = -1L,
+                activeThreads = 1
+            )
             onDownloadStarted?.invoke(rowId, initialName)
             if (onDownloadStarted == null) {
                 onStatusMessage("Downloading $initialName")
@@ -377,11 +411,18 @@ object DownloadManagerEngine {
         val baseSanitized = UrlUtils.sanitizeFileName(dispositionName ?: urlName, contentType)
 
         engineScope.launch {
+            val duplicateId = dedupeTracker.findDuplicate(response.uri)
+            if (duplicateId != null) {
+                SafeUtils.safeRun(TAG) { bodyStream.close() }
+                val existing = repository.findDownloadById(duplicateId)
+                if (existing != null) {
+                    onDownloadStarted?.invoke(existing.id, existing.fileName)
+                }
+                onStatusMessage("Download already in progress.")
+                return@launch
+            }
             val captured = GeckoEngineManager.lookupRequestHeadersForDownload(response.uri)
             val effectiveReferer = referer.ifBlank { captured?.referer.orEmpty() }
-            val effectiveUa = userAgent.ifBlank { captured?.userAgent.orEmpty() }
-                .ifBlank { GeckoEngineManager.getDefaultMobileUserAgent() }
-            val effectiveCookie = captured?.cookie.orEmpty()
 
             val existingNames = repository.getExistingDownloadFileNames()
             val fileName = deduplicateFileName(baseSanitized, existingNames)
@@ -409,6 +450,15 @@ object DownloadManagerEngine {
                 return@launch
             }
 
+            // Stream the already-open live Gecko response body immediately on a single connection
+            // so downloads start right away without blocking on slow HEAD/Range pre-probes or
+            // invalidating single-use/tokened download URLs.
+            val singleStreamReason = when {
+                !UrlUtils.isHttpOrHttps(response.uri) -> "Single connection (non-HTTP stream)"
+                contentLength in 1L until DEFAULT_MIN_PARALLEL_BYTES -> "Single connection (file under 1 MB)"
+                else -> "Direct stream (instant start)"
+            }
+
             val rowId = repository.insertDownload(
                 DownloadEntity(
                     fileName = fileName,
@@ -421,60 +471,15 @@ object DownloadManagerEngine {
                     lastModified = lastModified,
                     referer = effectiveReferer,
                     supportsRange = responseSupportsRange,
-                    connectionModeNote = "Checking multi-thread support..."
+                    connectionModeNote = singleStreamReason
                 )
             )
-            onDownloadStarted?.invoke(rowId, fileName)
-            if (onDownloadStarted == null) {
-                onStatusMessage("Downloading $fileName")
+            if (rowId <= 0L) {
+                SafeUtils.safeRun(TAG) { bodyStream.close() }
+                onStatusMessage("Could not start download.")
+                return@launch
             }
-
-            // Probe HTTP/HTTPS downloads >= 1 MB OR unknown size even when Accept-Ranges was omitted on 200 OK.
-            var singleStreamReason = when {
-                !UrlUtils.isHttpOrHttps(response.uri) -> "Single connection (non-HTTP stream)"
-                contentLength in 1L until DEFAULT_MIN_PARALLEL_BYTES -> "Single connection (file under 1 MB)"
-                else -> "Single connection (authenticated session stream)"
-            }
-            val shouldProbeParallel = UrlUtils.isHttpOrHttps(response.uri) &&
-                (contentLength >= DEFAULT_MIN_PARALLEL_BYTES || contentLength <= 0L)
-            if (shouldProbeParallel) {
-                val quickProbe = SafeUtils.safeCall(TAG, null) {
-                    probeUrl(
-                        url = response.uri,
-                        referer = effectiveReferer,
-                        userAgent = effectiveUa,
-                        cookieHeader = effectiveCookie
-                    )
-                }
-                if (quickProbe != null && quickProbe.supportsRange && quickProbe.totalBytes >= DEFAULT_MIN_PARALLEL_BYTES) {
-                    SafeUtils.safeRun(TAG) { bodyStream.close() }
-                    launchManagedDownload(
-                        context = appContext,
-                        repository = repository,
-                        downloadId = rowId,
-                        request = DownloadRequestMeta(
-                            url = quickProbe.finalUrl,
-                            fileNameHint = fileName,
-                            mimeTypeHint = contentType,
-                            referer = effectiveReferer,
-                            userAgent = effectiveUa,
-                            cookieHeader = effectiveCookie
-                        ),
-                        resumeFromDisk = false,
-                        onStatusMessage = onStatusMessage
-                    )
-                    return@launch
-                } else {
-                    singleStreamReason = when {
-                        quickProbe == null -> "Single connection (direct probe unavailable)"
-                        quickProbe.totalBytes in 1L until DEFAULT_MIN_PARALLEL_BYTES -> "Single connection (file under 1 MB)"
-                        !quickProbe.supportsRange -> "Single connection (server does not support Range)"
-                        else -> "Single connection (unknown file length)"
-                    }
-                }
-            }
-
-            repository.updateDownloadConnectionModeNote(rowId, singleStreamReason)
+            dedupeTracker.register(response.uri, rowId)
             publishLiveMetrics(
                 DownloadLiveMetrics(
                     downloadId = rowId,
@@ -486,8 +491,22 @@ object DownloadManagerEngine {
                     connectionModeNote = singleStreamReason
                 )
             )
+            DownloadNotificationHelper.showProgress(
+                context = appContext,
+                downloadId = rowId,
+                fileName = fileName,
+                downloadedBytes = 0L,
+                totalBytes = contentLength,
+                speedBytesPerSec = 0L,
+                etaSeconds = -1L,
+                activeThreads = 1
+            )
+            onDownloadStarted?.invoke(rowId, fileName)
+            if (onDownloadStarted == null) {
+                onStatusMessage("Downloading $fileName")
+            }
 
-            // Otherwise stream the authenticated GeckoView response body cleanly through our staging/verification pipeline.
+            // Stream the authenticated GeckoView response body cleanly through our staging/verification pipeline.
             val pauseFlag = AtomicBoolean(false)
             val cancelFlag = AtomicBoolean(false)
             val job = engineScope.launch {
@@ -562,6 +581,7 @@ object DownloadManagerEngine {
                     DownloadNotificationHelper.showFailed(appContext, rowId, fileName, msg)
                     onStatusMessage("Download failed for $fileName")
                 } finally {
+                    dedupeTracker.markFinished(response.uri, rowId)
                     activeHandles.remove(rowId)
                     clearMetrics(rowId)
                 }
@@ -1039,16 +1059,20 @@ object DownloadManagerEngine {
         val pauseFlag = AtomicBoolean(false)
         val cancelFlag = AtomicBoolean(false)
         val job = engineScope.launch {
-            executeManagedDownload(
-                context = context,
-                repository = repository,
-                downloadId = downloadId,
-                request = request,
-                resumeFromDisk = resumeFromDisk,
-                pauseFlag = pauseFlag,
-                cancelFlag = cancelFlag,
-                onStatusMessage = onStatusMessage
-            )
+            try {
+                executeManagedDownload(
+                    context = context,
+                    repository = repository,
+                    downloadId = downloadId,
+                    request = request,
+                    resumeFromDisk = resumeFromDisk,
+                    pauseFlag = pauseFlag,
+                    cancelFlag = cancelFlag,
+                    onStatusMessage = onStatusMessage
+                )
+            } finally {
+                dedupeTracker.markFinished(request.url, downloadId)
+            }
         }
         activeHandles[downloadId] = ActiveDownloadHandle(job, pauseFlag, cancelFlag)
     }
@@ -1665,10 +1689,19 @@ object DownloadManagerEngine {
         var contentDisposition: String? = null
         var mimeType = "application/octet-stream"
 
-        // Step 1: Try lightweight HEAD request first.
+        // Step 1: Try lightweight HEAD request first with fast probe timeouts.
         var headConn: HttpURLConnection? = null
         try {
-            headConn = openFollowingRedirects(url, "HEAD", referer, userAgent, cookieHeader, emptyMap())
+            headConn = openFollowingRedirects(
+                initialUrl = url,
+                method = "HEAD",
+                referer = referer,
+                userAgent = userAgent,
+                cookieHeader = cookieHeader,
+                extraHeaders = emptyMap(),
+                connectTimeoutMs = NoticeTimingPolicy.FAST_PROBE_CONNECT_TIMEOUT_MS,
+                readTimeoutMs = NoticeTimingPolicy.FAST_PROBE_READ_TIMEOUT_MS
+            )
             val code = headConn.responseCode
             if (code in 200..299) {
                 finalUrl = headConn.url?.toString() ?: url
@@ -1696,7 +1729,9 @@ object DownloadManagerEngine {
                     referer = referer,
                     userAgent = userAgent,
                     cookieHeader = cookieHeader,
-                    extraHeaders = mapOf("Range" to "bytes=0-0")
+                    extraHeaders = mapOf("Range" to "bytes=0-0"),
+                    connectTimeoutMs = NoticeTimingPolicy.FAST_PROBE_CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = NoticeTimingPolicy.FAST_PROBE_READ_TIMEOUT_MS
                 )
                 val code = rangeConn.responseCode
                 finalUrl = rangeConn.url?.toString() ?: finalUrl
@@ -1761,7 +1796,9 @@ object DownloadManagerEngine {
         referer: String,
         userAgent: String,
         cookieHeader: String,
-        extraHeaders: Map<String, String>
+        extraHeaders: Map<String, String>,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS
     ): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
@@ -1769,8 +1806,8 @@ object DownloadManagerEngine {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 useCaches = false
                 setRequestProperty("Connection", "keep-alive")
                 setRequestProperty("Accept-Encoding", "identity")

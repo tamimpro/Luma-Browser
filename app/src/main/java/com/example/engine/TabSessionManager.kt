@@ -293,7 +293,11 @@ class TabSessionManager(
         MediaPlaybackBridge.onNextCommand = {
             val activeId = MediaPlaybackBridge.mediaInfo.value.tabId
             if (activeId.isNotBlank()) {
-                mainHandler.post { mediaNextTrack(activeId) }
+                MediaPlaybackBridge.isTransitioningTrack = true
+                mainHandler.post {
+                    mediaNextTrack(activeId)
+                    mainHandler.postDelayed({ MediaPlaybackBridge.isTransitioningTrack = false }, 1_800L)
+                }
             }
         }
         MediaPlaybackBridge.onSeekToCommand = { positionSec ->
@@ -303,6 +307,35 @@ class TabSessionManager(
                     val sent = GeckoEngineManager.sendVideoCommand("seek_to", targetSec)
                     if (!sent) {
                         mediaSession.seekTo(targetSec, false)
+                    }
+                }
+            }
+        }
+        MediaPlaybackBridge.onDuckCommand = { factor ->
+            mainHandler.post {
+                SafeUtils.safeRun("TabSessionManager") {
+                    GeckoEngineManager.sendVideoCommand("set_ducked", factor.coerceIn(0.05f, 1.0f).toDouble())
+                }
+            }
+        }
+        MediaPlaybackBridge.onUnduckCommand = {
+            mainHandler.post {
+                SafeUtils.safeRun("TabSessionManager") {
+                    GeckoEngineManager.sendVideoCommand("unduck", 1.0)
+                }
+            }
+        }
+        MediaPlaybackBridge.onRecoverAudioCommand = { positionMs, wasPlaying ->
+            mainHandler.post {
+                SafeUtils.safeRun("TabSessionManager") {
+                    val posSec = (positionMs.coerceAtLeast(0L)) / 1000.0
+                    val sent = GeckoEngineManager.sendVideoCommand(
+                        command = "recover_video",
+                        value = posSec,
+                        wasPlaying = wasPlaying
+                    )
+                    if (!sent && wasPlaying) {
+                        mediaSession.play()
                     }
                 }
             }

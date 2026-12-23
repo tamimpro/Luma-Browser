@@ -61,7 +61,9 @@ const DEFAULT_AD_DOMAINS = [
   "888casino.com", "888sport.com", "dafabet.com", "10cric.com", "melbet.org",
   "1xbet.mobi", "mostbet.org", "parimatch.in", "baji.live", "jeetwin.com",
   "babu88.live", "jili.games", "jilibet.com", "pgsoft.com", "slotomania.com",
-  "betsson.com", "unibet.com", "williamhill.com", "bwin.com"
+  "betsson.com", "unibet.com", "williamhill.com", "bwin.com",
+  "hot-india.com", "go.hot-india.com", "creative.hot-india.com",
+  "lelylakybyhawu.com", "pxl-eu.lelylakybyhawu.com"
 ];
 
 const DEFAULT_PATH_MARKERS = [
@@ -78,13 +80,19 @@ const DEFAULT_PATH_MARKERS = [
   "/pagead/managed/js/adsense", "/tag/js/gpt.js", "/gpt/pubads_impl", "/apstag.js",
   "/adult-ad", "/adult_ad", "/cam-ad", "/cam_ad", "/casino-ad", "/casino_ad",
   "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
-  "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/"
+  "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
+  "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid"
 ];
 
 const DEFAULT_QUERY_KEYS = [
   "zoneid", "popunder", "clickunder", "ad_domain",
-  "creative_id", "campaign_id", "bannerid", "pubid", "subid"
+  "creative_id", "campaign_id", "bannerid", "pubid", "subid", "realdomain"
 ];
+
+const ROTATING_PXL_HOST_RE = /^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$/i;
+const HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;
+const ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
+const BELOWVID_ATTR_QUERY_RE = /(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams)\.[a-z]{2,}[^&]*)(?:&|$)/i;
 
 const DEFAULT_VIDEO_AD_DOMAINS = [
   "imasdk.googleapis.com", "imasdk.google.com", "pubads.g.doubleclick.net",
@@ -145,6 +153,7 @@ let disabledSiteHosts = new Set();
 let rememberedAdDomainsBySite = new Map();
 let darkModeEnabled = true;
 let forceDarkDisabledHosts = new Set();
+let learnedDarkFallbackHosts = new Set();
 let siteDarkModes = {};
 let dynamicDarkBootScript = null;
 let bootScriptSeq = 0;
@@ -308,15 +317,21 @@ function isBlockedAdRequestUrl(url) {
   }
   if (host.startsWith("adservice.google.")) return true;
   if (hostMatchesSet(host, adDomainSet)) return true;
+  if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host)) return true;
   if (isBlockedVideoAdRequest(url, host)) return true;
 
   const lower = url.toLowerCase();
+  if (ROTATING_CLICK_PATH_RE.test(lower)) return true;
   for (let i = 0; i < pathMarkers.length; i++) {
     if (lower.indexOf(pathMarkers[i]) !== -1) return true;
   }
   const qIdx = lower.indexOf("?");
   if (qIdx !== -1) {
     const query = lower.slice(qIdx + 1);
+    if (BELOWVID_ATTR_QUERY_RE.test(query)) return true;
+    if (query.indexOf("belowvid") !== -1 && (query.indexOf("realdomain=") !== -1 || query.indexOf("source=bck-") !== -1 || query.indexOf("target=") !== -1)) {
+      return true;
+    }
     let matches = 0;
     for (let i = 0; i < queryKeys.length; i++) {
       if (query.indexOf(queryKeys[i] + "=") !== -1) {
@@ -411,12 +426,16 @@ function applyPrivacyConfig(msg) {
     const darkChanged =
       (typeof msg.darkModeEnabled === "boolean" && msg.darkModeEnabled !== darkModeEnabled) ||
       Array.isArray(msg.forceDarkDisabledHosts) ||
+      Array.isArray(msg.learnedDarkFallbackHosts) ||
       (msg.siteDarkModes && typeof msg.siteDarkModes === "object");
     if (typeof msg.darkModeEnabled === "boolean") {
       darkModeEnabled = msg.darkModeEnabled;
     }
     if (Array.isArray(msg.forceDarkDisabledHosts)) {
       forceDarkDisabledHosts = new Set(msg.forceDarkDisabledHosts.map((h) => canonicalHost(String(h))));
+    }
+    if (Array.isArray(msg.learnedDarkFallbackHosts)) {
+      learnedDarkFallbackHosts = new Set(msg.learnedDarkFallbackHosts.map((h) => canonicalHost(String(h))).filter(Boolean));
     }
     if (msg.siteDarkModes && typeof msg.siteDarkModes === "object") {
       const nextModes = {};
@@ -436,6 +455,7 @@ function applyPrivacyConfig(msg) {
         action: "apply_dark_mode",
         darkEnabled: darkModeEnabled,
         disabledHosts: Array.from(forceDarkDisabledHosts),
+        learnedFallbackHosts: Array.from(learnedDarkFallbackHosts),
         siteDarkModes: siteDarkModes
       });
     }
@@ -560,7 +580,13 @@ try {
           }
 
           if (sameOrigin || (sameSite && isCompatType)) {
-            let hitPath = VIDEO_AD_TAG_RE.test(details.url);
+            let hitPath = VIDEO_AD_TAG_RE.test(details.url) || ROTATING_CLICK_PATH_RE.test(lowerUrl);
+            if (!hitPath) {
+              const qPos = lowerUrl.indexOf("?");
+              if (qPos !== -1 && BELOWVID_ATTR_QUERY_RE.test(lowerUrl.slice(qPos + 1))) {
+                hitPath = true;
+              }
+            }
             if (!hitPath) {
               for (let i = 0; i < pathMarkers.length; i++) {
                 if (lowerUrl.indexOf(pathMarkers[i]) !== -1) {
@@ -569,7 +595,7 @@ try {
                 }
               }
             }
-            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet));
+            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost));
             if (!hitPath && !knownAdHit) return {};
           }
 
@@ -743,6 +769,7 @@ try {
           darkEnabled: darkModeEnabled || isIncognito,
           hostDisabled: resolvedMode === "off",
           hostMode: resolvedMode,
+          learnedFallbackHosts: Array.from(learnedDarkFallbackHosts),
           siteDarkModes: siteDarkModes
         });
         return false;
@@ -758,6 +785,7 @@ try {
           action: "apply_dark_mode",
           darkEnabled: darkModeEnabled,
           disabledHosts: Array.from(forceDarkDisabledHosts),
+          learnedFallbackHosts: Array.from(learnedDarkFallbackHosts),
           siteDarkModes: siteDarkModes
         }).catch(() => {});
       }
@@ -770,6 +798,7 @@ try {
         action: "apply_dark_mode",
         darkEnabled: darkModeEnabled,
         disabledHosts: Array.from(forceDarkDisabledHosts),
+        learnedFallbackHosts: Array.from(learnedDarkFallbackHosts),
         siteDarkModes: siteDarkModes
       }).catch(() => {});
     });

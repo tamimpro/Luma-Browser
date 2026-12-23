@@ -435,7 +435,13 @@ object PopupBlockerPolicy {
         "betsson.com",
         "unibet.com",
         "williamhill.com",
-        "bwin.com"
+        "bwin.com",
+        // Adult click-redirector & below-video creative networks (1.1.28)
+        "hot-india.com",
+        "go.hot-india.com",
+        "creative.hot-india.com",
+        "lelylakybyhawu.com",
+        "pxl-eu.lelylakybyhawu.com"
     )
 
     private val trustedAuthAndPaymentDomains: Set<String> = setOf(
@@ -574,7 +580,12 @@ object PopupBlockerPolicy {
         "/pop-ad",
         "/pop_ad",
         "/popunder/",
-        "/clickunder/"
+        "/clickunder/",
+        "/do2/click",
+        "/do1/click",
+        "/do3/click",
+        "/belowvid",
+        "/bck-belowvid"
     )
 
     val popupAdQueryKeys: Set<String> = linkedSetOf(
@@ -586,7 +597,8 @@ object PopupBlockerPolicy {
         "campaign_id",
         "bannerid",
         "pubid",
-        "subid"
+        "subid",
+        "realdomain"
     )
 
     val blockedVideoAdDomains: Set<String> = linkedSetOf(
@@ -637,6 +649,61 @@ object PopupBlockerPolicy {
         """\.(?:apk|apks|xapk|zip|rar|7z|tar|gz|tgz|bz2|xz|pdf|epub|doc|docx|xls|xlsx|ppt|pptx|csv|iso|img|dmg|exe|msi|deb|rpm|mp4|mkv|webm|mp3|flac|wav|m4a|png|jpg|jpeg|webp|gif|svg)(?:\?|#|$)""",
         RegexOption.IGNORE_CASE
     )
+
+    // Generalized rotating adult/popunder click-tracker patterns (e.g. random host + /do2/click, /click?c=, pxl-* subdomains)
+    private val rotatingClickRedirectHostRegex = Regex(
+        """^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val rotatingClickPathRegex = Regex(
+        """/(?:do\d*|clk\d*|trk\d*|redir\d*)/click(?:\?|/|$)|/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val belowVideoAdAttributionRegex = Regex(
+        """(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams)\.[a-z]{2,}[^&]*)(?:&|$)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val adultAdSubdomainTokenRegex = Regex(
+        """(?:^|\.)(?:go|creative|ads?|pop|clk|trk|pxl(?:-[a-z0-9]+)?)\.(?:hot-india|lelylakybyhawu)\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val hotIndiaBrandHostRegex = Regex(
+        """(?:^|\.)hot-india\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isRotatingAdultOrClickTrackerUrl(urlOrHost: String): Boolean {
+        val host = GoogleDomainPolicy.normalizeHost(urlOrHost)
+        if (host.isNotBlank()) {
+            if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(host) ||
+                GoogleDomainPolicy.isYoutubeHost(host) ||
+                isAllowedConsentPlatformHost(host) ||
+                trustedAuthAndPaymentDomains.any { hostMatches(host, it) }
+            ) {
+                return false
+            }
+            if (adultAdSubdomainTokenRegex.containsMatchIn(host) || hotIndiaBrandHostRegex.containsMatchIn(host)) {
+                return true
+            }
+            if (rotatingClickRedirectHostRegex.containsMatchIn(host)) {
+                return true
+            }
+        }
+        val lower = urlOrHost.lowercase(Locale.US)
+        if (rotatingClickPathRegex.containsMatchIn(lower)) return true
+        val queryPart = lower.substringAfter('?', "")
+        if (queryPart.isNotEmpty() && belowVideoAdAttributionRegex.containsMatchIn(queryPart)) {
+            return true
+        }
+        if (queryPart.contains("belowvid") && (queryPart.contains("realdomain=") || queryPart.contains("source=bck-") || queryPart.contains("target="))) {
+            return true
+        }
+        return false
+    }
 
     private fun hostMatches(host: String, domain: String): Boolean {
         return host == domain || host.endsWith(".$domain")
@@ -699,6 +766,7 @@ object PopupBlockerPolicy {
         if (trustedAuthAndPaymentDomains.any { hostMatches(host, it) }) return false
         if (host.startsWith("adservice.google.")) return true
         if (blockedAdAndPopunderDomains.any { hostMatches(host, it) }) return true
+        if (isRotatingAdultOrClickTrackerUrl(urlOrHost)) return true
 
         val lowerUrl = urlOrHost.lowercase(Locale.US)
         if (fakeDownloadOrPopunderPathMarkers.any { lowerUrl.contains(it) }) {

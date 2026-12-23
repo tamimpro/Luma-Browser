@@ -46,6 +46,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -61,6 +62,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +84,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -94,6 +97,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,7 +113,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -909,6 +916,7 @@ private fun LumaBrowserRoot(
     val webPrompt by viewModel.webPrompt.collectAsStateWithLifecycle()
     val sitePermission by viewModel.sitePermission.collectAsStateWithLifecycle()
     val blockedPopupsByTab by viewModel.blockedPopupsByTab.collectAsStateWithLifecycle()
+    val popupBlockedBanner by viewModel.popupBlockedBanner.collectAsStateWithLifecycle()
     val externalAppNotice by viewModel.externalAppNotice.collectAsStateWithLifecycle()
     val downloadStartedNotice by viewModel.downloadStartedNotice.collectAsStateWithLifecycle()
     val ftpStatesByTab by viewModel.ftpStatesByTab.collectAsStateWithLifecycle()
@@ -1356,6 +1364,18 @@ private fun LumaBrowserRoot(
                         ) {
                             val notice = downloadStartedNotice
                             if (notice != null) {
+                                var dragOffsetX by remember(notice.shownAtMs) { mutableFloatStateOf(0f) }
+                                val metrics = downloadMetrics[notice.downloadId]
+                                val bytesNow = metrics?.bytesDownloaded ?: 0L
+                                val totalNow = metrics?.totalBytes ?: -1L
+                                val progressText = when {
+                                    totalNow > 0L -> {
+                                        val pct = ((bytesNow * 100L) / totalNow).toInt().coerceIn(0, 100)
+                                        "${formatNoticeBytes(bytesNow)} / ${formatNoticeBytes(totalNow)} ($pct%)"
+                                    }
+                                    bytesNow > 0L -> "${formatNoticeBytes(bytesNow)} downloaded"
+                                    else -> "Tap to view in Downloads"
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.surface,
@@ -1364,61 +1384,98 @@ private fun LumaBrowserRoot(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 4.dp)
+                                        .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+                                        .pointerInput(notice.shownAtMs) {
+                                            detectHorizontalDragGestures(
+                                                onDragEnd = {
+                                                    if (abs(dragOffsetX) > 120f) {
+                                                        viewModel.dismissDownloadStartedNotice()
+                                                    } else {
+                                                        dragOffsetX = 0f
+                                                    }
+                                                },
+                                                onDragCancel = { dragOffsetX = 0f },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetX += dragAmount
+                                                }
+                                            )
+                                        }
+                                        .clip(RoundedCornerShape(16.dp))
                                         .border(
                                             1.dp,
                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                                             RoundedCornerShape(16.dp)
                                         )
+                                        .clickable { viewModel.openDownloadsAt(notice.downloadId) }
                                         .testTag("download_started_notice")
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .padding(start = 12.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Download,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        StarlightPulseDot(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            reducedMotion = reducedMotion,
-                                            size = 8.dp
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Downloading ${notice.fileName}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = { viewModel.openDownloadsAt(notice.downloadId) },
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Row(
                                             modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("download_started_details_button")
-                                        ) {
-                                            Text("Details")
-                                        }
-                                        IconButton(
-                                            onClick = { viewModel.dismissDownloadStartedNotice() },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("download_started_dismiss_button")
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Dismiss download notice",
-                                                modifier = Modifier.size(18.dp)
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
                                             )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            StarlightPulseDot(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                reducedMotion = reducedMotion,
+                                                size = 8.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Downloading ${notice.fileName}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = progressText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = { viewModel.openDownloadsAt(notice.downloadId) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_started_details_button")
+                                            ) {
+                                                Text("View")
+                                            }
+                                            IconButton(
+                                                onClick = { viewModel.dismissDownloadStartedNotice() },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("download_started_dismiss_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Dismiss download notice",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        if (totalNow > 0L) {
+                                            LinearProgressIndicator(
+                                                progress = { (bytesNow.toFloat() / totalNow.toFloat()).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                         }
                                     }
                                 }
@@ -1487,48 +1544,64 @@ private fun LumaBrowserRoot(
                             }
                         }
 
-                        if (!addressBar.isEditing && activeTab != null && !activeTab.isHomepage && activeTabBlockedPopups.isNotEmpty()) {
-                            val blockedCount = activeTabBlockedPopups.size
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                                tonalElevation = 3.dp,
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp, vertical = 3.dp)
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable { showBlockedPopupsDialog = true }
-                                    .testTag("blocked_popups_indicator")
-                            ) {
-                                Row(
+                        val activePopupBanner = popupBlockedBanner?.takeIf { it.tabId == activeTab?.id }
+                        AnimatedVisibility(
+                            visible = !addressBar.isEditing && activeTab != null && !activeTab.isHomepage && activePopupBanner != null,
+                            enter = fadeIn(LumaMotion.spec(reducedMotion, 160)) + slideInVertically(
+                                animationSpec = LumaMotion.springSnappy(reducedMotion),
+                                initialOffsetY = { it / 2 }
+                            ),
+                            exit = fadeOut(LumaMotion.spec(reducedMotion, 180)) + slideOutVertically(
+                                animationSpec = LumaMotion.spec(reducedMotion, 180),
+                                targetOffsetY = { it / 2 }
+                            )
+                        ) {
+                            val banner = activePopupBanner
+                            if (banner != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                    tonalElevation = 3.dp,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable {
+                                            viewModel.dismissPopupBlockedBanner()
+                                            showBlockedPopupsDialog = true
+                                        }
+                                        .testTag("blocked_popups_indicator")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Block,
-                                        contentDescription = "Blocked popups",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (blockedCount == 1) "Blocked 1 popup" else "Blocked $blockedCount popups",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = "Manage",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Block,
+                                            contentDescription = "Blocked popups",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = banner.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "Details",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1701,6 +1774,7 @@ private fun LumaBrowserRoot(
                             onResume = { id -> viewModel.resumeDownload(id) },
                             onCancel = { id -> viewModel.cancelDownload(id) },
                             onRetry = { id -> viewModel.retryDownload(id) },
+                            onOpenSourceLink = { url -> viewModel.openDownloadSourceLink(url) },
                             onDelete = { id -> viewModel.deleteDownload(id) },
                             onClearAll = { viewModel.clearDownloads() },
                             onBack = { viewModel.setActivePanel(ActivePanel.None) }
@@ -2189,3 +2263,14 @@ private fun LumaBrowserRoot(
         )
     }
 }
+
+private fun formatNoticeBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
+}
+

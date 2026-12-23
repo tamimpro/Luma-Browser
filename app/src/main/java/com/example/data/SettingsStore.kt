@@ -65,6 +65,7 @@ class SettingsStore(context: Context) {
         val REMEMBERED_DOH_PROVIDERS = stringSetPreferencesKey("remembered_doh_providers")
         val FORCE_DARK_DISABLED_HOSTS = stringSetPreferencesKey("force_dark_disabled_hosts")
         val SITE_DARK_MODES = stringSetPreferencesKey("site_dark_modes")
+        val LEARNED_DARK_FALLBACK_HOSTS = stringSetPreferencesKey("learned_dark_fallback_hosts")
         val PERM_DEFAULT_LOCATION = stringPreferencesKey("perm_default_location")
         val PERM_DEFAULT_CAMERA = stringPreferencesKey("perm_default_camera")
         val PERM_DEFAULT_MICROPHONE = stringPreferencesKey("perm_default_microphone")
@@ -113,6 +114,7 @@ class SettingsStore(context: Context) {
                 siteDarkModes = com.example.core.DarkWebsitePolicy.decodeSiteDarkModes(
                     prefs[Keys.SITE_DARK_MODES] ?: emptySet()
                 ),
+                learnedDarkFallbackHosts = prefs[Keys.LEARNED_DARK_FALLBACK_HOSTS] ?: emptySet(),
                 locationPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_LOCATION]),
                 cameraPermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_CAMERA]),
                 microphonePermissionDefault = PermissionDefaultMode.fromId(prefs[Keys.PERM_DEFAULT_MICROPHONE]),
@@ -300,6 +302,14 @@ class SettingsStore(context: Context) {
         )
     }
 
+    suspend fun setLearnedDarkFallbackHosts(hosts: Set<String>) = SafeUtils.safeRun("SettingsStore") {
+        val clean = hosts.map { com.example.core.DarkWebsitePolicy.canonicalHostKey(it) }
+            .filter { it.isNotBlank() }
+            .takeLast(200)
+            .toSet()
+        dataStore.edit { it[Keys.LEARNED_DARK_FALLBACK_HOSTS] = clean }
+    }
+
     suspend fun setSiteDarkMode(
         urlOrHost: String,
         mode: com.example.core.SiteDarkMode
@@ -312,6 +322,12 @@ class SettingsStore(context: Context) {
             )
             val nextModes = com.example.core.DarkWebsitePolicy.withSiteDarkMode(currentModes, canonical, mode)
             prefs[Keys.SITE_DARK_MODES] = com.example.core.DarkWebsitePolicy.encodeSiteDarkModes(nextModes)
+            val currentLearned = prefs[Keys.LEARNED_DARK_FALLBACK_HOSTS] ?: emptySet()
+            prefs[Keys.LEARNED_DARK_FALLBACK_HOSTS] = com.example.core.DarkWebsitePolicy.withLearnedFallbackHost(
+                currentLearned,
+                canonical,
+                add = false
+            )
             val currentDisabled = prefs[Keys.FORCE_DARK_DISABLED_HOSTS] ?: emptySet()
             prefs[Keys.FORCE_DARK_DISABLED_HOSTS] = com.example.core.DarkWebsitePolicy
                 .withHostForceDarkDisabled(currentDisabled, canonical, mode == com.example.core.SiteDarkMode.OFF)

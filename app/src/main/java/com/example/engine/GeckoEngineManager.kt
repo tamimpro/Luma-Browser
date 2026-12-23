@@ -163,6 +163,9 @@ object GeckoEngineManager {
     @Volatile
     var onFullscreenExitIntentListener: ((pageUrl: String) -> Unit)? = null
 
+    @Volatile
+    var onDarkModeStatusListener: ((SiteDarkStatusReport) -> Unit)? = null
+
     val sessionVideoBufferCache = SessionVideoBufferCache()
 
     private val _detectedManifestByHost = MutableStateFlow<Map<String, WebAppManifestInfo>>(emptyMap())
@@ -1215,6 +1218,7 @@ object GeckoEngineManager {
                                                                     current + (host to report)
                                                                 }
                                                                 _siteDarkStatusByHost.value = next
+                                                                onDarkModeStatusListener?.invoke(report)
                                                             }
                                                         }
                                                         "pwa_manifest_detected" -> {
@@ -1332,6 +1336,7 @@ object GeckoEngineManager {
                 )
                 .put("darkModeEnabled", isDarkWebsiteThemeActive(settings))
                 .put("forceDarkDisabledHosts", JSONArray(settings.forceDarkDisabledHosts.toList()))
+                .put("learnedDarkFallbackHosts", JSONArray(settings.learnedDarkFallbackHosts.toList()))
                 .put(
                     "siteDarkModes",
                     JSONObject().apply {

@@ -140,6 +140,7 @@ data class BrowserSettings(
     val entryUpdatePromptsEnabled: Boolean = true,
     val forceDarkDisabledHosts: Set<String> = emptySet(),
     val siteDarkModes: Map<String, SiteDarkMode> = emptyMap(),
+    val learnedDarkFallbackHosts: Set<String> = emptySet(),
     val locationPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
     val cameraPermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,
     val microphonePermissionDefault: PermissionDefaultMode = PermissionDefaultMode.ASK,

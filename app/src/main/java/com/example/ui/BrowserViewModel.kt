@@ -42,9 +42,11 @@ import com.example.core.LocalNetworkPolicy
 import com.example.core.LumaThemeMode
 import com.example.core.CommittedNavigationState
 import com.example.core.NavigationSecurityPolicy
+import com.example.core.NoticeTimingPolicy
 import com.example.core.PageSecurityState
 import com.example.core.ParsedFtpUrl
 import com.example.core.PermissionDefaultMode
+import com.example.core.PopupBlockedBannerState
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import com.example.core.SafeUtils
@@ -294,6 +296,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _blockedPopupsByTab = MutableStateFlow<Map<String, List<BlockedPopupEntry>>>(emptyMap())
     val blockedPopupsByTab: StateFlow<Map<String, List<BlockedPopupEntry>>> = _blockedPopupsByTab.asStateFlow()
 
+    private val _popupBlockedBanner = MutableStateFlow<PopupBlockedBannerState?>(null)
+    val popupBlockedBanner: StateFlow<PopupBlockedBannerState?> = _popupBlockedBanner.asStateFlow()
+    private var popupBannerDismissJob: Job? = null
+
     private val _externalAppNotice = MutableStateFlow<ExternalAppBlockNotice?>(null)
     val externalAppNotice: StateFlow<ExternalAppBlockNotice?> = _externalAppNotice.asStateFlow()
 
@@ -470,6 +476,31 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             fullscreenExitIntentAtMs = android.os.SystemClock.elapsedRealtime()
             fullscreenOverlayOpen = false
             fullscreenOverlayOpenAtMs = 0L
+        }
+        GeckoEngineManager.onDarkModeStatusListener = { report ->
+            if (report.effectiveMode == "original_fallback" && report.host.isNotBlank()) {
+                val cur = _settings.value
+                val explicitMode = DarkWebsitePolicy.siteDarkModeForHost(
+                    report.host,
+                    cur.siteDarkModes,
+                    cur.forceDarkDisabledHosts
+                )
+                if (explicitMode == SiteDarkMode.AUTO &&
+                    !DarkWebsitePolicy.isLearnedFallbackHost(report.host, cur.learnedDarkFallbackHosts)
+                ) {
+                    val updatedLearned = DarkWebsitePolicy.withLearnedFallbackHost(
+                        cur.learnedDarkFallbackHosts,
+                        report.host,
+                        add = true
+                    )
+                    val next = cur.copy(learnedDarkFallbackHosts = updatedLearned)
+                    _settings.value = next
+                    GeckoEngineManager.applySettingsLive(next)
+                    viewModelScope.launch(Dispatchers.IO) {
+                        settingsStore.setLearnedDarkFallbackHosts(updatedLearned)
+                    }
+                }
+            }
         }
         GeckoEngineManager.onCrossfadeStateListener = { phase, _, nextUrl, nextTitle ->
             if (phase == CrossfadePhase.HANDOFF.name && nextTitle.isNotBlank()) {
@@ -1380,6 +1411,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         sessionManager.closeSession(tabId)
         trackerCountersByTab.remove(tabId)
         _blockedPopupsByTab.value = _blockedPopupsByTab.value - tabId
+        if (_popupBlockedBanner.value?.tabId == tabId) {
+            dismissPopupBlockedBanner()
+        }
         if (_externalAppNotice.value?.tabId == tabId) {
             _externalAppNotice.value = null
         }
@@ -1695,7 +1729,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _downloadStartedNotice.value = notice
         downloadNoticeDismissJob?.cancel()
         downloadNoticeDismissJob = viewModelScope.launch {
-            delay(4600L)
+            delay(NoticeTimingPolicy.DOWNLOAD_STARTED_AUTO_DISMISS_MS)
             if (_downloadStartedNotice.value?.shownAtMs == notice.shownAtMs) {
                 _downloadStartedNotice.value = null
             }
@@ -1707,9 +1741,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _downloadStartedNotice.value = null
     }
 
+    fun dismissPopupBlockedBanner() {
+        popupBannerDismissJob?.cancel()
+        _popupBlockedBanner.value = null
+    }
+
     fun openDownloadsAt(downloadId: Long? = null) {
         dismissDownloadStartedNotice()
         _activePanel.value = ActivePanel.Downloads(focusDownloadId = downloadId)
+    }
+
+    fun openDownloadSourceLink(url: String) {
+        if (url.isBlank()) return
+        _activePanel.value = ActivePanel.None
+        openUrlInActiveTab(url)
     }
 
     fun downloadDirectLink(url: String) {
@@ -1916,9 +1961,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             host,
             mode == SiteDarkMode.OFF
         )
+        val updatedLearned = DarkWebsitePolicy.withLearnedFallbackHost(
+            current.learnedDarkFallbackHosts,
+            host,
+            add = false
+        )
         val next = current.copy(
             siteDarkModes = updatedModes,
-            forceDarkDisabledHosts = updatedDisabled
+            forceDarkDisabledHosts = updatedDisabled,
+            learnedDarkFallbackHosts = updatedLearned
         )
         _settings.value = next
         GeckoEngineManager.applySettingsLive(next)
@@ -3171,6 +3222,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val current = _blockedPopupsByTab.value[tabId].orEmpty()
         val updated = (listOf(entry) + current).take(30)
         _blockedPopupsByTab.value = _blockedPopupsByTab.value + (tabId to updated)
+        if (isActiveTab(tabId)) {
+            val merged = PopupBlockedBannerState.merge(
+                existing = _popupBlockedBanner.value,
+                tabId = tabId,
+                sourceHost = sourceHost,
+                reason = reason.label,
+                nowMs = System.currentTimeMillis()
+            )
+            _popupBlockedBanner.value = merged
+            popupBannerDismissJob?.cancel()
+            popupBannerDismissJob = viewModelScope.launch {
+                delay(NoticeTimingPolicy.POPUP_BLOCKED_AUTO_DISMISS_MS)
+                if (_popupBlockedBanner.value?.generation == merged.generation) {
+                    _popupBlockedBanner.value = null
+                }
+            }
+        }
     }
 
     override fun onExternalAppBlocked(
@@ -3198,6 +3266,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         GeckoEngineManager.onRememberedDohChangedListener = null
         GeckoEngineManager.onPageScrollMetricsListener = null
         GeckoEngineManager.onRedirectStubDetectedListener = null
+        GeckoEngineManager.onDarkModeStatusListener = null
         GeckoEngineManager.onCrossfadeStateListener = null
         GeckoEngineManager.onFullscreenOverlayStateListener = null
         GeckoEngineManager.onFullscreenExitIntentListener = null

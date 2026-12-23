@@ -45,7 +45,9 @@
     "888casino.com", "888sport.com", "dafabet.com", "10cric.com", "melbet.org",
     "1xbet.mobi", "mostbet.org", "parimatch.in", "baji.live", "jeetwin.com",
     "babu88.live", "jili.games", "jilibet.com", "pgsoft.com", "slotomania.com",
-    "betsson.com", "unibet.com", "williamhill.com", "bwin.com"
+    "betsson.com", "unibet.com", "williamhill.com", "bwin.com",
+    "hot-india.com", "go.hot-india.com", "creative.hot-india.com",
+    "lelylakybyhawu.com", "pxl-eu.lelylakybyhawu.com"
   ];
   let pathMarkers = [
     "/inpage-push", "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
@@ -54,8 +56,13 @@
     "/invoke.js", "/pagead/js/adsbygoogle", "/tag/js/gpt.js", "/apstag.js",
     "/adult-ad", "/adult_ad", "/cam-ad", "/cam_ad", "/casino-ad", "/casino_ad",
     "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
-    "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/"
+    "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
+    "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid"
   ];
+  const ROTATING_PXL_HOST_RE = /^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$/i;
+  const HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;
+  const ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
+  const BELOWVID_QUERY_RE = /(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams)\.[a-z]{2,}[^&]*)(?:&|$)/i;
 
   const PROTECTED_TAGS = new Set([
     "HTML", "BODY", "HEAD", "MAIN", "ARTICLE", "NAV", "HEADER", "FOOTER",
@@ -72,7 +79,7 @@
 
   const LOGIN_CHECKOUT_TEXT_RE = /\b(sign\s+in|log\s+in|login|create\s+account|two-?factor|verification\s+code|continue\s+with\s+(?:google|apple)|add\s+to\s+cart|buy\s+now|proceed\s+to\s+checkout|checkout|place\s+order|view\s+cart|shopping\s+bag|pay\s+now)\b/i;
 
-  const AD_ATTR_RE = /(?:^|[-_\s])(inpage[-_]?push|ipush|push[-_]?notif(?:ication)?[-_]?ad|notif[-_]?ad|ad[-_]?notif|social[-_]?bar|sticky[-_]?ad|fixed[-_]?ad|bottom[-_]?ad|float(?:ing)?[-_]?ad|corner[-_]?ad|anchor[-_]?ad|ad[-_]?anchor|vignette[-_]?ad|google[-_]?vignette|adsbygoogle|pop[-_]?ad|popunder|slider[-_]?ad|slide[-_]?in[-_]?ad|adult[-_]?ad|cam[-_]?ad|slot[-_]?ad|sportsbook[-_]?ad|gambling[-_]?ad|casino[-_]?ad|bet[-_]?banner|banner[-_]?ad|ad[-_]?banner|ad[-_]?card|ad[-_]?overlay|ad[-_]?popup|ad[-_]?modal|ad[-_]?slot|ad[-_]?wrapper|ad[-_]?container|ad[-_]?unit|ad[-_]?toast|ezmob[-_]?footer|adthrive[-_]?footer|mv[-_]?ad[-_]?footer|primis[-_]?sticky|connatix[-_]?sticky|vdo[-_]?ai|monetag|adsterra|propellerads|exoclick|trafficjunky|juicyads|mgid|taboola|outbrain|adskeeper|hilltopads|evadav|galaksion|rollerads|richads)(?:$|[-_\s\d])/i;
+  const AD_ATTR_RE = /(?:^|[-_\s])(inpage[-_]?push|ipush|push[-_]?notif(?:ication)?[-_]?ad|notif[-_]?ad|ad[-_]?notif|social[-_]?bar|sticky[-_]?ad|fixed[-_]?ad|bottom[-_]?ad|float(?:ing)?[-_]?ad|corner[-_]?ad|anchor[-_]?ad|ad[-_]?anchor|vignette[-_]?ad|google[-_]?vignette|adsbygoogle|pop[-_]?ad|popunder|slider[-_]?ad|slide[-_]?in[-_]?ad|adult[-_]?ad|cam[-_]?ad|slot[-_]?ad|sportsbook[-_]?ad|gambling[-_]?ad|casino[-_]?ad|below[-_]?vid(?:eo)?|bck[-_]?belowvid|bet[-_]?banner|banner[-_]?ad|ad[-_]?banner|ad[-_]?card|ad[-_]?overlay|ad[-_]?popup|ad[-_]?modal|ad[-_]?slot|ad[-_]?wrapper|ad[-_]?container|ad[-_]?unit|ad[-_]?toast|ezmob[-_]?footer|adthrive[-_]?footer|mv[-_]?ad[-_]?footer|primis[-_]?sticky|connatix[-_]?sticky|vdo[-_]?ai|monetag|adsterra|propellerads|exoclick|trafficjunky|juicyads|mgid|taboola|outbrain|adskeeper|hilltopads|evadav|galaksion|rollerads|richads|hot[-_]?india)(?:$|[-_\s\d])/i;
 
   const AD_CTA_TEXT_RE = /\b(sponsored|advertisement|promoted|ad\s+by|ads\s+by|play\s+now|claim\s+(?:your\s+)?bonus|cash\s*out|free\s+spins?|deposit\s+bonus|welcome\s+bonus|withdraw\s+now|bet\s+now|spin\s*(?:&|and)\s*win|win\s+(?:real\s+)?cash|jackpot|1xbet|1win|melbet|mostbet|betwinner|linebet|pin-?up|parimatch|glory\s*casino|jeetbuzz|baji\s*999|babu\s*88|krikya|nagad\s*88|crickex|marvelbet|bet365|stake\.com|bc\.game|roobet|22bet|megapari|betano|dafabet|10cric|jili\s*bet|live\s+cams?|sex\s+chat|adult\s+dating|hot\s+singles|meet\s+singles|18\+\s+only|chaturbate|stripchat|bongacams|livejasmin|camsoda|jerkmate|claim\s+prize|you\s+won|bonus\s+waiting|new\s+message|1\s+unread\s+message|tap\s+to\s+claim|install\s+now|update\s+required|virus\s+detected)\b/i;
 
@@ -168,7 +175,20 @@
     "iframe[src*='exoclick']",
     "iframe[src*='chaturbate']",
     "iframe[src*='stripchat']",
-    "iframe[src*='bongacams']"
+    "iframe[src*='bongacams']",
+    "iframe[src*='hot-india']",
+    "iframe[src*='lelylakybyhawu']",
+    "iframe[src*='belowvid']",
+    "iframe[src*='/do2/click']",
+    "a[href*='hot-india.com']",
+    "a[href*='lelylakybyhawu.com']",
+    "a[href*='campaign=belowvid']",
+    "a[href*='BCK-BELOWVID']",
+    "a[href*='/do2/click']",
+    "script[src*='hot-india']",
+    "script[src*='lelylakybyhawu']",
+    "img[src*='hot-india']",
+    "img[src*='belowvid']"
   ].join(",\n") + ` {
     display: none !important;
     visibility: hidden !important;
@@ -282,10 +302,19 @@
     if (!url || typeof url !== "string") return false;
     const host = extractHost(url);
     if (host && hostMatchesList(host, CMP_DOMAINS)) return false;
-    if (host && (host.startsWith("adservice.google.") || hostMatchesList(host, adDomains) || hostMatchesList(host, rememberedAdDomains))) {
+    if (host && (host.startsWith("adservice.google.") || HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || hostMatchesList(host, adDomains) || hostMatchesList(host, rememberedAdDomains))) {
       return true;
     }
     const lower = url.toLowerCase();
+    if (ROTATING_CLICK_PATH_RE.test(lower)) return true;
+    const qPos = lower.indexOf("?");
+    if (qPos !== -1) {
+      const q = lower.slice(qPos + 1);
+      if (BELOWVID_QUERY_RE.test(q)) return true;
+      if (q.indexOf("belowvid") !== -1 && (q.indexOf("realdomain=") !== -1 || q.indexOf("source=bck-") !== -1 || q.indexOf("target=") !== -1)) {
+        return true;
+      }
+    }
     for (let i = 0; i < pathMarkers.length; i++) {
       if (lower.indexOf(pathMarkers[i]) !== -1) return true;
     }
