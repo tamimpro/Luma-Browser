@@ -13,18 +13,30 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.net.URI
 import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Reusable catalog source implementation.
- * Resolves the active endpoint dynamically, caches it in Room, extracts direct playable media
- * links on demand via [StreamLinkResolver], and filters search results strictly by relevance.
+ * Races [MovieLinkBdDomainResolver.PRIMARY_MIRROR_URL] and
+ * [MovieLinkBdDomainResolver.SECONDARY_MIRROR_URL] to select the fastest healthy server,
+ * caches the active endpoint in Room, transparently fails over across mirrors on every
+ * catalog/category/search/detail fetch with cooldown tracking, extracts direct playable
+ * media links on demand via [StreamLinkResolver], and filters search results strictly by relevance.
  */
 class MovieLinkBdSource(
     private val repository: WatchMovieRepository,
-    private val resolver: MovieLinkBdDomainResolver = MovieLinkBdDomainResolver(),
+    private val resolver: MovieLinkBdDomainResolver = MovieLinkBdDomainResolver(
+        fallbackCatalogUrls = MovieLinkBdDomainResolver.DEFAULT_MIRROR_URLS,
+        preferFastestMirrorFirst = true
+    ),
     private val httpFetcher: (String) -> HttpFetchResult = MovieLinkBdDomainResolver::defaultHttpFetch,
-    private val streamResolver: StreamLinkResolver = StreamLinkResolver()
+    private val streamResolver: StreamLinkResolver = StreamLinkResolver(),
+    private val mirrorUrls: List<String> = MovieLinkBdDomainResolver.DEFAULT_MIRROR_URLS,
+    private val publicAddressChecker: (String) -> Boolean = SafeUrlValidator::resolvesToPublicAddress,
+    private val clockMs: () -> Long = System::currentTimeMillis
 ) : MovieSource {
 
     override val sourceKey: String = MovieLinkBdDomainResolver.SOURCE_KEY
@@ -36,17 +48,29 @@ class MovieLinkBdSource(
     @Volatile
     private var cachedSnapshot: WatchCatalogSnapshot? = null
 
+    private val mirrorFailedAtMs = ConcurrentHashMap<String, Long>()
+    private val mirrorLatencyMs = ConcurrentHashMap<String, Long>()
+
+    private val normalizedMirrorOrigins: List<String> by lazy {
+        mirrorUrls.mapNotNull { SafeUrlValidator.extractOrigin(it) }.distinctBy { it.lowercase(Locale.US) }
+    }
+
     fun currentResolution(): DomainResolutionStatus = lastResolution
 
     override suspend fun resolveDomain(forceRefresh: Boolean): DomainResolutionStatus =
         withContext(Dispatchers.IO) {
             val cached = repository.getCachedDomain(sourceKey)?.resolvedBaseUrl
-            if (!forceRefresh && lastResolution is DomainResolutionStatus.Resolved) {
-                return@withContext lastResolution
+            val existing = lastResolution
+            if (!forceRefresh && existing is DomainResolutionStatus.Resolved && !isMirrorInCooldown(existing.baseUrl)) {
+                return@withContext existing
             }
-            val result = resolver.resolve(cachedBaseUrl = cached)
+            val result = resolver.resolve(cachedBaseUrl = cached, nowMs = clockMs())
             lastResolution = result
             if (result is DomainResolutionStatus.Resolved) {
+                mirrorFailedAtMs.remove(normalizeOriginKey(result.baseUrl))
+                resolver.lastMeasuredLatencyMs(result.baseUrl)?.let { latency ->
+                    mirrorLatencyMs[normalizeOriginKey(result.baseUrl)] = latency
+                }
                 repository.saveCachedDomain(
                     sourceKey = sourceKey,
                     baseUrl = result.baseUrl,
@@ -58,7 +82,7 @@ class MovieLinkBdSource(
 
     override suspend fun loadHomeCatalog(forceRefresh: Boolean): Result<WatchCatalogSnapshot> =
         withContext(Dispatchers.IO) {
-            val ageMs = System.currentTimeMillis() - (cachedSnapshot?.fetchedAtMs ?: 0L)
+            val ageMs = clockMs() - (cachedSnapshot?.fetchedAtMs ?: 0L)
             if (!forceRefresh && cachedSnapshot != null && ageMs < CATALOG_TTL_MS) {
                 return@withContext Result.success(cachedSnapshot!!)
             }
@@ -79,26 +103,31 @@ class MovieLinkBdSource(
             }
 
             var activeBaseUrl = baseUrl
-            var homeHtml = fetchHtmlSafe(activeBaseUrl)
-            var homeItems = if (homeHtml != null) MovieLinkBdHtmlParser.parseListingItems(homeHtml, activeBaseUrl) else emptyList()
+            var homeResult = fetchHtmlWithMirrorFailover(activeBaseUrl)
+            var homeHtml: String? = null
+            var homeItems: List<WatchMediaItem> = emptyList()
+
+            if (homeResult != null) {
+                val (effectiveUrl, body) = homeResult
+                activeBaseUrl = SafeUrlValidator.extractOrigin(effectiveUrl) ?: activeBaseUrl
+                homeHtml = body
+                homeItems = MovieLinkBdHtmlParser.parseListingItems(body, activeBaseUrl)
+            }
 
             if (homeItems.isEmpty()) {
-                val fallbackUrl = MovieLinkBdDomainResolver.KNOWN_ACTIVE_FALLBACK_URL
-                if (!activeBaseUrl.equals(fallbackUrl, ignoreCase = true)) {
-                    val fbHtml = fetchHtmlSafe(fallbackUrl)
-                    val fbItems = if (fbHtml != null) MovieLinkBdHtmlParser.parseListingItems(fbHtml, fallbackUrl) else emptyList()
+                val alternateMirrors = orderedMirrors(preferredOrigin = activeBaseUrl)
+                    .filterNot { it.equals(activeBaseUrl, ignoreCase = true) }
+                for (candidate in alternateMirrors) {
+                    val fbHtml = fetchHtmlSafe(candidate) ?: continue
+                    val fbItems = MovieLinkBdHtmlParser.parseListingItems(fbHtml, candidate)
                     if (fbItems.isNotEmpty()) {
-                        activeBaseUrl = fallbackUrl
+                        activeBaseUrl = candidate
                         homeHtml = fbHtml
                         homeItems = fbItems
-                        val verifiedOrigin = SafeUrlValidator.extractOrigin(fallbackUrl) ?: fallbackUrl
-                        lastResolution = DomainResolutionStatus.Resolved(
-                            baseUrl = verifiedOrigin,
-                            host = SafeUrlValidator.extractHost(verifiedOrigin),
-                            verifiedAtMs = System.currentTimeMillis(),
-                            redirectedFromEntry = true
-                        )
-                        repository.saveCachedDomain(sourceKey, verifiedOrigin, System.currentTimeMillis())
+                        promoteMirror(candidate)
+                        break
+                    } else {
+                        markMirrorFailed(candidate)
                     }
                 }
             }
@@ -109,11 +138,12 @@ class MovieLinkBdSource(
                     ?: return@withContext Result.failure(
                         WatchSourceException("Unable to load movies right now. Please try again.", retryRes)
                     )
-                homeHtml = fetchHtmlSafe(retryBase)
+                val retryFetch = fetchHtmlWithMirrorFailover(retryBase)
                     ?: return@withContext Result.failure(
                         WatchSourceException("Unable to load movies right now. Please try again.", retryRes)
                     )
-                activeBaseUrl = retryBase
+                activeBaseUrl = SafeUrlValidator.extractOrigin(retryFetch.first) ?: retryBase
+                homeHtml = retryFetch.second
                 homeItems = MovieLinkBdHtmlParser.parseListingItems(homeHtml, activeBaseUrl)
             }
 
@@ -152,13 +182,14 @@ class MovieLinkBdSource(
                 ?: categorized[WatchCategory.BANGLA_SERIES]?.firstOrNull()
                 ?: mergedItems.firstOrNull()
 
+            val effectiveOrigin = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl ?: activeBaseUrl
             val snapshot = WatchCatalogSnapshot(
-                sourceBaseUrl = activeBaseUrl,
-                sourceHost = SafeUrlValidator.extractHost(activeBaseUrl),
+                sourceBaseUrl = effectiveOrigin,
+                sourceHost = SafeUrlValidator.extractHost(effectiveOrigin),
                 heroItem = hero,
                 categories = categorized,
                 allItems = mergedItems,
-                fetchedAtMs = System.currentTimeMillis()
+                fetchedAtMs = clockMs()
             )
             cachedSnapshot = snapshot
             Result.success(snapshot)
@@ -171,12 +202,13 @@ class MovieLinkBdSource(
             Result.success(loadCategoryInternal(baseUrl, category, page))
         }
 
-    private fun loadCategoryInternal(baseUrl: String, category: WatchCategory, page: Int): List<WatchMediaItem> {
+    private suspend fun loadCategoryInternal(baseUrl: String, category: WatchCategory, page: Int): List<WatchMediaItem> {
         for (hint in category.pathHints) {
             val suffix = if (page > 1 && hint.isNotBlank()) "${hint.trimEnd('/')}/page/$page/" else hint
             val url = SafeUrlValidator.resolveAgainst(baseUrl, suffix) ?: continue
-            val html = fetchHtmlSafe(url) ?: continue
-            val parsed = MovieLinkBdHtmlParser.parseListingItems(html, baseUrl, defaultCategory = category)
+            val (effectiveUrl, html) = fetchHtmlWithMirrorFailover(url) ?: continue
+            val effectiveBase = SafeUrlValidator.extractOrigin(effectiveUrl) ?: baseUrl
+            val parsed = MovieLinkBdHtmlParser.parseListingItems(html, effectiveBase, defaultCategory = category)
             if (parsed.isNotEmpty()) return parsed
         }
         return emptyList()
@@ -199,10 +231,12 @@ class MovieLinkBdSource(
             var anySucceeded = false
             val collected = mutableListOf<WatchMediaItem>()
             for (path in searchCandidates) {
-                val url = SafeUrlValidator.resolveAgainst(baseUrl, path) ?: continue
-                val html = fetchHtmlSafe(url) ?: continue
+                val activeBase = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl ?: baseUrl
+                val url = SafeUrlValidator.resolveAgainst(activeBase, path) ?: continue
+                val (effectiveUrl, html) = fetchHtmlWithMirrorFailover(url) ?: continue
                 anySucceeded = true
-                val parsed = MovieLinkBdHtmlParser.parseSearchResultItems(html, baseUrl, clean)
+                val effectiveBase = SafeUrlValidator.extractOrigin(effectiveUrl) ?: activeBase
+                val parsed = MovieLinkBdHtmlParser.parseSearchResultItems(html, effectiveBase, clean)
                 if (parsed.isNotEmpty()) {
                     collected.addAll(parsed)
                     if (collected.size >= 8) break
@@ -220,16 +254,16 @@ class MovieLinkBdSource(
             if (!SafeUrlValidator.isSafeHttpsUrl(targetUrl)) {
                 return@withContext Result.failure(WatchSourceException("Title details are unavailable.", lastResolution))
             }
-            val html = fetchHtmlSafe(targetUrl)
+            val (effectiveDetailUrl, html) = fetchHtmlWithMirrorFailover(targetUrl)
                 ?: return@withContext Result.failure(WatchSourceException("Could not load details right now.", lastResolution))
-            val baseUrl = SafeUrlValidator.extractOrigin(targetUrl) ?: targetUrl
+            val baseUrl = SafeUrlValidator.extractOrigin(effectiveDetailUrl) ?: effectiveDetailUrl
             val detail = MovieLinkBdHtmlParser.parseDetailPage(html, item, baseUrl)
 
             // Fetch embedded player frame (/p/<token>) to extract direct HLS + MP4 fallback streams
             // and full episode lists (window.__PD2).
-            val playerIframeUrl = Pd2PayloadParser.findPlayerIframeUrl(html, targetUrl)
+            val playerIframeUrl = Pd2PayloadParser.findPlayerIframeUrl(html, effectiveDetailUrl)
             if (playerIframeUrl != null) {
-                val playerPair = fetchPlayerHtmlSafe(playerIframeUrl, referer = targetUrl)
+                val playerPair = fetchPlayerHtmlSafe(playerIframeUrl, referer = effectiveDetailUrl)
                 if (playerPair != null) {
                     val (effectivePlayerUrl, playerHtml) = playerPair
                     val pd2 = Pd2PayloadParser.parseFromHtml(playerHtml, effectivePlayerUrl)
@@ -270,40 +304,181 @@ class MovieLinkBdSource(
     }
 
     private suspend fun ensureActiveBaseUrl(): String? {
-        (lastResolution as? DomainResolutionStatus.Resolved)?.let { return it.baseUrl }
+        val current = lastResolution
+        if (current is DomainResolutionStatus.Resolved && !isMirrorInCooldown(current.baseUrl)) {
+            return current.baseUrl
+        }
         val res = resolveDomain(forceRefresh = true)
         return (res as? DomainResolutionStatus.Resolved)?.baseUrl
     }
 
+    internal suspend fun fetchHtmlWithMirrorFailover(url: String): Pair<String, String>? {
+        val originalOrigin = SafeUrlValidator.extractOrigin(url)
+        val candidates = buildFailoverUrlsFor(url)
+        var lastChallenge: Pair<String, String>? = null
+
+        for (candidateUrl in candidates) {
+            val candidateOrigin = SafeUrlValidator.extractOrigin(candidateUrl)
+            val startedMs = clockMs()
+            val outcome = fetchHtmlOutcome(candidateUrl)
+            when (outcome) {
+                is FetchOutcome.Success -> {
+                    val elapsedMs = (clockMs() - startedMs).coerceAtLeast(0L)
+                    val respondedOrigin = SafeUrlValidator.extractOrigin(outcome.finalUrl) ?: candidateOrigin
+                    if (respondedOrigin != null) {
+                        mirrorFailedAtMs.remove(normalizeOriginKey(respondedOrigin))
+                        mirrorLatencyMs[normalizeOriginKey(respondedOrigin)] = elapsedMs
+                    }
+                    if (candidateOrigin != null) {
+                        mirrorFailedAtMs.remove(normalizeOriginKey(candidateOrigin))
+                        mirrorLatencyMs[normalizeOriginKey(candidateOrigin)] = elapsedMs
+                    }
+                    if (respondedOrigin != null &&
+                        originalOrigin != null &&
+                        !respondedOrigin.equals(originalOrigin, ignoreCase = true) &&
+                        isKnownMirrorOrigin(respondedOrigin)
+                    ) {
+                        promoteMirror(respondedOrigin)
+                    }
+                    return outcome.finalUrl to outcome.body
+                }
+                is FetchOutcome.Challenge -> {
+                    candidateOrigin?.let { markMirrorFailed(it) }
+                    lastChallenge = outcome.targetUrl to outcome.reason
+                }
+                FetchOutcome.Failed -> {
+                    candidateOrigin?.let { markMirrorFailed(it) }
+                }
+            }
+        }
+
+        if (lastChallenge != null) {
+            lastResolution = DomainResolutionStatus.ChallengeRequired(
+                targetUrl = lastChallenge.first,
+                reason = lastChallenge.second,
+                cachedBaseUrl = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl
+            )
+        }
+        return null
+    }
+
+    internal fun buildFailoverUrlsFor(url: String): List<String> {
+        val originalOrigin = SafeUrlValidator.extractOrigin(url) ?: return listOf(url)
+        if (!isKnownMirrorOrigin(originalOrigin)) {
+            return listOf(url)
+        }
+        val orderedOrigins = orderedMirrors(preferredOrigin = originalOrigin)
+        val urls = orderedOrigins.mapNotNull { origin ->
+            if (origin.equals(originalOrigin, ignoreCase = true)) {
+                url
+            } else {
+                rewriteUrlToMirror(url, origin)
+            }
+        }.distinctBy { it.lowercase(Locale.US) }
+        return urls.ifEmpty { listOf(url) }
+    }
+
+    private fun orderedMirrors(preferredOrigin: String?): List<String> {
+        val pool = buildList {
+            preferredOrigin?.let { SafeUrlValidator.extractOrigin(it) }?.let { add(it) }
+            addAll(normalizedMirrorOrigins)
+        }.distinctBy { it.lowercase(Locale.US) }
+
+        val (healthy, coolingDown) = pool.partition { !isMirrorInCooldown(it) }
+        val sortedHealthy = healthy.sortedWith(
+            compareBy<String>(
+                { origin -> if (preferredOrigin != null && origin.equals(preferredOrigin, ignoreCase = true)) 0 else 1 },
+                { origin -> mirrorLatencyMs[normalizeOriginKey(origin)] ?: Long.MAX_VALUE }
+            )
+        )
+        return sortedHealthy + coolingDown
+    }
+
+    private fun isKnownMirrorOrigin(origin: String): Boolean {
+        val key = normalizeOriginKey(origin)
+        if (normalizedMirrorOrigins.any { normalizeOriginKey(it) == key }) return true
+        val resolvedOrigin = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl
+        return resolvedOrigin != null && normalizeOriginKey(resolvedOrigin) == key
+    }
+
+    internal fun rewriteUrlToMirror(url: String, mirrorOrigin: String): String? {
+        val targetUri = runCatching { URI(mirrorOrigin.trim()) }.getOrNull() ?: return null
+        val srcUri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
+        val targetHost = targetUri.host?.lowercase(Locale.US)?.trim().orEmpty()
+        if (targetHost.isBlank()) return null
+        val portPart = if (targetUri.port != -1 && targetUri.port != 443) ":${targetUri.port}" else ""
+        val path = srcUri.rawPath.orEmpty().ifEmpty { "/" }
+        val query = srcUri.rawQuery?.let { "?$it" }.orEmpty()
+        val fragment = srcUri.rawFragment?.let { "#$it" }.orEmpty()
+        val rewritten = "https://$targetHost$portPart$path$query$fragment"
+        return rewritten.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }
+    }
+
+    private fun isMirrorInCooldown(urlOrOrigin: String): Boolean {
+        val failedAt = mirrorFailedAtMs[normalizeOriginKey(urlOrOrigin)] ?: return false
+        val elapsed = clockMs() - failedAt
+        return elapsed in 0L until MIRROR_COOLDOWN_MS
+    }
+
+    private fun markMirrorFailed(urlOrOrigin: String) {
+        mirrorFailedAtMs[normalizeOriginKey(urlOrOrigin)] = clockMs()
+    }
+
+    private suspend fun promoteMirror(originUrl: String) {
+        val verifiedOrigin = SafeUrlValidator.extractOrigin(originUrl) ?: return
+        val now = clockMs()
+        mirrorFailedAtMs.remove(normalizeOriginKey(verifiedOrigin))
+        lastResolution = DomainResolutionStatus.Resolved(
+            baseUrl = verifiedOrigin,
+            host = SafeUrlValidator.extractHost(verifiedOrigin),
+            verifiedAtMs = now,
+            redirectedFromEntry = !verifiedOrigin.equals(SafeUrlValidator.extractOrigin(entryUrl), ignoreCase = true)
+        )
+        repository.saveCachedDomain(sourceKey, verifiedOrigin, now)
+    }
+
+    private fun normalizeOriginKey(urlOrOrigin: String): String {
+        return (SafeUrlValidator.extractOrigin(urlOrOrigin) ?: urlOrOrigin.trim()).lowercase(Locale.US)
+    }
+
+    private sealed interface FetchOutcome {
+        data class Success(val finalUrl: String, val body: String) : FetchOutcome
+        data class Challenge(val targetUrl: String, val reason: String) : FetchOutcome
+        data object Failed : FetchOutcome
+    }
+
     private fun fetchHtmlSafe(url: String): String? {
+        return (fetchHtmlOutcome(url) as? FetchOutcome.Success)?.body
+    }
+
+    private fun fetchHtmlOutcome(url: String): FetchOutcome {
         var currentUrl = url
         val visited = mutableSetOf<String>()
         var hops = 0
         while (hops < MAX_FETCH_REDIRECTS) {
-            if (!visited.add(currentUrl)) return null
+            if (!visited.add(currentUrl)) return FetchOutcome.Failed
             val host = SafeUrlValidator.extractHost(currentUrl)
-            if (!SafeUrlValidator.isSafeHttpsUrl(currentUrl) || !SafeUrlValidator.resolvesToPublicAddress(host)) {
-                return null
+            if (!SafeUrlValidator.isSafeHttpsUrl(currentUrl) || !publicAddressChecker(host)) {
+                return FetchOutcome.Failed
             }
-            val resp = runCatching { httpFetcher(currentUrl) }.getOrNull() ?: return null
+            val resp = runCatching { httpFetcher(currentUrl) }.getOrNull() ?: return FetchOutcome.Failed
             if (resp.statusCode in 300..399 && !resp.locationHeader.isNullOrBlank()) {
-                val next = SafeUrlValidator.resolveAgainst(currentUrl, resp.locationHeader) ?: return null
+                val next = SafeUrlValidator.resolveAgainst(currentUrl, resp.locationHeader) ?: return FetchOutcome.Failed
                 currentUrl = next
                 hops++
                 continue
             }
             if (resolver.isChallengePage(resp.statusCode, resp.body)) {
-                lastResolution = DomainResolutionStatus.ChallengeRequired(
+                return FetchOutcome.Challenge(
                     targetUrl = resp.finalUrl.ifBlank { currentUrl },
-                    reason = "Service verification required. Please retry shortly.",
-                    cachedBaseUrl = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl
+                    reason = "Service verification required. Please retry shortly."
                 )
-                return null
             }
-            if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
-            return resp.body
+            if (resp.statusCode !in 200..299 || resp.body.isBlank()) return FetchOutcome.Failed
+            val effectiveUrl = resp.finalUrl.ifBlank { currentUrl }
+            return FetchOutcome.Success(finalUrl = effectiveUrl, body = resp.body)
         }
-        return null
+        return FetchOutcome.Failed
     }
 
     private fun fetchPlayerHtmlSafe(url: String, referer: String?): Pair<String, String>? {
@@ -314,7 +489,7 @@ class MovieLinkBdSource(
         while (hops < MAX_FETCH_REDIRECTS) {
             if (!visited.add(currentUrl)) return null
             val host = SafeUrlValidator.extractHost(currentUrl)
-            if (!SafeUrlValidator.isSafeHttpsUrl(currentUrl) || !SafeUrlValidator.resolvesToPublicAddress(host)) {
+            if (!SafeUrlValidator.isSafeHttpsUrl(currentUrl) || !publicAddressChecker(host)) {
                 return null
             }
             val resp = runCatching { streamResolver.fetchProbe(currentUrl, currentReferer) }.getOrNull()
@@ -339,6 +514,7 @@ class MovieLinkBdSource(
     companion object {
         private const val CATALOG_TTL_MS = 5 * 60 * 1000L
         private const val MAX_FETCH_REDIRECTS = 5
+        internal const val MIRROR_COOLDOWN_MS = 90_000L
     }
 }
 

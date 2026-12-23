@@ -6,6 +6,12 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 data class HttpFetchResult(
     val statusCode: Int,
@@ -16,18 +22,39 @@ data class HttpFetchResult(
 )
 
 /**
- * Dynamically discovers the currently active MovieLinkBD library domain starting from
- * https://movielinkbd.com/ (the canonical source link), falling back to the verified
- * active catalog mirror https://hexhb8.movielinkbd.cx/ when the entry bridge fails or challenges.
+ * Dynamically discovers the currently active MovieLinkBD library domain.
+ * Supports racing the configured active mirrors ([PRIMARY_MIRROR_URL] and
+ * [SECONDARY_MIRROR_URL]) in parallel so Watch Movie always selects the fastest
+ * healthy server and automatically fails over when one mirror is unreachable.
  */
 class MovieLinkBdDomainResolver(
     private val entryUrl: String = CANONICAL_ENTRY_URL,
     private val fallbackCatalogUrl: String? = KNOWN_ACTIVE_FALLBACK_URL,
     private val httpFetcher: (String) -> HttpFetchResult = ::defaultHttpFetch,
-    private val publicAddressChecker: (String) -> Boolean = SafeUrlValidator::resolvesToPublicAddress
+    private val publicAddressChecker: (String) -> Boolean = SafeUrlValidator::resolvesToPublicAddress,
+    private val fallbackCatalogUrls: List<String> = listOfNotNull(fallbackCatalogUrl),
+    private val preferFastestMirrorFirst: Boolean = false,
+    private val maxRaceDurationMs: Long = DEFAULT_RACE_TIMEOUT_MS,
+    private val nanoClock: () -> Long = System::nanoTime
 ) {
 
+    private val measuredLatenciesMs = ConcurrentHashMap<String, Long>()
+
+    fun lastMeasuredLatencyMs(urlOrOrigin: String): Long? {
+        val origin = SafeUrlValidator.extractOrigin(urlOrOrigin) ?: return null
+        return measuredLatenciesMs[origin]
+    }
+
     fun resolve(cachedBaseUrl: String? = null, nowMs: Long = System.currentTimeMillis()): DomainResolutionStatus {
+        val mirrorCandidates = buildMirrorCandidates(cachedBaseUrl = cachedBaseUrl, includeCached = false)
+
+        if (preferFastestMirrorFirst && mirrorCandidates.isNotEmpty()) {
+            val fastest = resolveFastestMirror(mirrorCandidates, nowMs)
+            if (fastest != null) {
+                return fastest
+            }
+        }
+
         var currentUrl = entryUrl
         val visited = mutableSetOf<String>()
         var hops = 0
@@ -124,17 +151,17 @@ class MovieLinkBdDomainResolver(
         }
 
         // If the entry bridge did not yield a direct catalog (unless blocked for an unsafe redirect),
-        // verify the active fallback mirror (and cached mirror) so Watch Movie still loads real content.
+        // race the active fallback mirrors (and cached mirror) so Watch Movie picks the fastest healthy one.
         if (!unsafeRedirectBlocked) {
-            val fallbackCandidates = listOfNotNull(
-                fallbackCatalogUrl?.takeIf { it.isNotBlank() },
-                cachedBaseUrl?.takeIf { it.isNotBlank() }
-            ).distinct()
-            for (candidate in fallbackCandidates) {
-                if (candidate in visited) continue
-                val resolvedFallback = tryVerifyDirectCatalog(candidate, nowMs)
-                if (resolvedFallback != null) {
-                    return resolvedFallback
+            val fallbackCandidates = buildMirrorCandidates(
+                cachedBaseUrl = cachedBaseUrl,
+                includeCached = true,
+                excludeUrls = if (preferFastestMirrorFirst) mirrorCandidates.toSet() + visited else visited
+            )
+            if (fallbackCandidates.isNotEmpty()) {
+                val fastestFallback = resolveFastestMirror(fallbackCandidates, nowMs)
+                if (fastestFallback != null) {
+                    return fastestFallback
                 }
             }
         }
@@ -154,14 +181,106 @@ class MovieLinkBdDomainResolver(
         )
     }
 
-    private fun tryVerifyDirectCatalog(candidateUrl: String, nowMs: Long): DomainResolutionStatus.Resolved? {
+    /**
+     * Probes the supplied mirror URLs in parallel and returns the first (fastest) mirror that
+     * responds with a valid, non-challenge movie catalog. Falls back seamlessly to the remaining
+     * mirror(s) if the fastest responder fails or returns an invalid page.
+     */
+    fun resolveFastestMirror(
+        candidates: List<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): DomainResolutionStatus.Resolved? {
+        val validCandidates = candidates
+            .map { it.trim() }
+            .filter { it.isNotBlank() && SafeUrlValidator.isSafeHttpsUrl(it) }
+            .distinctBy { it.lowercase(Locale.US) }
+
+        if (validCandidates.isEmpty()) return null
+
+        if (validCandidates.size == 1) {
+            return probeMirrorWithTiming(validCandidates.first(), nowMs)
+        }
+
+        val threadCounter = AtomicInteger(1)
+        val executor = Executors.newFixedThreadPool(validCandidates.size) { runnable ->
+            Thread(runnable, "watchmovie-mirror-race-${threadCounter.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+        val completion = ExecutorCompletionService<DomainResolutionStatus.Resolved?>(executor)
+        val futures = mutableListOf<Future<DomainResolutionStatus.Resolved?>>()
+        try {
+            for (candidate in validCandidates) {
+                futures.add(completion.submit { probeMirrorWithTiming(candidate, nowMs) })
+            }
+            val deadlineNs = nanoClock() + TimeUnit.MILLISECONDS.toNanos(maxRaceDurationMs.coerceAtLeast(500L))
+            var completed = 0
+            while (completed < futures.size) {
+                val remainingNs = deadlineNs - nanoClock()
+                if (remainingNs <= 0L) break
+                val next = runCatching { completion.poll(remainingNs, TimeUnit.NANOSECONDS) }.getOrNull() ?: break
+                completed++
+                val resolved = runCatching { next.get() }.getOrNull()
+                if (resolved != null) {
+                    return resolved
+                }
+            }
+            return null
+        } finally {
+            futures.forEach { it.cancel(true) }
+            executor.shutdownNow()
+        }
+    }
+
+    private fun buildMirrorCandidates(
+        cachedBaseUrl: String?,
+        includeCached: Boolean,
+        excludeUrls: Set<String> = emptySet()
+    ): List<String> {
+        val excludedLower = excludeUrls.map { it.trim().lowercase(Locale.US) }.toSet()
+        val combined = buildList {
+            fallbackCatalogUrls.forEach { add(it) }
+            if (includeCached && !cachedBaseUrl.isNullOrBlank()) {
+                add(cachedBaseUrl)
+            }
+        }
+        return combined
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it.lowercase(Locale.US) !in excludedLower }
+            .distinctBy { it.lowercase(Locale.US) }
+    }
+
+    private fun probeMirrorWithTiming(candidateUrl: String, nowMs: Long): DomainResolutionStatus.Resolved? {
+        val startedNs = nanoClock()
+        val resolved = tryVerifyDirectCatalog(candidateUrl, nowMs, depth = 0, visited = mutableSetOf())
+        if (resolved != null) {
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis((nanoClock() - startedNs).coerceAtLeast(0L))
+            val origin = SafeUrlValidator.extractOrigin(resolved.baseUrl)
+            if (origin != null) {
+                measuredLatenciesMs[origin] = elapsedMs
+            }
+            SafeUrlValidator.extractOrigin(candidateUrl)?.let { requestedOrigin ->
+                measuredLatenciesMs[requestedOrigin] = elapsedMs
+            }
+        }
+        return resolved
+    }
+
+    private fun tryVerifyDirectCatalog(
+        candidateUrl: String,
+        nowMs: Long,
+        depth: Int,
+        visited: MutableSet<String>
+    ): DomainResolutionStatus.Resolved? {
+        if (depth >= MAX_REDIRECT_HOPS) return null
+        if (!visited.add(candidateUrl)) return null
         if (!SafeUrlValidator.isSafeHttpsUrl(candidateUrl)) return null
         val host = SafeUrlValidator.extractHost(candidateUrl)
         if (!publicAddressChecker(host)) return null
         val resp = runCatching { httpFetcher(candidateUrl) }.getOrNull() ?: return null
         if (resp.statusCode in 300..399 && !resp.locationHeader.isNullOrBlank()) {
             val next = SafeUrlValidator.resolveAgainst(candidateUrl, resp.locationHeader) ?: return null
-            return tryVerifyDirectCatalog(next, nowMs)
+            return tryVerifyDirectCatalog(next, nowMs, depth + 1, visited)
         }
         if (isChallengePage(resp.statusCode, resp.body)) return null
         if (resp.statusCode !in 200..299 || resp.body.isBlank()) return null
@@ -176,7 +295,7 @@ class MovieLinkBdDomainResolver(
         }
         val embeddedNext = extractNextRedirectFromHtml(resp.finalUrl.ifBlank { candidateUrl }, resp.body)
         if (embeddedNext != null && embeddedNext != candidateUrl) {
-            return tryVerifyDirectCatalog(embeddedNext, nowMs)
+            return tryVerifyDirectCatalog(embeddedNext, nowMs, depth + 1, visited)
         }
         return null
     }
@@ -218,7 +337,7 @@ class MovieLinkBdDomainResolver(
             val candHost = SafeUrlValidator.extractHost(resolved)
             if (candHost.isBlank() || candHost == currentHost) return@forEach
             var score = 0
-            if (candHost.contains("movielinkbd.cx")) score += 12
+            if (candHost.contains("movielinkbd.cx") || candHost.contains("movielinkbd.tv")) score += 12
             if (candHost.contains("movielink")) score += 8
             if (label.contains("visit") || label.contains("enter") || label.contains("new domain") || label.contains("click here") || label.contains("new link") || label.contains("go to") || label.contains("latest")) {
                 score += 6
@@ -273,9 +392,14 @@ class MovieLinkBdDomainResolver(
     companion object {
         const val SOURCE_KEY = "movielinkbd"
         const val CANONICAL_ENTRY_URL = "https://movielinkbd.com/"
-        const val KNOWN_ACTIVE_FALLBACK_URL = "https://hexhb8.movielinkbd.cx/"
+        const val PRIMARY_MIRROR_URL = "https://3m3uch.movielinkbd.cx/"
+        const val SECONDARY_MIRROR_URL = "https://movielinkbd.tv/"
+        val DEFAULT_MIRROR_URLS: List<String> = listOf(PRIMARY_MIRROR_URL, SECONDARY_MIRROR_URL)
+        const val KNOWN_ACTIVE_FALLBACK_URL = PRIMARY_MIRROR_URL
         private const val MAX_REDIRECT_HOPS = 6
-        private const val TIMEOUT_MS = 10_000
+        private const val CONNECT_TIMEOUT_MS = 7_000
+        private const val READ_TIMEOUT_MS = 10_000
+        private const val DEFAULT_RACE_TIMEOUT_MS = 12_000L
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
 
         private val META_REFRESH_REGEX = Regex(
@@ -312,11 +436,12 @@ class MovieLinkBdDomainResolver(
         private val IMG_SRC_MARKER_REGEX = Regex("""<img\b[^>]+(?:data-src|data-lazy-src|srcset|src)\s*=""", RegexOption.IGNORE_CASE)
 
         fun defaultHttpFetch(url: String): HttpFetchResult {
+            val originReferer = SafeUrlValidator.extractOrigin(url) ?: CANONICAL_ENTRY_URL
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 requestMethod = "GET"
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 useCaches = false
                 setRequestProperty(
                     "User-Agent",
@@ -324,7 +449,7 @@ class MovieLinkBdDomainResolver(
                 )
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 setRequestProperty("Accept-Language", "bn-BD,bn;q=0.9,en-US;q=0.8,en;q=0.7")
-                setRequestProperty("Referer", CANONICAL_ENTRY_URL)
+                setRequestProperty("Referer", originReferer)
             }
             return try {
                 val code = conn.responseCode
