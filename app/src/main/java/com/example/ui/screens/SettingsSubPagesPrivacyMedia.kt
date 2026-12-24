@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +57,8 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import com.example.core.BackgroundPlaybackPolicy
+import com.example.media.BatteryOptimizationHelper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -794,10 +797,22 @@ internal fun MediaDownloadsSettingsPage(
     var canUseFullScreenIntent by remember(ctx) {
         mutableStateOf(com.example.media.MediaPlaybackBridge.canUseFullScreenIntent(ctx))
     }
+    var isIgnoringBatteryOpt by remember(ctx) {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx))
+    }
+    var showBatteryConsentDialog by remember { mutableStateOf(false) }
+    var showOemBatteryGuideDialog by remember { mutableStateOf(false) }
+    val batteryGuidance = remember {
+        BackgroundPlaybackPolicy.buildManufacturerGuidance(
+            rawManufacturer = Build.MANUFACTURER.orEmpty(),
+            rawBrand = Build.BRAND.orEmpty()
+        )
+    }
     DisposableEffect(lifecycleOwner, ctx) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 canUseFullScreenIntent = com.example.media.MediaPlaybackBridge.canUseFullScreenIntent(ctx)
+                isIgnoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -834,11 +849,48 @@ internal fun MediaDownloadsSettingsPage(
                 SettingsToggleRow(
                     icon = Icons.Rounded.PlayCircleOutline,
                     title = "Background playback",
-                    description = "Keep audio/video playing when switching tabs or locking the screen.",
+                    description = "Keep audio/video playing when switching tabs, swiping recents, or locking the screen until you stop it.",
                     checked = settings.backgroundPlayEnabled,
                     switchTag = "background_play_switch",
                     onCheckedChange = onSetBackgroundPlay
                 )
+                if (settings.backgroundPlayEnabled) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    Text(
+                        text = if (isIgnoringBatteryOpt) {
+                            "Battery: Unrestricted (helps keep background playback alive until you stop it)."
+                        } else {
+                            "Battery: Optimized (Android may pause background playback after screen off)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isIgnoringBatteryOpt) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                        },
+                        modifier = Modifier.testTag("battery_optimization_status_label")
+                    )
+                    if (!isIgnoringBatteryOpt) {
+                        OutlinedButton(
+                            onClick = { showBatteryConsentDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("battery_exemption_button")
+                        ) {
+                            Text("Allow unrestricted battery")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showOemBatteryGuideDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("manufacturer_battery_guide_button")
+                    ) {
+                        Text("Battery tips for ${batteryGuidance.manufacturer.displayName}")
+                    }
+                }
             }
         }
         item(key = "enhanced_video_player") {
@@ -1154,5 +1206,85 @@ internal fun MediaDownloadsSettingsPage(
         item(key = "media_bottom_spacer") {
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showBatteryConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatteryConsentDialog = false },
+            title = { Text("Allow unrestricted battery?") },
+            text = {
+                Text(
+                    "LumaBrowser asks Android to skip battery optimization only so supported background playback keeps running when your screen is off or you switch apps. It does not run background ads or tracking, and you can change this anytime in Android settings."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBatteryConsentDialog = false
+                        BatteryOptimizationHelper.launchBatteryExemptionWithFallback(ctx)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("battery_consent_confirm_button")
+                ) {
+                    Text("Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBatteryConsentDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("battery_consent_dismiss_button")
+                ) {
+                    Text("Not now")
+                }
+            }
+        )
+    }
+
+    if (showOemBatteryGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showOemBatteryGuideDialog = false },
+            title = { Text(batteryGuidance.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    batteryGuidance.steps.forEachIndexed { idx, step ->
+                        Text(
+                            text = "${idx + 1}. $step",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text(
+                        text = batteryGuidance.settingsHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showOemBatteryGuideDialog = false
+                        BatteryOptimizationHelper.launchManufacturerBatterySettings(ctx)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("oem_battery_open_settings_button")
+                ) {
+                    Text("Open battery settings")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showOemBatteryGuideDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("oem_battery_close_button")
+                ) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }

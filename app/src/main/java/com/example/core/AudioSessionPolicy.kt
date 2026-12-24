@@ -55,6 +55,15 @@ class AudioSessionStateMachine {
         }
     }
 
+    /** Marks that Android granted delayed audio focus so playback resumes once GAIN arrives. */
+    fun onFocusDelayed(shouldResumeWhenGranted: Boolean) {
+        hasFocus = false
+        isDucked = false
+        if (shouldResumeWhenGranted) {
+            resumeOnGain = true
+        }
+    }
+
     fun onFocusAbandoned() {
         hasFocus = false
         isDucked = false

@@ -246,16 +246,18 @@ private fun AodAmbientScreen(
     onNext: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    // Low-frequency tick (~12 fps) keeps battery draw very low on OLED displays.
+    // Battery-sensible 20 fps pacing with crisp medium and fast animation tiers only (no slow modes).
+    val frameIntervalMs = remember { AodVisualPolicy.resolveFrameIntervalMs(isPowerSaveActive = false) }
+    val speed = remember(style) { AodVisualPolicy.speedForStyle(style) }
     var tick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(style, frameIntervalMs) {
         while (true) {
-            delay(85L)
+            delay(frameIntervalMs)
             tick += 1L
         }
     }
-    val elapsedSeconds = (tick * 85L) / 1000L
-    val phase = tick * 0.08f
+    val elapsedSeconds = (tick * frameIntervalMs) / 1000L
+    val phase = tick * AodVisualPolicy.BASE_PHASE_STEP * speed.phaseStepMultiplier
     val (shiftX, shiftY) = AodVisualPolicy.computeBurnInShiftPx(elapsedSeconds)
 
     Box(
@@ -293,57 +295,58 @@ private fun AodAmbientScreen(
                         for (i in 0 until 32) {
                             val fx = ((i * 73 + 17) % 100) / 100f
                             val fy = ((i * 41 + 11) % 100) / 100f
-                            val drift = (sin(phase * 0.35f + i) * 0.015f)
-                            val twinkle = (0.20f + 0.32f * abs(sin(phase * 0.55f + i * 1.3f))).coerceIn(0.12f, 0.52f)
+                            val drift = (sin(phase * 1.15f + i) * 0.032f)
+                            val twinkle = (0.24f + 0.44f * abs(sin(phase * 1.55f + i * 1.3f))).coerceIn(0.16f, 0.68f)
                             drawCircle(
                                 color = if (i % 3 == 0) Color(0xFFB39DDB).copy(alpha = twinkle)
                                 else Color(0xFFDCE6FF).copy(alpha = twinkle),
-                                radius = if (i % 5 == 0) 2.8f else 1.6f,
+                                radius = if (i % 5 == 0) 3.2f else 1.9f,
                                 center = Offset(((fx + drift + 1f) % 1f) * w, fy * h)
                             )
                         }
                     }
                     AodVisualStyle.NEBULA -> {
-                        val c1x = w * (0.32f + 0.08f * sin(phase * 0.22f))
-                        val c2x = w * (0.68f + 0.07f * sin(phase * 0.18f + 1.8f))
+                        val pulse = 0.90f + 0.14f * sin(phase * 1.35f)
+                        val c1x = w * (0.34f + 0.14f * sin(phase * 1.10f))
+                        val c2x = w * (0.66f + 0.13f * sin(phase * 1.25f + 1.8f))
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF7E57C2).copy(alpha = 0.28f), Color.Transparent),
-                                center = Offset(c1x, h * 0.60f),
-                                radius = w * 0.38f
+                                colors = listOf(Color(0xFF7E57C2).copy(alpha = 0.36f), Color.Transparent),
+                                center = Offset(c1x, h * 0.58f),
+                                radius = w * 0.36f * pulse
                             ),
-                            center = Offset(c1x, h * 0.60f),
-                            radius = w * 0.38f
+                            center = Offset(c1x, h * 0.58f),
+                            radius = w * 0.36f * pulse
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFFEC407A).copy(alpha = 0.20f), Color.Transparent),
-                                center = Offset(c2x, h * 0.52f),
-                                radius = w * 0.32f
+                                colors = listOf(Color(0xFFEC407A).copy(alpha = 0.28f), Color.Transparent),
+                                center = Offset(c2x, h * 0.50f),
+                                radius = w * 0.30f * pulse
                             ),
-                            center = Offset(c2x, h * 0.52f),
-                            radius = w * 0.32f
+                            center = Offset(c2x, h * 0.50f),
+                            radius = w * 0.30f * pulse
                         )
                     }
                     AodVisualStyle.WAVES -> {
                         val colors = listOf(
-                            Color(0xFF9575CD).copy(alpha = 0.34f),
-                            Color(0xFF64B5F6).copy(alpha = 0.26f),
-                            Color(0xFFF06292).copy(alpha = 0.20f)
+                            Color(0xFF9575CD).copy(alpha = 0.44f),
+                            Color(0xFF64B5F6).copy(alpha = 0.34f),
+                            Color(0xFFF06292).copy(alpha = 0.28f)
                         )
                         colors.forEachIndexed { idx, color ->
                             val path = Path()
-                            val amp = (12f + idx * 5f)
-                            val freq = (1.6f + idx * 0.45f)
-                            val baseY = h * (0.58f + idx * 0.10f)
+                            val amp = (14f + idx * 6f)
+                            val freq = (1.8f + idx * 0.45f)
+                            val baseY = h * (0.56f + idx * 0.10f)
                             path.moveTo(0f, baseY)
                             var x = 0f
                             while (x <= w) {
-                                val angle = (x / w) * 2f * PI.toFloat() * freq + phase * (0.65f + idx * 0.18f)
+                                val angle = (x / w) * 2f * PI.toFloat() * freq + phase * (1.85f + idx * 0.45f)
                                 path.lineTo(x, baseY + sin(angle) * amp)
                                 x += 12f
                             }
-                            drawPath(path = path, color = color, style = Stroke(width = 2.4f))
+                            drawPath(path = path, color = color, style = Stroke(width = 2.8f))
                         }
                     }
                     AodVisualStyle.EQUALIZER -> {
@@ -351,12 +354,12 @@ private fun AodAmbientScreen(
                         val gap = w / (bars * 2f)
                         val barW = gap * 0.9f
                         for (i in 0 until bars) {
-                            val amp = (0.20f + 0.65f * abs(sin(phase * 0.95f + i * 0.55f)))
-                            val barH = (h * 0.64f * amp).coerceAtLeast(8f)
+                            val amp = (0.18f + 0.74f * abs(sin(phase * (2.15f + (i % 4) * 0.22f) + i * 0.52f)))
+                            val barH = (h * 0.68f * amp).coerceAtLeast(10f)
                             val x = gap * 0.5f + i * (gap * 2f)
                             val tint = if (i % 2 == 0) Color(0xFFB39DDB) else Color(0xFFF48FB1)
                             drawRoundRect(
-                                color = tint.copy(alpha = 0.38f),
+                                color = tint.copy(alpha = 0.48f),
                                 topLeft = Offset(x, h - barH - 8f),
                                 size = Size(barW, barH),
                                 cornerRadius = CornerRadius(barW / 2f, barW / 2f)
@@ -365,17 +368,17 @@ private fun AodAmbientScreen(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = title,
-                color = Color(0xFFE0D7F5).copy(alpha = 0.56f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+                color = Color(0xFFF0EAFE).copy(alpha = 0.86f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (mode == AmbientVfxMode.LOCK_SCREEN) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -384,40 +387,42 @@ private fun AodAmbientScreen(
                         onClick = onTogglePlayPause,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF9C7CF4).copy(alpha = 0.35f), CircleShape)
+                            .background(Color(0xFF1B1726).copy(alpha = 0.78f))
+                            .border(1.dp, Color(0xFFB39DDB).copy(alpha = 0.58f), CircleShape)
                             .testTag("lock_screen_vfx_play_pause")
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "Pause playback" else "Resume playback",
-                            tint = Color(0xFFE0D7F5).copy(alpha = 0.68f),
-                            modifier = Modifier.size(22.dp)
+                            tint = Color(0xFFF4F0FF).copy(alpha = 0.92f),
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                     IconButton(
                         onClick = onNext,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .border(1.dp, Color(0xFF9C7CF4).copy(alpha = 0.35f), CircleShape)
+                            .background(Color(0xFF1B1726).copy(alpha = 0.78f))
+                            .border(1.dp, Color(0xFFB39DDB).copy(alpha = 0.58f), CircleShape)
                             .testTag("lock_screen_vfx_next")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = "Next track",
-                            tint = Color(0xFFE0D7F5).copy(alpha = 0.68f),
-                            modifier = Modifier.size(22.dp)
+                            tint = Color(0xFFF4F0FF).copy(alpha = 0.92f),
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
             Text(
                 text = if (mode == AmbientVfxMode.LOCK_SCREEN) {
-                    "$artist · ${style.label} · unlock normally or tap to hide"
+                    "$artist · ${style.label} · ${speed.label} · unlock or tap to hide"
                 } else {
-                    "$artist · ${style.label} · tap to dismiss"
+                    "$artist · ${style.label} · ${speed.label} · tap to dismiss"
                 },
-                color = Color(0xFFB8AED4).copy(alpha = 0.38f),
+                color = Color(0xFFD5CBEF).copy(alpha = 0.62f),
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

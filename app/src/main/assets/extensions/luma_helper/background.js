@@ -4,9 +4,14 @@
 // Runs in isolated extension context; never exposed to web pages.
 
 const DEFAULT_AD_DOMAINS = [
-  "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+  "doubleclick.net", "doubleclick.com", "googlesyndication.com", "googleadservices.com",
+  "googletagservices.com", "googleads.com", "googleadapis.com", "2mdn.net", "adservice.google.com",
+  "ads.youtube.com", "ad.youtube.com",
   "pagead2.googlesyndication.com", "tpc.googlesyndication.com", "googleads.g.doubleclick.net",
   "amazon-adsystem.com", "media.net", "adsrvr.org", "adform.net", "criteo.com", "criteo.net",
+  "innovid.com", "sizmek.com", "extremereach.com", "flashtalking.com", "c3metrics.com",
+  "exactag.com", "weborama.com", "nielsen.com", "comscore.com", "kantar.com", "dynata.com",
+  "doubleverify.com", "integralads.com", "moatads.com", "adsafeprotected.com",
   "gumgum.com", "seedtag.com", "kargo.com", "primis.tech", "anyclip.com", "ex.co", "vdo.ai",
   "brid.tv", "vi.ai", "carambo.la", "ezojs.com", "ezoic.net", "ezodn.com", "mediavine.com",
   "adthrive.com", "raptive.com", "pub.network", "snigelweb.com", "intergient.com", "setupad.com",
@@ -86,7 +91,9 @@ const DEFAULT_PATH_MARKERS = [
   "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
   "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
   "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid",
-  "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll"
+  "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll",
+  "googleadservices.com/pagead", "/pagead/", "/api/stats/ads",
+  "/youtubei/v1/player/ad_break", "/ptracking", "/pcs/activeview", "/get_midroll_info"
 ];
 
 const DEFAULT_QUERY_KEYS = [
@@ -119,11 +126,19 @@ const DEFAULT_VIDEO_AD_DOMAINS = [
   "a.magsrv.com", "s.magsrv.com", "s.pemsrv.com",
   "a.tsyndicate.com", "s.tsyndicate.com", "ads.tsyndicate.com", "vast.tsyndicate.com",
   "cdn.html-load.com", "go.dmsik.com", "faphouse4.com",
+  "ads.youtube.com", "ad.youtube.com", "doubleclick.com", "googletagservices.com",
+  "googleads.com", "googleadapis.com", "2mdn.net", "sizmek.com", "extremereach.com",
+  "c3metrics.com", "exactag.com", "weborama.com", "nielsen.com", "comscore.com",
+  "kantar.com", "dynata.com", "doubleverify.com", "integralads.com", "moatads.com",
+  "adsafeprotected.com",
   "ad.vdo.ai", "hbopenbid.pubmatic.com",
   "prebid.adnxs.com", "fastlane.rubiconproject.com"
 ];
 
 const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com"];
+const YOUTUBE_AD_HOST_RE = /(?:^|\.)(?:ads|ad)\.youtube\.com$/i;
+const YOUTUBE_AD_PATH_RE = /(\/pagead\/|\/api\/stats\/ads|\/youtubei\/v1\/player\/ad_break|\/ptracking|\/pcs\/activeview|\/get_midroll_info|[?&](?:adformat|oad|ad_type|ad_break)=)/i;
+const YOUTUBE_SHORTS_CONTENT_PATH_RE = /^\/(?:shorts(?:\/|$)|youtubei\/v1\/reel\/|youtubei\/v1\/comment\/)/i;
 const GOOGLE_ALLOWLIST = new Set(["www.google.com", "accounts.google.com", "www.gstatic.com"]);
 const PROTECTED_AUTH_PAY_CAPTCHA_DOMAINS = new Set([
   "accounts.google.com", "myaccount.google.com", "login.microsoftonline.com", "login.live.com",
@@ -261,8 +276,12 @@ function hostMatchesSet(host, domainSet) {
   return false;
 }
 
+function isYoutubeAdHost(host) {
+  return !!host && YOUTUBE_AD_HOST_RE.test(host);
+}
+
 function isYoutubeHost(host) {
-  if (!host) return false;
+  if (!host || isYoutubeAdHost(host)) return false;
   for (let i = 0; i < YOUTUBE_ROOTS.length; i++) {
     const r = YOUTUBE_ROOTS[i];
     if (host === r || host.endsWith("." + r)) return true;
@@ -298,7 +317,6 @@ function isRealDownloadFileRequest(details, reqHost) {
 function isAdBlockDisabledForPage(pageHost) {
   if (!adBlockGlobalEnabled) return true;
   if (!pageHost) return false;
-  if (isYoutubeHost(pageHost)) return true;
   if (GOOGLE_ALLOWLIST.has(pageHost)) return true;
   const canon = canonicalHost(pageHost);
   if (disabledSiteHosts.has(canon) || disabledSiteHosts.has(pageHost)) return true;
@@ -312,9 +330,9 @@ function isAdBlockDisabledForPage(pageHost) {
 }
 
 function isBlockedVideoAdRequest(url, host) {
-  if (!host || GOOGLE_ALLOWLIST.has(host) || isYoutubeHost(host)) return false;
-  if (hostMatchesSet(host, videoAdDomainSet)) return true;
-  if (VIDEO_AD_TAG_RE.test(url)) return true;
+  if (!host || GOOGLE_ALLOWLIST.has(host)) return false;
+  if (isYoutubeAdHost(host) || hostMatchesSet(host, videoAdDomainSet)) return true;
+  if (VIDEO_AD_TAG_RE.test(url) || YOUTUBE_AD_PATH_RE.test(url)) return true;
   return false;
 }
 
@@ -323,16 +341,16 @@ function isBlockedAdRequestUrl(url) {
   if (!host) return false;
   if (
     GOOGLE_ALLOWLIST.has(host) ||
-    isYoutubeHost(host) ||
     hostMatchesSet(host, CONSENT_CMP_DOMAINS) ||
     hostMatchesSet(host, PROTECTED_AUTH_PAY_CAPTCHA_DOMAINS)
   ) {
     return false;
   }
-  if (host.startsWith("adservice.google.")) return true;
+  if (isYoutubeAdHost(host) || host.startsWith("adservice.google.")) return true;
   if (hostMatchesSet(host, adDomainSet)) return true;
   if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host)) return true;
   if (isBlockedVideoAdRequest(url, host)) return true;
+  if (isYoutubeHost(host)) return false;
 
   const lower = url.toLowerCase();
   if (ROTATING_CLICK_PATH_RE.test(lower)) return true;
@@ -596,8 +614,19 @@ try {
             return { cancel: true };
           }
 
+          // Preserve real YouTube Shorts playback, reel feeds, and comments unless explicitly hitting ad hosts/paths.
+          if (reqHost && isYoutubeHost(reqHost) && !isYoutubeAdHost(reqHost)) {
+            let pathname = "";
+            try { pathname = new URL(details.url).pathname || ""; } catch (_) {}
+            if (YOUTUBE_SHORTS_CONTENT_PATH_RE.test(pathname) &&
+              !YOUTUBE_AD_PATH_RE.test(details.url) &&
+              !VIDEO_AD_TAG_RE.test(details.url)) {
+              return {};
+            }
+          }
+
           if (sameOrigin || (sameSite && isCompatType)) {
-            let hitPath = VIDEO_AD_TAG_RE.test(details.url) || ROTATING_CLICK_PATH_RE.test(lowerUrl);
+            let hitPath = VIDEO_AD_TAG_RE.test(details.url) || YOUTUBE_AD_PATH_RE.test(details.url) || ROTATING_CLICK_PATH_RE.test(lowerUrl);
             if (!hitPath) {
               const qPos = lowerUrl.indexOf("?");
               if (qPos !== -1 && BELOWVID_ATTR_QUERY_RE.test(lowerUrl.slice(qPos + 1))) {

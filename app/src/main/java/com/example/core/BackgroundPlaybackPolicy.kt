@@ -1,0 +1,211 @@
+package com.example.core
+
+/**
+ * Pure Kotlin policy for persistent supported background playback, task removal survival,
+ * network-drop recovery, battery optimization consent gating, and OEM battery guidance.
+ */
+enum class ManufacturerFamily(val displayName: String) {
+    SAMSUNG("Samsung"),
+    XIAOMI("Xiaomi / Redmi / POCO"),
+    OPPO("OPPO"),
+    REALME("Realme"),
+    VIVO("Vivo / iQOO"),
+    ONEPLUS("OnePlus"),
+    HUAWEI("Huawei / Honor"),
+    GOOGLE("Google Pixel"),
+    OTHER("Android")
+}
+
+data class BatteryGuidance(
+    val manufacturer: ManufacturerFamily,
+    val title: String,
+    val steps: List<String>,
+    val settingsHint: String
+)
+
+object BackgroundPlaybackPolicy {
+    const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
+
+    fun shouldKeepServiceAlive(
+        backgroundPlayEnabled: Boolean,
+        isMediaActive: Boolean,
+        isTransitioningTrack: Boolean,
+        userExplicitlyStopped: Boolean
+    ): Boolean {
+        if (userExplicitlyStopped) return false
+        if (!backgroundPlayEnabled && !isTransitioningTrack) return false
+        return isMediaActive || isTransitioningTrack
+    }
+
+    fun resolveStartStickyMode(
+        backgroundPlayEnabled: Boolean,
+        isMediaActive: Boolean,
+        isTransitioningTrack: Boolean,
+        userExplicitlyStopped: Boolean
+    ): Boolean {
+        return shouldKeepServiceAlive(
+            backgroundPlayEnabled = backgroundPlayEnabled,
+            isMediaActive = isMediaActive,
+            isTransitioningTrack = isTransitioningTrack,
+            userExplicitlyStopped = userExplicitlyStopped
+        )
+    }
+
+    fun shouldKeepNotificationOnTaskRemoved(
+        backgroundPlayEnabled: Boolean,
+        isMediaActive: Boolean,
+        isPlaying: Boolean,
+        userExplicitlyStopped: Boolean
+    ): Boolean {
+        return backgroundPlayEnabled &&
+            !userExplicitlyStopped &&
+            isMediaActive &&
+            isPlaying
+    }
+
+    fun shouldResumeAfterNetworkRestore(
+        backgroundPlayEnabled: Boolean,
+        isMediaActive: Boolean,
+        lostDuringPlayback: Boolean,
+        userExplicitlyPaused: Boolean,
+        userExplicitlyStopped: Boolean
+    ): Boolean {
+        return backgroundPlayEnabled &&
+            isMediaActive &&
+            lostDuringPlayback &&
+            !userExplicitlyPaused &&
+            !userExplicitlyStopped
+    }
+
+    fun shouldAcquireWakeLock(
+        backgroundPlayEnabled: Boolean,
+        isMediaActive: Boolean,
+        isPlaying: Boolean,
+        userExplicitlyStopped: Boolean
+    ): Boolean {
+        return backgroundPlayEnabled &&
+            !userExplicitlyStopped &&
+            isMediaActive &&
+            isPlaying
+    }
+
+    fun shouldOfferBatteryExemption(
+        backgroundPlayEnabled: Boolean,
+        isIgnoringOptimizations: Boolean,
+        userDismissedOrDeclined: Boolean = false
+    ): Boolean {
+        return backgroundPlayEnabled && !isIgnoringOptimizations && !userDismissedOrDeclined
+    }
+
+    fun detectManufacturer(rawManufacturer: String, rawBrand: String = ""): ManufacturerFamily {
+        val combined = "${rawManufacturer.trim()} ${rawBrand.trim()}".lowercase()
+        return when {
+            "samsung" in combined -> ManufacturerFamily.SAMSUNG
+            "xiaomi" in combined || "redmi" in combined || "poco" in combined -> ManufacturerFamily.XIAOMI
+            "oneplus" in combined -> ManufacturerFamily.ONEPLUS
+            "realme" in combined -> ManufacturerFamily.REALME
+            "oppo" in combined -> ManufacturerFamily.OPPO
+            "vivo" in combined || "iqoo" in combined -> ManufacturerFamily.VIVO
+            "huawei" in combined || "honor" in combined -> ManufacturerFamily.HUAWEI
+            "google" in combined || "pixel" in combined -> ManufacturerFamily.GOOGLE
+            else -> ManufacturerFamily.OTHER
+        }
+    }
+
+    fun buildManufacturerGuidance(
+        rawManufacturer: String,
+        rawBrand: String = ""
+    ): BatteryGuidance {
+        val family = detectManufacturer(rawManufacturer, rawBrand)
+        return when (family) {
+            ManufacturerFamily.SAMSUNG -> BatteryGuidance(
+                manufacturer = family,
+                title = "Samsung battery settings",
+                steps = listOf(
+                    "Open App info -> Battery and select Unrestricted.",
+                    "Open Settings -> Battery -> Background usage limits -> Never sleeping apps and add LumaBrowser.",
+                    "Turn off Put unused apps to sleep for LumaBrowser so screen-off playback keeps running."
+                ),
+                settingsHint = "Some One UI versions pause apps left in Deep sleeping apps even with a media notification."
+            )
+            ManufacturerFamily.XIAOMI -> BatteryGuidance(
+                manufacturer = family,
+                title = "Xiaomi / Redmi / POCO battery settings",
+                steps = listOf(
+                    "Open App info -> Battery saver and choose No restrictions.",
+                    "Enable Autostart in App info if shown on your MIUI or HyperOS version.",
+                    "Lock LumaBrowser in Recents (press and hold -> Lock) if your device closes background media."
+                ),
+                settingsHint = "HyperOS and MIUI aggressively close background tabs when Battery saver is set to Smart."
+            )
+            ManufacturerFamily.OPPO -> BatteryGuidance(
+                manufacturer = family,
+                title = "OPPO battery settings",
+                steps = listOf(
+                    "Open App info -> Battery usage and enable Allow background activity.",
+                    "Disable Auto-launch restrictions for LumaBrowser if listed.",
+                    "Exclude LumaBrowser from Sleep standby optimization in Battery settings."
+                ),
+                settingsHint = "ColorOS may suspend background audio after the screen stays off for several minutes."
+            )
+            ManufacturerFamily.REALME -> BatteryGuidance(
+                manufacturer = family,
+                title = "Realme battery settings",
+                steps = listOf(
+                    "Open App info -> Battery usage and enable Allow background activity.",
+                    "Turn off Optimize battery use or select Don't optimize for LumaBrowser.",
+                    "Disable Sleep standby optimization if playback stops overnight."
+                ),
+                settingsHint = "Realme UI can stop background services unless Allow background activity is enabled."
+            )
+            ManufacturerFamily.VIVO -> BatteryGuidance(
+                manufacturer = family,
+                title = "Vivo / iQOO battery settings",
+                steps = listOf(
+                    "Open App info -> Battery and select Unrestricted.",
+                    "Enable Allow high background power consumption in Settings -> Battery -> Background power consumption management.",
+                    "Allow Autostart if available on your FuntouchOS version."
+                ),
+                settingsHint = "FuntouchOS restricts background playback by default unless Unrestricted is chosen."
+            )
+            ManufacturerFamily.ONEPLUS -> BatteryGuidance(
+                manufacturer = family,
+                title = "OnePlus battery settings",
+                steps = listOf(
+                    "Open App info -> Battery usage and enable Allow background activity.",
+                    "Set Battery optimization to Don't optimize.",
+                    "Turn off Adaptive sleep or Sleep standby optimization if playback stops when locked."
+                ),
+                settingsHint = "OxygenOS shares power management behavior with ColorOS on newer Android releases."
+            )
+            ManufacturerFamily.HUAWEI -> BatteryGuidance(
+                manufacturer = family,
+                title = "Huawei / Honor battery settings",
+                steps = listOf(
+                    "Open App info -> Battery -> App launch.",
+                    "Turn off Manage automatically for LumaBrowser.",
+                    "Enable Auto-launch, Secondary launch, and Run in background."
+                ),
+                settingsHint = "EMUI requires manual App launch permission to keep foreground media alive."
+            )
+            ManufacturerFamily.GOOGLE -> BatteryGuidance(
+                manufacturer = family,
+                title = "Google Pixel battery settings",
+                steps = listOf(
+                    "Open App info -> App battery usage and select Unrestricted.",
+                    "Keep Background playback enabled in LumaBrowser Media settings."
+                ),
+                settingsHint = "Unrestricted prevents Doze from pausing audio during long screen-off sessions."
+            )
+            ManufacturerFamily.OTHER -> BatteryGuidance(
+                manufacturer = family,
+                title = "Android battery settings",
+                steps = listOf(
+                    "Open App info -> Battery and select Unrestricted or Don't optimize.",
+                    "Keep LumaBrowser excluded from sleeping apps or aggressive task cleaners."
+                ),
+                settingsHint = "Exact menu names vary by device maker and Android version."
+            )
+        }
+    }
+}

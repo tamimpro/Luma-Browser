@@ -18,8 +18,14 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
@@ -30,6 +36,7 @@ import com.example.core.AodVisualPolicy
 import com.example.core.AudioFocusActionType
 import com.example.core.AudioFocusSignal
 import com.example.core.AudioSessionStateMachine
+import com.example.core.BackgroundPlaybackPolicy
 import com.example.core.SafeUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +81,10 @@ object MediaPlaybackBridge {
 
     @Volatile
     var isTransitioningTrack: Boolean = false
+    @Volatile
+    var isServiceRunning: Boolean = false
+    @Volatile
+    var userExplicitlyStopped: Boolean = false
 
     fun canUseFullScreenIntent(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
@@ -89,19 +100,34 @@ object MediaPlaybackBridge {
 
     fun startOrUpdateService(context: Context, info: ActiveMediaInfo) {
         _mediaInfo.value = info
+        if (info.isPlaying) {
+            userExplicitlyStopped = false
+        }
         SafeUtils.safeRun("MediaPlaybackBridge") {
             val intent = Intent(context, MediaPlaybackService::class.java).apply {
                 action = MediaPlaybackService.ACTION_UPDATE
             }
             if (info.isActive) {
-                ContextCompat.startForegroundService(context, intent)
+                if (isServiceRunning) {
+                    val started = SafeUtils.safeCall("MediaPlaybackBridge", false) {
+                        context.startService(intent) != null
+                    }
+                    if (!started) {
+                        ContextCompat.startForegroundService(context, intent)
+                    }
+                } else {
+                    ContextCompat.startForegroundService(context, intent)
+                }
             } else {
+                isServiceRunning = false
                 context.stopService(Intent(context, MediaPlaybackService::class.java))
             }
         }
     }
 
     fun stopService(context: Context) {
+        userExplicitlyStopped = true
+        isServiceRunning = false
         _mediaInfo.value = ActiveMediaInfo()
         SafeUtils.safeRun("MediaPlaybackBridge") {
             context.stopService(Intent(context, MediaPlaybackService::class.java))
@@ -123,15 +149,66 @@ class MediaPlaybackService : Service() {
 
     private var mediaSession: MediaSession? = null
     private var audioManager: AudioManager? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var focusRequest: AudioFocusRequest? = null
     private val focusStateMachine = AudioSessionStateMachine()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var hasAudioFocus = false
+    private var isForeground = false
+    private var userExplicitlyPaused = false
+    private var needsResumeAfterNetwork = false
+    private var savedNetworkPositionMs = 0L
     private var noisyReceiverRegistered = false
     private var screenReceiverRegistered = false
+    private var networkCallbackRegistered = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) {
+            val info = MediaPlaybackBridge.mediaInfo.value
+            if (MediaPlaybackBridge.backgroundPlayEnabled &&
+                info.isActive &&
+                info.isPlaying &&
+                !userExplicitlyPaused &&
+                !MediaPlaybackBridge.userExplicitlyStopped
+            ) {
+                needsResumeAfterNetwork = true
+                savedNetworkPositionMs = info.positionMs.coerceAtLeast(0L)
+            }
+        }
+
+        override fun onAvailable(network: Network) {
+            if (!needsResumeAfterNetwork) return
+            val info = MediaPlaybackBridge.mediaInfo.value
+            val shouldResume = BackgroundPlaybackPolicy.shouldResumeAfterNetworkRestore(
+                backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+                isMediaActive = info.isActive,
+                lostDuringPlayback = needsResumeAfterNetwork,
+                userExplicitlyPaused = userExplicitlyPaused,
+                userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped
+            )
+            needsResumeAfterNetwork = false
+            if (!shouldResume) return
+            val posMs = savedNetworkPositionMs
+            mainHandler.post {
+                SafeUtils.safeRun("MediaService") {
+                    requestAudioFocus()
+                    val recover = MediaPlaybackBridge.onRecoverAudioCommand
+                    if (recover != null) {
+                        recover.invoke(posMs, true)
+                    } else {
+                        MediaPlaybackBridge.onPlayCommand?.invoke()
+                    }
+                }
+            }
+        }
+    }
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                userExplicitlyPaused = true
+                releaseWakeLock()
                 SafeUtils.safeRun("MediaService") {
                     MediaPlaybackBridge.onPauseCommand?.invoke()
                 }
@@ -196,9 +273,17 @@ class MediaPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        MediaPlaybackBridge.isServiceRunning = true
         createNotificationChannel()
         audioManager = getSystemService(AudioManager::class.java)
+        connectivityManager = getSystemService(ConnectivityManager::class.java)
         AudioOutputController.ensureInitialized(this)
+        SafeUtils.safeRun("MediaService") {
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "luma:media_playback")?.apply {
+                setReferenceCounted(false)
+            }
+        }
         if (!noisyReceiverRegistered) {
             SafeUtils.safeRun("MediaService") {
                 ContextCompat.registerReceiver(
@@ -222,18 +307,35 @@ class MediaPlaybackService : Service() {
                 screenReceiverRegistered = true
             }
         }
+        if (!networkCallbackRegistered) {
+            SafeUtils.safeRun("MediaService") {
+                val cm = connectivityManager ?: return@safeRun
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, networkCallback)
+                networkCallbackRegistered = true
+            }
+        }
         mediaSession = MediaSession(this, "LumaMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
+                    userExplicitlyPaused = false
+                    MediaPlaybackBridge.userExplicitlyStopped = false
                     requestAudioFocus()
+                    syncWakeLock(MediaPlaybackBridge.mediaInfo.value.copy(isPlaying = true, isActive = true))
                     SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPlayCommand?.invoke() }
                 }
 
                 override fun onPause() {
+                    userExplicitlyPaused = true
+                    releaseWakeLock()
                     SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
                 }
 
                 override fun onSkipToNext() {
+                    userExplicitlyPaused = false
+                    MediaPlaybackBridge.userExplicitlyStopped = false
                     SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
                 }
 
@@ -244,10 +346,7 @@ class MediaPlaybackService : Service() {
                 }
 
                 override fun onStop() {
-                    abandonAudioFocus()
-                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onStopCommand?.invoke() }
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    stopPlaybackAndService(invokeBridgeStop = true)
                 }
 
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
@@ -290,40 +389,116 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Call startForeground immediately so Android 12+ never throws ForegroundServiceDidNotStartInTimeException.
+        val initialInfo = MediaPlaybackBridge.mediaInfo.value
+        if (!isForeground) {
+            updateSessionAndNotification(initialInfo)
+        }
+
         when (intent?.action) {
             ACTION_PLAY -> {
+                userExplicitlyPaused = false
+                MediaPlaybackBridge.userExplicitlyStopped = false
                 requestAudioFocus()
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPlayCommand?.invoke() }
             }
             ACTION_PAUSE -> {
+                userExplicitlyPaused = true
+                releaseWakeLock()
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
             }
             ACTION_NEXT -> {
+                userExplicitlyPaused = false
+                MediaPlaybackBridge.userExplicitlyStopped = false
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
             }
             ACTION_STOP -> {
-                abandonAudioFocus()
-                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onStopCommand?.invoke() }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopPlaybackAndService(invokeBridgeStop = true)
                 return START_NOT_STICKY
             }
         }
 
         val info = MediaPlaybackBridge.mediaInfo.value
-        if (!info.isActive && !MediaPlaybackBridge.isTransitioningTrack) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        if (!BackgroundPlaybackPolicy.shouldKeepServiceAlive(
+                backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+                isMediaActive = info.isActive,
+                isTransitioningTrack = MediaPlaybackBridge.isTransitioningTrack,
+                userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped
+            )
+        ) {
+            stopPlaybackAndService(invokeBridgeStop = false)
             return START_NOT_STICKY
         }
 
         if (info.isPlaying) {
+            userExplicitlyPaused = false
             AudioOutputController.resetRecoveryForPlayback()
             requestAudioFocus()
         }
-
+        syncWakeLock(info)
         updateSessionAndNotification(info)
-        return START_NOT_STICKY
+
+        val sticky = BackgroundPlaybackPolicy.resolveStartStickyMode(
+            backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+            isMediaActive = info.isActive,
+            isTransitioningTrack = MediaPlaybackBridge.isTransitioningTrack,
+            userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped
+        )
+        return if (sticky) START_STICKY else START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val info = MediaPlaybackBridge.mediaInfo.value
+        val keepAlive = BackgroundPlaybackPolicy.shouldKeepNotificationOnTaskRemoved(
+            backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+            isMediaActive = info.isActive,
+            isPlaying = info.isPlaying,
+            userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped
+        )
+        if (keepAlive) {
+            syncWakeLock(info)
+            updateSessionAndNotification(info)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun stopPlaybackAndService(invokeBridgeStop: Boolean) {
+        MediaPlaybackBridge.userExplicitlyStopped = true
+        MediaPlaybackBridge.isServiceRunning = false
+        userExplicitlyPaused = true
+        needsResumeAfterNetwork = false
+        releaseWakeLock()
+        abandonAudioFocus()
+        if (invokeBridgeStop) {
+            SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onStopCommand?.invoke() }
+        }
+        isForeground = false
+        SafeUtils.safeRun("MediaService") { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+    }
+
+    private fun syncWakeLock(info: ActiveMediaInfo) {
+        val shouldHold = BackgroundPlaybackPolicy.shouldAcquireWakeLock(
+            backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+            isMediaActive = info.isActive,
+            isPlaying = info.isPlaying,
+            userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped
+        )
+        if (shouldHold) {
+            SafeUtils.safeRun("MediaService") {
+                wakeLock?.acquire(BackgroundPlaybackPolicy.WAKE_LOCK_TIMEOUT_MS)
+            }
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        SafeUtils.safeRun("MediaService") {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
     }
 
     private fun updateSessionAndNotification(info: ActiveMediaInfo) {
@@ -366,6 +541,7 @@ class MediaPlaybackService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isForeground = true
         }
     }
 
@@ -458,9 +634,20 @@ class MediaPlaybackService : Service() {
                 .build()
             focusRequest = req
             val res = am.requestAudioFocus(req)
-            val granted = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            hasAudioFocus = granted
-            focusStateMachine.onFocusRequested(granted)
+            when (res) {
+                AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                    hasAudioFocus = true
+                    focusStateMachine.onFocusRequested(true)
+                }
+                AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                    hasAudioFocus = false
+                    focusStateMachine.onFocusDelayed(shouldResumeWhenGranted = !userExplicitlyPaused)
+                }
+                else -> {
+                    hasAudioFocus = false
+                    focusStateMachine.onFocusRequested(false)
+                }
+            }
         }
     }
 
@@ -488,6 +675,16 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        MediaPlaybackBridge.isServiceRunning = false
+        isForeground = false
+        releaseWakeLock()
+        mainHandler.removeCallbacksAndMessages(null)
+        if (networkCallbackRegistered) {
+            SafeUtils.safeRun("MediaService") {
+                connectivityManager?.unregisterNetworkCallback(networkCallback)
+            }
+            networkCallbackRegistered = false
+        }
         if (noisyReceiverRegistered) {
             SafeUtils.safeRun("MediaService") {
                 unregisterReceiver(becomingNoisyReceiver)

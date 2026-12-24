@@ -124,6 +124,11 @@ object WebAppPolicy {
     const val YOUTUBE_SCOPE = "https://m.youtube.com/"
     const val YOUTUBE_THEME_HEX = "#0F0F0F"
     const val YOUTUBE_BG_HEX = "#0F0F0F"
+    const val YOUTUBE_MUSIC_APP_ID = "luma_pwa_youtube_music"
+    const val YOUTUBE_MUSIC_START_URL = "https://music.youtube.com/"
+    const val YOUTUBE_MUSIC_SCOPE = "https://music.youtube.com/"
+    const val YOUTUBE_MUSIC_THEME_HEX = "#030303"
+    const val YOUTUBE_MUSIC_BG_HEX = "#030303"
     private const val MAX_REGISTRY_SIZE = 100
 
     private val AUTH_RETURN_HOSTS = setOf(
@@ -247,13 +252,24 @@ object WebAppPolicy {
         return ScopeNavigationDecision.OPEN_IN_BROWSER_TAB
     }
 
+    fun isYoutubeMusicHost(hostOrUrl: String): Boolean {
+        val lower = hostOrUrl.trim().lowercase(Locale.ROOT)
+        val host = if (lower.contains("://")) {
+            runCatching { URI(lower).host?.lowercase(Locale.ROOT)?.removeSuffix(".") }.getOrNull().orEmpty()
+        } else {
+            lower.substringBefore('/').substringBefore(':').removeSuffix(".")
+        }
+        return host == "music.youtube.com"
+    }
+
     fun isYoutubeAppHost(hostOrUrl: String): Boolean {
         val lower = hostOrUrl.trim().lowercase(Locale.ROOT)
         val host = if (lower.contains("://")) {
             runCatching { URI(lower).host?.lowercase(Locale.ROOT)?.removeSuffix(".") }.getOrNull().orEmpty()
         } else {
-            lower.removeSuffix(".")
+            lower.substringBefore('/').substringBefore(':').removeSuffix(".")
         }
+        if (host == "ads.youtube.com" || host == "ad.youtube.com") return false
         return host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
     }
 
@@ -279,6 +295,28 @@ object WebAppPolicy {
         )
     }
 
+    fun buildYouTubeMusicAppPreset(
+        name: String = "YouTube Music",
+        iconUrl: String = "",
+        iconFilePath: String = ""
+    ): InstalledWebApp {
+        return InstalledWebApp(
+            id = YOUTUBE_MUSIC_APP_ID,
+            name = sanitizeAppName(name, "YouTube Music"),
+            startUrl = YOUTUBE_MUSIC_START_URL,
+            scope = YOUTUBE_MUSIC_SCOPE,
+            displayMode = WebAppDisplayMode.STANDALONE,
+            themeColorHex = YOUTUBE_MUSIC_THEME_HEX,
+            backgroundColorHex = YOUTUBE_MUSIC_BG_HEX,
+            iconUrl = iconUrl,
+            iconFilePath = iconFilePath,
+            isMaskableIcon = true,
+            isInstallablePwa = true,
+            isYouTubeOptimized = true,
+            hasServiceWorker = true
+        )
+    }
+
     fun buildFromPage(
         pageUrl: String,
         pageTitle: String,
@@ -288,6 +326,13 @@ object WebAppPolicy {
         preferredIconFilePath: String = ""
     ): InstalledWebApp {
         val cleanPageUrl = UrlUtils.stripUserinfo(pageUrl.trim())
+        if (isYoutubeMusicHost(cleanPageUrl)) {
+            return buildYouTubeMusicAppPreset(
+                name = customName.ifBlank { "YouTube Music" },
+                iconUrl = preferredIconUrl.ifBlank { manifest?.let { resolveShortcutIconCandidate(it)?.src }.orEmpty() },
+                iconFilePath = preferredIconFilePath
+            )
+        }
         val isYt = isYoutubeAppHost(cleanPageUrl)
         if (isYt) {
             return buildYouTubeAppPreset(

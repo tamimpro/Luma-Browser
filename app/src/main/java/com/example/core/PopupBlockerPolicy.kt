@@ -132,9 +132,16 @@ object PopupBlockerPolicy {
     val blockedAdAndPopunderDomains: Set<String> = linkedSetOf(
         // Major ad exchanges & ad click redirectors
         "doubleclick.net",
+        "doubleclick.com",
         "googlesyndication.com",
         "googleadservices.com",
+        "googletagservices.com",
+        "googleads.com",
+        "googleadapis.com",
+        "2mdn.net",
         "adservice.google.com",
+        "ads.youtube.com",
+        "ad.youtube.com",
         "pagead2.googlesyndication.com",
         "tpc.googlesyndication.com",
         "googleads.g.doubleclick.net",
@@ -459,7 +466,23 @@ object PopupBlockerPolicy {
         "rmhfrtnd.com",
         "mnaspm.com",
         "bngpt.com",
-        "bidgear.com"
+        "bidgear.com",
+        // Measurement, verification, video ad serving & viewability domains (1.1.30)
+        "innovid.com",
+        "sizmek.com",
+        "extremereach.com",
+        "flashtalking.com",
+        "c3metrics.com",
+        "exactag.com",
+        "weborama.com",
+        "nielsen.com",
+        "comscore.com",
+        "kantar.com",
+        "dynata.com",
+        "doubleverify.com",
+        "integralads.com",
+        "moatads.com",
+        "adsafeprotected.com"
     )
 
     private val trustedAuthAndPaymentDomains: Set<String> = setOf(
@@ -609,7 +632,14 @@ object PopupBlockerPolicy {
         "/vast.xml",
         "/vmap.xml",
         "/preroll",
-        "/midroll"
+        "/midroll",
+        "googleadservices.com/pagead",
+        "/pagead/",
+        "/api/stats/ads",
+        "/youtubei/v1/player/ad_break",
+        "/ptracking",
+        "/pcs/activeview",
+        "/get_midroll_info"
     )
 
     val popupAdQueryKeys: Set<String> = linkedSetOf(
@@ -671,11 +701,31 @@ object PopupBlockerPolicy {
         "vast.tsyndicate.com",
         "cdn.html-load.com",
         "go.dmsik.com",
-        "faphouse4.com"
+        "faphouse4.com",
+        "ads.youtube.com",
+        "ad.youtube.com",
+        "doubleclick.com",
+        "googletagservices.com",
+        "googleads.com",
+        "googleadapis.com",
+        "2mdn.net",
+        "sizmek.com",
+        "extremereach.com",
+        "c3metrics.com",
+        "exactag.com",
+        "weborama.com",
+        "nielsen.com",
+        "comscore.com",
+        "kantar.com",
+        "dynata.com",
+        "doubleverify.com",
+        "integralads.com",
+        "moatads.com",
+        "adsafeprotected.com"
     )
 
     private val videoAdTagPathRegex = Regex(
-        """(/(?:ima3\.js|vast(?:\.xml|\.php|/|$)|vmap(?:\.xml|/|$)|vpaid|preroll|midroll|postroll|adtag|gampad/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)""",
+        """(/(?:ima3\.js|vast(?:\.xml|\.php|/|$)|vmap(?:\.xml|/|$)|vpaid|preroll|midroll|postroll|adtag|gampad/ads|get_midroll_info|pagead/|api/stats/ads|youtubei/v1/player/ad_break|ptracking|pcs/activeview)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req|adformat|oad|ad_break)=)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -812,16 +862,19 @@ object PopupBlockerPolicy {
         if (!UrlUtils.isHttpOrHttps(url)) return false
         val host = GoogleDomainPolicy.normalizeHost(url)
         if (host.isBlank()) return false
+        if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(host)) return false
+        if (GoogleDomainPolicy.isYoutubeAdHost(host) || blockedVideoAdDomains.any { hostMatches(host, it) }) {
+            return true
+        }
+        if (videoAdTagPathRegex.containsMatchIn(url)) return true
         if (GoogleDomainPolicy.isYoutubeHost(host) || host == "googlevideo.com" || host.endsWith(".googlevideo.com")) {
             return false
         }
-        if (GoogleDomainPolicy.isGoogleServiceAllowlistedHost(host)) return false
         // Never block real media segments, manifests, or byte-range streaming URLs
-        if (mediaPassthroughRegex.containsMatchIn(url) && blockedVideoAdDomains.none { hostMatches(host, it) }) {
+        if (mediaPassthroughRegex.containsMatchIn(url)) {
             return false
         }
-        if (blockedVideoAdDomains.any { hostMatches(host, it) }) return true
-        return videoAdTagPathRegex.containsMatchIn(url)
+        return false
     }
 
     fun isAllowedConsentPlatformHost(urlOrHost: String): Boolean {

@@ -6,7 +6,12 @@
   try {
     var adBlockEnabled = true;
     var adDomainSet = new Set([
-      "doubleclick.net", "googlesyndication.com", "googleadservices.com", "popads.net",
+      "doubleclick.net", "doubleclick.com", "googlesyndication.com", "googleadservices.com",
+      "googletagservices.com", "googleads.com", "googleadapis.com", "2mdn.net", "adservice.google.com",
+      "ads.youtube.com", "ad.youtube.com", "adform.net", "innovid.com", "sizmek.com",
+      "extremereach.com", "flashtalking.com", "c3metrics.com", "exactag.com", "weborama.com",
+      "nielsen.com", "comscore.com", "kantar.com", "dynata.com", "doubleverify.com",
+      "integralads.com", "moatads.com", "adsafeprotected.com", "popads.net",
       "popcash.net", "propellerads.com", "monetag.com", "exoclick.com", "exosrv.com",
       "realsrv.com", "adsterra.com", "highcpmrevenuegate.com", "effectivegatecpm.com",
       "profitablegatecpm.com", "topcreativeformat.com", "highperformanceformat.com",
@@ -55,7 +60,9 @@
       "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
       "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
       "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid",
-      "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll"
+      "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll",
+      "googleadservices.com/pagead", "/pagead/", "/api/stats/ads",
+      "/youtubei/v1/player/ad_break", "/ptracking", "/pcs/activeview", "/get_midroll_info"
     ];
     var ROTATING_PXL_HOST_RE = /^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$/i;
     var HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;
@@ -79,7 +86,12 @@
       "adserver.juicyads.com", "ads.trafficjunky.net", "ads.stickyadstv.com",
       "s.adtng.com", "a.adtng.com", "pt.adtng.com", "a.magsrv.com", "s.magsrv.com",
       "s.pemsrv.com", "a.tsyndicate.com", "s.tsyndicate.com", "ads.tsyndicate.com",
-      "vast.tsyndicate.com", "cdn.html-load.com", "go.dmsik.com", "faphouse4.com"
+      "vast.tsyndicate.com", "cdn.html-load.com", "go.dmsik.com", "faphouse4.com",
+      "ads.youtube.com", "ad.youtube.com", "doubleclick.com", "googletagservices.com",
+      "googleads.com", "googleadapis.com", "2mdn.net", "sizmek.com", "extremereach.com",
+      "c3metrics.com", "exactag.com", "weborama.com", "nielsen.com", "comscore.com",
+      "kantar.com", "dynata.com", "doubleverify.com", "integralads.com", "moatads.com",
+      "adsafeprotected.com"
     ]);
     var hiddenNodes = new WeakSet();
     var siteRememberedAdDomains = new Set();

@@ -4,6 +4,15 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
+enum class AodAnimationSpeed(
+    val id: String,
+    val label: String,
+    val phaseStepMultiplier: Float
+) {
+    MEDIUM("medium", "Medium", 1.45f),
+    FAST("fast", "Fast", 2.35f)
+}
+
 enum class AodVisualStyle(val id: String, val label: String) {
     STARS("stars", "Starfield"),
     NEBULA("nebula", "Nebula Drift"),
@@ -22,8 +31,9 @@ enum class AmbientVfxMode(val id: String) {
 }
 
 /**
- * Pure policy for YouTube screen-off AOD-style and lock-screen ambient visuals:
- * - Very low brightness, battery-respectful, burn-in-safe slow pixel drift.
+ * Pure policy for YouTube and YouTube Music screen-off AOD-style and lock-screen ambient visuals:
+ * - Very low OLED brightness, battery-sensible frame pacing (20 fps), burn-in-safe pixel shift.
+ * - Fast and medium animation speeds only (no slow ambient drift styles).
  * - Never bypasses Android keyguard security, never turns the screen on by itself, and
  *   degrades gracefully to the standard media notification when OS/OEM limits apply.
  */
@@ -32,6 +42,19 @@ object AodVisualPolicy {
     const val MIN_DIM_BRIGHTNESS = 0.03f
     const val MAX_DIM_BRIGHTNESS = 0.10f
     const val MAX_BURN_IN_SHIFT_PX = 14f
+    const val FRAME_INTERVAL_MS = 50L
+    const val BASE_PHASE_STEP = 0.085f
+
+    fun speedForStyle(style: AodVisualStyle): AodAnimationSpeed = when (style) {
+        AodVisualStyle.STARS -> AodAnimationSpeed.MEDIUM
+        AodVisualStyle.NEBULA -> AodAnimationSpeed.MEDIUM
+        AodVisualStyle.WAVES -> AodAnimationSpeed.FAST
+        AodVisualStyle.EQUALIZER -> AodAnimationSpeed.FAST
+    }
+
+    fun resolveFrameIntervalMs(isPowerSaveActive: Boolean = false): Long {
+        return if (isPowerSaveActive) 66L else FRAME_INTERVAL_MS
+    }
 
     fun shouldShowAodVisual(
         settingEnabled: Boolean,

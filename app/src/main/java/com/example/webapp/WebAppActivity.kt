@@ -2,13 +2,17 @@ package com.example.webapp
 
 import android.app.ActivityManager
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Rational
@@ -71,11 +75,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
+import com.example.core.AmbientVfxMode
+import com.example.core.AodVisualPolicy
 import com.example.core.BrowserSettings
 import com.example.core.FullscreenOrientation
 import com.example.core.FullscreenStateMachine
@@ -92,6 +99,8 @@ import com.example.core.WebAppPolicy
 import com.example.data.SettingsStore
 import com.example.data.WebAppRegistry
 import com.example.engine.GeckoEngineManager
+import com.example.media.AodVisualActivity
+import com.example.media.MediaPlaybackBridge
 import com.example.ui.theme.LumaBrowserTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -103,6 +112,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
 
 /**
  * Standalone app-mode Activity for installed web apps and pinned Home screen shortcuts.
@@ -127,6 +137,8 @@ class WebAppActivity : ComponentActivity() {
     private var activeApp: InstalledWebApp? = null
     private var activeBitmap: Bitmap? = null
     private var geckoSession: GeckoSession? = null
+    private var activeMediaSession: MediaSession? = null
+    private var screenOffReceiverRegistered = false
     private var currentUrl: String = ""
     private var canGoBack: Boolean = false
     private var isFullscreen: Boolean = false
@@ -135,6 +147,33 @@ class WebAppActivity : ComponentActivity() {
     private var showSplash = mutableStateOf(true)
     private var isInPip = mutableStateOf(false)
     private var currentSettings = BrowserSettings()
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+            val app = activeApp ?: return
+            val media = MediaPlaybackBridge.mediaInfo.value
+            val isThisAppMedia = media.tabId == app.id
+            val isYtOrMusic = app.isYouTubeOptimized ||
+                GoogleDomainPolicy.isYoutubeHost(currentUrl.ifBlank { app.startUrl })
+            if (!isThisAppMedia || !isYtOrMusic) return
+            val pm = getSystemService(PowerManager::class.java)
+            val shouldShowAod = AodVisualPolicy.shouldShowAodVisual(
+                settingEnabled = currentSettings.aodAudioVisualEnabled,
+                isPlaying = media.isPlaying,
+                isYoutubeActive = isYtOrMusic,
+                isScreenOffOrLocked = true,
+                isPowerSaveActive = pm?.isPowerSaveMode == true
+            )
+            if (shouldShowAod) {
+                AodVisualActivity.launchIfAllowed(
+                    context = this@WebAppActivity,
+                    mode = AmbientVfxMode.AOD,
+                    settingEnabled = currentSettings.aodAudioVisualEnabled
+                )
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -156,12 +195,26 @@ class WebAppActivity : ComponentActivity() {
         applyTaskDescription(resolved, iconBmp)
         applySystemBarAppearance(resolved)
         installVideoAspectListener()
+        if (!screenOffReceiverRegistered) {
+            SafeUtils.safeRun("WebAppActivity") {
+                ContextCompat.registerReceiver(
+                    this,
+                    screenOffReceiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                screenOffReceiverRegistered = true
+            }
+        }
 
         lifecycleScope.launch {
             val loadedSettings = runCatching {
                 SettingsStore(applicationContext).settingsFlow.first()
             }.getOrDefault(BrowserSettings())
             currentSettings = loadedSettings
+            MediaPlaybackBridge.backgroundPlayEnabled = loadedSettings.backgroundPlayEnabled
+            MediaPlaybackBridge.aodVfxEnabled = loadedSettings.aodAudioVisualEnabled
+            MediaPlaybackBridge.lockScreenVfxEnabled = loadedSettings.lockScreenVfxEnabled
             ensureSessionReady(resolved, loadedSettings)
             setContent {
                 LumaBrowserTheme(themeMode = loadedSettings.themeMode, isPrivateMode = false) {
@@ -277,6 +330,10 @@ class WebAppActivity : ComponentActivity() {
     override fun onDestroy() {
         stopOrientationWatchdog()
         disablePortraitHoldListener()
+        if (screenOffReceiverRegistered) {
+            SafeUtils.safeRun("WebAppActivity") { unregisterReceiver(screenOffReceiver) }
+            screenOffReceiverRegistered = false
+        }
         activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(false, it.startUrl) }
         if (GeckoEngineManager.onVideoStateListener === standaloneVideoStateListener) {
             GeckoEngineManager.onVideoStateListener = previousVideoStateListener
@@ -284,6 +341,11 @@ class WebAppActivity : ComponentActivity() {
         standaloneVideoStateListener = null
         previousVideoStateListener = null
         if (isFinishing) {
+            val appId = activeApp?.id
+            if (appId != null && MediaPlaybackBridge.mediaInfo.value.tabId == appId) {
+                MediaPlaybackBridge.stopService(applicationContext)
+            }
+            activeMediaSession = null
             val action = orientationController.forceReleaseToDefault("webapp_destroy")
             applyOrientationAction(action)
             SafeUtils.safeRun("WebAppActivity") {
@@ -419,12 +481,169 @@ class WebAppActivity : ComponentActivity() {
             }
         }
 
+        session.mediaSessionDelegate = createStandaloneMediaDelegate(app)
         session.open(runtime)
         session.loadUri(app.startUrl)
         geckoSession = session
         GeckoEngineManager.notifyStandaloneAppMode(true, app.startUrl)
         if (app.displayMode == WebAppDisplayMode.FULLSCREEN) {
             applyImmersiveMode(true)
+        }
+    }
+
+    private fun bindStandaloneMediaCommands(mediaSession: MediaSession) {
+        activeMediaSession = mediaSession
+        MediaPlaybackBridge.onPlayCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.play() } }
+        MediaPlaybackBridge.onPauseCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.pause() } }
+        MediaPlaybackBridge.onStopCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.stop() } }
+        MediaPlaybackBridge.onNextCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.nextTrack() } }
+        MediaPlaybackBridge.onSeekToCommand = { posSec ->
+            SafeUtils.safeRun("WebAppActivity") { mediaSession.seekTo(posSec.coerceAtLeast(0.0), true) }
+        }
+        MediaPlaybackBridge.onDuckCommand = { factor ->
+            SafeUtils.safeRun("WebAppActivity") {
+                GeckoEngineManager.sendVideoCommand("set_ducked", factor.coerceIn(0.05f, 1.0f).toDouble())
+            }
+        }
+        MediaPlaybackBridge.onUnduckCommand = {
+            SafeUtils.safeRun("WebAppActivity") {
+                GeckoEngineManager.sendVideoCommand("unduck", 1.0)
+            }
+        }
+        MediaPlaybackBridge.onRecoverAudioCommand = { positionMs, wasPlaying ->
+            SafeUtils.safeRun("WebAppActivity") {
+                val posSec = positionMs.coerceAtLeast(0L) / 1000.0
+                val sent = GeckoEngineManager.sendVideoCommand(
+                    command = "recover_video",
+                    value = posSec,
+                    wasPlaying = wasPlaying
+                )
+                if (!sent && wasPlaying) {
+                    mediaSession.play()
+                }
+            }
+        }
+    }
+
+    private fun createStandaloneMediaDelegate(app: InstalledWebApp): MediaSession.Delegate {
+        val ownerId = app.id
+        return object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    bindStandaloneMediaCommands(mediaSession)
+                    MediaPlaybackBridge.startOrUpdateService(
+                        applicationContext,
+                        MediaPlaybackBridge.mediaInfo.value.copy(
+                            tabId = ownerId,
+                            title = app.name,
+                            artist = app.name,
+                            artwork = activeBitmap,
+                            isActive = true,
+                            isPlaying = true
+                        )
+                    )
+                }
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == ownerId) {
+                        MediaPlaybackBridge.stopService(applicationContext)
+                    }
+                    if (activeMediaSession === mediaSession) activeMediaSession = null
+                }
+            }
+
+            override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    bindStandaloneMediaCommands(mediaSession)
+                    val title = meta.title?.takeIf { it.isNotBlank() } ?: app.name
+                    val artist = meta.artist?.takeIf { it.isNotBlank() } ?: app.name
+                    MediaPlaybackBridge.startOrUpdateService(
+                        applicationContext,
+                        MediaPlaybackBridge.mediaInfo.value.copy(
+                            tabId = ownerId,
+                            title = title,
+                            artist = artist,
+                            artwork = activeBitmap,
+                            isActive = true
+                        )
+                    )
+                }
+            }
+
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    bindStandaloneMediaCommands(mediaSession)
+                    MediaPlaybackBridge.startOrUpdateService(
+                        applicationContext,
+                        MediaPlaybackBridge.mediaInfo.value.copy(
+                            tabId = ownerId,
+                            isPlaying = true,
+                            isActive = true
+                        )
+                    )
+                }
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == ownerId) {
+                        bindStandaloneMediaCommands(mediaSession)
+                        MediaPlaybackBridge.startOrUpdateService(
+                            applicationContext,
+                            MediaPlaybackBridge.mediaInfo.value.copy(
+                                tabId = ownerId,
+                                isPlaying = false,
+                                isActive = true
+                            )
+                        )
+                    }
+                }
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == ownerId) {
+                        MediaPlaybackBridge.stopService(applicationContext)
+                    }
+                }
+            }
+
+            override fun onPositionState(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                state: MediaSession.PositionState
+            ) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId != ownerId) return@safeRun
+                    val dur = state.duration.takeIf { it.isFinite() && it > 0.0 }
+                    val pos = state.position.takeIf { it.isFinite() && it >= 0.0 }
+                    val rate = state.playbackRate.toFloat().takeIf { it.isFinite() && it > 0f }
+                    val cur = MediaPlaybackBridge.mediaInfo.value
+                    MediaPlaybackBridge.startOrUpdateService(
+                        applicationContext,
+                        cur.copy(
+                            positionMs = pos?.let { (it * 1000.0).toLong() } ?: cur.positionMs,
+                            durationMs = dur?.let { (it * 1000.0).toLong() } ?: cur.durationMs,
+                            playbackRate = rate ?: cur.playbackRate,
+                            canSeek = if (dur != null) dur > 0.0 else cur.canSeek
+                        )
+                    )
+                }
+            }
+
+            override fun onFeatures(session: GeckoSession, mediaSession: MediaSession, features: Long) {
+                SafeUtils.safeRun("WebAppActivity") {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId != ownerId) return@safeRun
+                    val canSeek = (features and MediaSession.Feature.SEEK_TO) != 0L
+                    val cur = MediaPlaybackBridge.mediaInfo.value
+                    MediaPlaybackBridge.startOrUpdateService(
+                        applicationContext,
+                        cur.copy(canSeek = canSeek || cur.durationMs > 0L)
+                    )
+                }
+            }
         }
     }
 

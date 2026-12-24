@@ -205,14 +205,42 @@ object GoogleDomainPolicy {
         "ytimg.com"
     )
 
+    private val youtubeAdHosts = setOf(
+        "ads.youtube.com",
+        "ad.youtube.com"
+    )
+
     private val adOrAnalyticsHosts = setOf(
         "doubleclick.net",
+        "doubleclick.com",
         "googlesyndication.com",
         "googleadservices.com",
+        "googletagservices.com",
+        "googleads.com",
+        "googleadapis.com",
+        "2mdn.net",
         "googletagmanager.com",
         "google-analytics.com",
         "adservice.google.com",
-        "pagead2.googlesyndication.com"
+        "pagead2.googlesyndication.com",
+        "ads.youtube.com",
+        "ad.youtube.com",
+        "adform.net",
+        "innovid.com",
+        "sizmek.com",
+        "extremereach.com",
+        "flashtalking.com",
+        "c3metrics.com",
+        "exactag.com",
+        "weborama.com",
+        "nielsen.com",
+        "comscore.com",
+        "kantar.com",
+        "dynata.com",
+        "doubleverify.com",
+        "integralads.com",
+        "moatads.com",
+        "adsafeprotected.com"
     )
 
     private val googleDohFallbackRegex =
@@ -237,9 +265,16 @@ object GoogleDomainPolicy {
         return host == root || host.endsWith(".$root")
     }
 
+    fun isYoutubeAdHost(urlOrHost: String): Boolean {
+        val host = normalizeHost(urlOrHost)
+        if (host.isEmpty()) return false
+        return youtubeAdHosts.any { hostMatches(host, it) }
+    }
+
     fun isYoutubeHost(urlOrHost: String): Boolean {
         val host = normalizeHost(urlOrHost)
         if (host.isEmpty()) return false
+        if (youtubeAdHosts.any { hostMatches(host, it) }) return false
         return youtubeHosts.any { hostMatches(host, it) }
     }
 

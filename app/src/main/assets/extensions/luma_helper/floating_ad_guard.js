@@ -16,7 +16,12 @@
   let isScrollingNow = false;
   let rememberedAdDomains = [];
   let adDomains = [
-    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+    "doubleclick.net", "doubleclick.com", "googlesyndication.com", "googleadservices.com",
+    "googletagservices.com", "googleads.com", "googleadapis.com", "2mdn.net", "adservice.google.com",
+    "ads.youtube.com", "ad.youtube.com", "adform.net", "innovid.com", "sizmek.com",
+    "extremereach.com", "flashtalking.com", "c3metrics.com", "exactag.com", "weborama.com",
+    "nielsen.com", "comscore.com", "kantar.com", "dynata.com", "doubleverify.com",
+    "integralads.com", "moatads.com", "adsafeprotected.com",
     "amazon-adsystem.com", "media.net", "criteo.com", "criteo.net", "gumgum.com", "seedtag.com",
     "kargo.com", "primis.tech", "anyclip.com", "ex.co", "vdo.ai", "brid.tv", "ezojs.com",
     "ezoic.net", "ezodn.com", "mediavine.com", "adthrive.com", "raptive.com", "pub.network",
@@ -65,7 +70,9 @@
     "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
     "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
     "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid",
-    "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll"
+    "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll",
+    "googleadservices.com/pagead", "/pagead/", "/api/stats/ads",
+    "/youtubei/v1/player/ad_break", "/ptracking", "/pcs/activeview", "/get_midroll_info"
   ];
   const ROTATING_PXL_HOST_RE = /^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$/i;
   const HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;

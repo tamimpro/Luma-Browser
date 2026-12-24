@@ -58,8 +58,32 @@
       return (
         "ytm-app-install-banner, ytm-smart-app-banner, .ytm-app-install-banner, " +
         ".mobile-topbar-header-open-app-button, ytm-upsell-dialog-renderer, " +
+        "ytmusic-upsell-dialog-renderer, ytmusic-mealbar-promo-renderer, " +
         "ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, " +
-        "ytm-companion-ad-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay " +
+        "ytm-companion-ad-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay, " +
+        "ytd-ad-slot-renderer, ytm-ad-slot-renderer, " +
+        "ytd-in-feed-ad-layout-renderer, ytm-in-feed-ad-layout-renderer, " +
+        "ytd-display-ad-renderer, ytm-display-ad-renderer, " +
+        "ytd-banner-promo-renderer, ytm-banner-promo-renderer, " +
+        "ytd-statement-banner-renderer, ytm-statement-banner-renderer, " +
+        "ytd-promoted-sparkles-web-renderer, ytd-promoted-sparkles-text-search-renderer, " +
+        "ytd-promoted-video-renderer, ytd-compact-promoted-item-renderer, ytm-compact-promoted-item-renderer, " +
+        "ytd-search-pyv-renderer, ytm-search-pyv-renderer, " +
+        "ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytm-action-companion-ad-renderer, " +
+        "ytd-video-masthead-ad-v3-renderer, ytm-video-masthead-ad-renderer, " +
+        "ytd-primetime-promo-renderer, ytd-brand-video-shelf-renderer, ytd-brand-video-singleton-renderer, " +
+        "ytd-engagement-panel-section-list-renderer[target-id='engagement-panel-ads'], " +
+        "ytm-engagement-panel-section-list-renderer[target-id='engagement-panel-ads'], " +
+        "ytd-reel-video-renderer[is-ad]:not([is-ad='false']), ytm-reel-video-renderer[is-ad]:not([is-ad='false']), " +
+        "ytd-reel-player-overlay-renderer[is-ad]:not([is-ad='false']), ytm-reel-player-overlay-renderer[is-ad]:not([is-ad='false']), " +
+        "ytm-reel-video-renderer:not([is-ad='false']):has(ytm-ad-badge-view-model:not([hidden]):not([aria-hidden='true'])), " +
+        "ytd-reel-video-renderer:not([is-ad='false']):has(ad-badge-view-model:not([hidden]):not([aria-hidden='true'])), " +
+        "ytm-reel-video-renderer:not([is-ad='false']) > ytm-promoted-sparkles-web-renderer:not([hidden]), " +
+        "ytd-reel-video-renderer:not([is-ad='false']) > ytd-promoted-sparkles-web-renderer:not([hidden]), " +
+        "#player-ads, #masthead-ad, .video-ads, .ytp-ad-module, " +
+        ".ytp-ad-player-overlay, .ytp-ad-player-overlay-instream-info, " +
+        ".ytp-ad-image-overlay, .ytp-ad-action-interstitial, " +
+        ".ytp-ad-preview-container, .ytp-ad-overlay-slot " +
         "{ display: none !important; }" +
         // Scoped strictly to standalone shortcut app mode: remove top-right Open App pill cleanly.
         "html[data-luma-standalone-yt='1'] ytm-open-app-button, " +
@@ -71,12 +95,14 @@
         "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer [aria-label='Open app' i], " +
         "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer [aria-label='Use app' i], " +
         "html[data-luma-standalone-yt='1'] ytm-mobile-topbar-renderer [aria-label='Get app' i], " +
+        "html[data-luma-standalone-yt='1'] ytmusic-nav-bar [aria-label='Open app' i], " +
+        "html[data-luma-standalone-yt='1'] ytmusic-mobile-topbar-renderer [aria-label='Open app' i], " +
         "html[data-luma-standalone-yt='1'] [data-luma-open-app-hidden='1'] " +
         "{ display: none !important; width: 0 !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; pointer-events: none !important; }" +
-        // Cosmetic YouTube Premium header logo (desktop & mobile) - pure CSS, preserves
+        // Cosmetic YouTube Premium header logo (desktop, mobile & YouTube Music) - pure CSS, preserves
         // exact element dimensions, hitbox, href, country code, and home-tap behavior.
         ":root { --luma-yt-premium-logo: " + PREMIUM_SVG_LIGHT + "; }" +
-        "html[dark], ytd-app[dark], body[dark], html.dark-theme, ytm-app[dark], " +
+        "html[dark], ytd-app[dark], body[dark], html.dark-theme, ytm-app[dark], ytmusic-app, " +
         "ytm-mobile-topbar-renderer[data-mode='watch'], [data-theme='dark'] " +
         "{ --luma-yt-premium-logo: " + PREMIUM_SVG_DARK + "; }" +
         "@media (prefers-color-scheme: dark) { " +
@@ -115,6 +141,31 @@
         "ytm-home-logo a yt-icon, ytm-home-logo button yt-icon, " +
         "ytm-home-logo a .yt-icon-shape, ytm-home-logo button .yt-icon-shape, " +
         "ytm-home-logo .mobile-topbar-header-endpoint .yt-icon-shape { " +
+        "opacity: 0 !important; pointer-events: none !important; " +
+        "}" +
+        // YouTube Music cosmetic Premium wordmark swap (preserves home-tap hitbox and dark theme)
+        "ytmusic-nav-bar .left-content a[href='/'], " +
+        "ytmusic-nav-bar a.yt-simple-endpoint.logo, " +
+        "ytmusic-nav-bar .logo.ytmusic-nav-bar, " +
+        "ytmusic-mobile-topbar-renderer a[href='/'] { " +
+        "background-image: " + PREMIUM_SVG_DARK + " !important; " +
+        "background-repeat: no-repeat !important; " +
+        "background-position: left center !important; " +
+        "background-size: auto 22px !important; " +
+        "min-width: 122px !important; " +
+        "min-height: 24px !important; " +
+        "display: inline-flex !important; " +
+        "align-items: center !important; " +
+        "box-sizing: border-box !important; " +
+        "}" +
+        "ytmusic-nav-bar .left-content a[href='/'] img, " +
+        "ytmusic-nav-bar .left-content a[href='/'] svg, " +
+        "ytmusic-nav-bar a.yt-simple-endpoint.logo img, " +
+        "ytmusic-nav-bar a.yt-simple-endpoint.logo svg, " +
+        "ytmusic-nav-bar .logo.ytmusic-nav-bar img, " +
+        "ytmusic-nav-bar .logo.ytmusic-nav-bar svg, " +
+        "ytmusic-mobile-topbar-renderer a[href='/'] img, " +
+        "ytmusic-mobile-topbar-renderer a[href='/'] svg { " +
         "opacity: 0 !important; pointer-events: none !important; " +
         "}"
       );
@@ -196,9 +247,20 @@
     }
     window.addEventListener("DOMContentLoaded", initListeners, { once: true });
     window.addEventListener("pageshow", initListeners, { passive: true });
+    function isShortsPage() {
+      try {
+        var path = String(window.location.pathname || "");
+        return /^\/shorts(\/|$)/i.test(path);
+      } catch (_) {
+        return false;
+      }
+    }
+
     window.addEventListener("yt-navigate-finish", function () {
       var nextUrl = window.location.href || "";
-      if (crossfadeNavTriggeredForUrl && nextUrl.indexOf("watch") !== -1 && nextUrl !== crossfadeSourceUrl) {
+      if (isShortsPage()) {
+        resetCrossfade("shorts_page");
+      } else if (crossfadeNavTriggeredForUrl && nextUrl.indexOf("watch") !== -1 && nextUrl !== crossfadeSourceUrl) {
         crossfadeFadeInActive = crossfadeEnabled && backgroundPlayEnabled;
         crossfadePhase = crossfadeFadeInActive ? "FADING_IN" : "IDLE";
         crossfadeNavTriggeredForUrl = "";
@@ -317,7 +379,7 @@
     function hideOpenAppButtonsInTopbar() {
       if (!standaloneAppMode) return;
       try {
-        var topbars = doc.querySelectorAll("ytm-mobile-topbar-renderer, header");
+        var topbars = doc.querySelectorAll("ytm-mobile-topbar-renderer, ytmusic-nav-bar, ytmusic-mobile-topbar-renderer, header");
         for (var t = 0; t < topbars.length; t++) {
           var bar = topbars[t];
           var controls = bar.querySelectorAll("a, button, ytm-open-app-button, ytm-button-renderer, yt-button-view-model");
@@ -520,8 +582,10 @@
     }
 
     function discoverNextVideo() {
+      if (isShortsPage()) return null;
       var currentUrl = window.location.href || "";
       var selectors = [
+        "ytmusic-player-bar .next-button",
         "a.ytp-next-button[href*='/watch']",
         "ytm-autonav-bar a[href*='/watch']",
         "ytm-watch-next-secondary-results-renderer ytm-compact-video-renderer a[href*='/watch']",
@@ -615,6 +679,10 @@
 
     function handleCrossfadeTick(video) {
       if (!video) return;
+      if (isShortsPage()) {
+        restoreVolume(video);
+        return;
+      }
       if (!backgroundPlayEnabled || !crossfadeEnabled) {
         resetCrossfade("disabled");
         return;
@@ -693,10 +761,89 @@
       }
     }
 
+    // Event-driven in-player and Shorts ad skipper (no polling loops or observers).
+    var adSavedMediaState = new WeakMap();
+    var SKIP_BUTTON_SEL = ".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, [class*='skip-ad-button']";
+
+    function isProvableAdPlaying(video) {
+      if (!video || !video.closest) return false;
+      try {
+        var reel = video.closest("ytm-reel-video-renderer, ytd-reel-video-renderer");
+        if (reel) {
+          var isAdAttr = reel.getAttribute("is-ad");
+          if (isAdAttr === "false") return false;
+          if (reel.hasAttribute("is-ad")) return true;
+          var badges = reel.querySelectorAll("ytm-ad-badge-view-model, ad-badge-view-model, ytm-promoted-sparkles-web-renderer");
+          for (var i = 0; i < badges.length; i++) {
+            if (isElementVisible(badges[i])) return true;
+          }
+          return false;
+        }
+        if (video.closest(".html5-video-player.ad-showing, .html5-video-player.ad-interrupting, .ad-showing, .ad-interrupting")) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function restoreAdSavedState(video) {
+      if (!video || !adSavedMediaState.has(video)) return;
+      var saved = adSavedMediaState.get(video);
+      adSavedMediaState.delete(video);
+      try {
+        video.muted = saved.muted;
+        if (Math.abs((video.playbackRate || 1) - saved.playbackRate) > 0.01) {
+          video.playbackRate = saved.playbackRate;
+        }
+      } catch (_) {}
+    }
+
+    function handlePotentialAdVideo(video) {
+      if (!video || video.tagName !== "VIDEO") return;
+      if (!isProvableAdPlaying(video)) {
+        restoreAdSavedState(video);
+        return;
+      }
+      try {
+        var playerRoot = video.closest(".html5-video-player, ytm-reel-video-renderer, ytd-reel-video-renderer") || doc;
+        var skipBtn = playerRoot.querySelector ? playerRoot.querySelector(SKIP_BUTTON_SEL) : null;
+        if (skipBtn && typeof skipBtn.click === "function") {
+          skipBtn.click();
+        }
+        if (!adSavedMediaState.has(video)) {
+          adSavedMediaState.set(video, {
+            muted: !!video.muted,
+            playbackRate: (Number.isFinite(video.playbackRate) && video.playbackRate > 0) ? video.playbackRate : 1
+          });
+        }
+        video.muted = true;
+        if (video.playbackRate < 8) {
+          video.playbackRate = 16;
+        }
+        if (Number.isFinite(video.duration) && video.duration > 0.3 && video.currentTime < video.duration - 0.15) {
+          video.currentTime = Math.max(0, video.duration - 0.05);
+        }
+      } catch (_) {}
+    }
+
+    function onCaptureMediaEvent(e) {
+      var target = e && e.target;
+      if (target && target.tagName === "VIDEO") {
+        handlePotentialAdVideo(target);
+      }
+    }
+    doc.addEventListener("play", onCaptureMediaEvent, true);
+    doc.addEventListener("playing", onCaptureMediaEvent, true);
+    doc.addEventListener("loadedmetadata", onCaptureMediaEvent, true);
+    doc.addEventListener("canplay", onCaptureMediaEvent, true);
+    doc.addEventListener("durationchange", onCaptureMediaEvent, true);
+    doc.addEventListener("timeupdate", onCaptureMediaEvent, true);
+
     function bindActiveVideoListeners() {
       var video = findMainVideo();
       if (!video || video === boundVideoEl) return;
       boundVideoEl = video;
+      handlePotentialAdVideo(video);
       video.addEventListener("timeupdate", function () {
         handleCrossfadeTick(video);
       }, { passive: true });
@@ -711,6 +858,11 @@
         }
       }, { passive: true });
       video.addEventListener("ended", function () {
+        restoreAdSavedState(video);
+        if (isShortsPage()) {
+          restoreVolume(video);
+          return;
+        }
         if (backgroundPlayEnabled && crossfadeEnabled && crossfadeTargetUrl && crossfadeNavTriggeredForUrl !== crossfadeTargetUrl) {
           crossfadeNavTriggeredForUrl = crossfadeTargetUrl;
           postCrossfadeState("HANDOFF", crossfadeTargetUrl, crossfadeTargetTitle);
@@ -725,6 +877,7 @@
         }
       }, { passive: true });
       video.addEventListener("error", function () {
+        restoreAdSavedState(video);
         restoreVolume(video);
         resetCrossfade("media_error");
       }, { passive: true });
