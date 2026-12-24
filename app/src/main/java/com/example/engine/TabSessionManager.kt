@@ -20,6 +20,7 @@ import com.example.core.RedirectResolver
 import com.example.core.SafeUtils
 import com.example.core.SiteControlRule
 import com.example.core.SmartBypassAction
+import com.example.core.TabSessionPoolPolicy
 import com.example.core.UnblockNavigationPolicy
 import com.example.core.UrlUtils
 import com.example.core.VideoRecoveryPolicy
@@ -127,6 +128,8 @@ class TabSessionManager(
     private val savedSessionStates = ConcurrentHashMap<String, GeckoSession.SessionState>()
     private val videoSnapshotsByTab = ConcurrentHashMap<String, VideoRecoverySnapshot>()
     private val osKilledTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val discardedTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val lastTouchedAtByTab = ConcurrentHashMap<String, Long>()
     private val recentAutoRestoresByTab = ConcurrentHashMap<String, List<Long>>()
     private val pendingSmartBypassByTab = ConcurrentHashMap<String, Runnable>()
     private val popupInitialCommittedByTab = mutableSetOf<String>()
@@ -253,6 +256,16 @@ class TabSessionManager(
             wireDelegates(tab.id, tab.isPrivate, session)
             session.open(runtime)
             sessions[tab.id] = session
+            lastTouchedAtByTab[tab.id] = System.currentTimeMillis()
+            val wasDiscarded = discardedTabIds.remove(tab.id)
+            if (wasDiscarded) {
+                val savedState = if (!tab.isPrivate) savedSessionStates[tab.id] else null
+                if (savedState != null) {
+                    session.restoreState(savedState)
+                } else if (UrlUtils.isHttpOrHttps(tab.url)) {
+                    session.loadUri(tab.url)
+                }
+            }
             session
         }
     }
@@ -260,9 +273,94 @@ class TabSessionManager(
     fun attachPrecreatedSession(tab: BrowserTab, session: GeckoSession) {
         wireDelegates(tab.id, tab.isPrivate, session)
         sessions[tab.id] = session
+        lastTouchedAtByTab[tab.id] = System.currentTimeMillis()
+        discardedTabIds.remove(tab.id)
+    }
+
+    fun liveSessionCount(): Int = sessions.size
+
+    fun isSessionDiscarded(tabId: String): Boolean = discardedTabIds.contains(tabId)
+
+    /**
+     * Safely discards an inactive GeckoSession to reclaim RAM while preserving its
+     * savedSessionState, video snapshot, and preview thumbnail for seamless restore.
+     */
+    fun discardSession(tabId: String): Boolean {
+        val session = sessions.remove(tabId) ?: return false
+        mediaSessions.remove(tabId)
+        discardedTabIds.add(tabId)
+        pendingSeekFallbackByTab.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        cancelPendingSmartBypass(tabId)
+        SafeUtils.safeRun("TabSessionManager") {
+            session.setActive(false)
+            session.close()
+        }
+        return true
+    }
+
+    /**
+     * Enforces the LRU live-session cap across 30+ open tabs. Protects the active tab,
+     * pinned tabs, and any tab currently playing media/audio.
+     */
+    fun trimInactiveSessions(
+        tabs: List<BrowserTab>,
+        activeTabId: String?,
+        maxLive: Int = TabSessionPoolPolicy.MAX_LIVE_NORMAL_SESSIONS,
+        allowPrivateDiscard: Boolean = false
+    ): Int {
+        val bridgeInfo = MediaPlaybackBridge.mediaInfo.value
+        val protectedIds = buildSet {
+            if (bridgeInfo.isPlaying && bridgeInfo.tabId.isNotBlank()) {
+                add(bridgeInfo.tabId)
+            }
+            mediaSessions.keys.forEach { id ->
+                if (bridgeInfo.tabId == id && bridgeInfo.isPlaying) {
+                    add(id)
+                }
+            }
+        }
+        val effectiveTabs = tabs.map { t ->
+            val touched = lastTouchedAtByTab[t.id]
+            if (touched != null && touched > t.lastActiveAt) t.copy(lastActiveAt = touched) else t
+        }
+        val toDiscard = TabSessionPoolPolicy.selectTabsToDiscard(
+            tabs = effectiveTabs,
+            liveTabIds = sessions.keys.toSet(),
+            activeTabId = activeTabId,
+            protectedTabIds = protectedIds,
+            maxLive = maxLive,
+            allowPrivateDiscard = allowPrivateDiscard
+        )
+        var discardedCount = 0
+        for (id in toDiscard) {
+            if (discardSession(id)) discardedCount++
+        }
+        return discardedCount
+    }
+
+    fun cleanupOrphanThumbnails(openTabIds: Set<String>) {
+        scope.launch(Dispatchers.IO) {
+            SafeUtils.safeRun("TabSessionManager") {
+                val dir = File(context.filesDir, "thumbnails")
+                if (!dir.exists() || !dir.isDirectory) return@safeRun
+                val files = dir.listFiles().orEmpty()
+                val storedIds = files.mapNotNull { f ->
+                    if (f.isFile && f.name.endsWith(".jpg")) f.name.removeSuffix(".jpg") else null
+                }.toSet()
+                val orphans = TabSessionPoolPolicy.orphanThumbnailIds(openTabIds, storedIds)
+                for (id in orphans) {
+                    val f = File(dir, "$id.jpg")
+                    com.example.ui.screens.ThumbnailMemoryCache.evictByPath(f.absolutePath)
+                    f.delete()
+                }
+            }
+        }
     }
 
     fun setActiveTab(activeTabId: String?) {
+        if (!activeTabId.isNullOrBlank()) {
+            lastTouchedAtByTab[activeTabId] = System.currentTimeMillis()
+        }
         sessions.forEach { (id, session) ->
             SafeUtils.safeRun("TabSessionManager") {
                 val active = id == activeTabId
@@ -272,11 +370,22 @@ class TabSessionManager(
                 )
             }
         }
-        val mediaOwnerTabId = activeTabId?.takeIf { mediaSessions.containsKey(it) }
-            ?: MediaPlaybackBridge.mediaInfo.value.tabId.takeIf { mediaSessions.containsKey(it) }
+        val bridgeInfo = MediaPlaybackBridge.mediaInfo.value
+        val mediaOwnerTabId = TabSessionPoolPolicy.resolveMediaOwnerTabId(
+            activeTabId = activeTabId,
+            currentBridgeTabId = bridgeInfo.tabId,
+            liveMediaTabIds = mediaSessions.keys.toSet(),
+            isBridgePlaying = bridgeInfo.isPlaying
+        )
         val targetMedia = mediaOwnerTabId?.let { mediaSessions[it] }
         if (targetMedia != null) {
             bindMediaCommands(targetMedia)
+        } else if (bridgeInfo.tabId.isNotBlank() && !mediaSessions.containsKey(bridgeInfo.tabId)) {
+            MediaPlaybackBridge.onPlayCommand = null
+            MediaPlaybackBridge.onPauseCommand = null
+            MediaPlaybackBridge.onStopCommand = null
+            MediaPlaybackBridge.onNextCommand = null
+            MediaPlaybackBridge.onSeekToCommand = null
         }
     }
 
@@ -659,6 +768,8 @@ class TabSessionManager(
         videoSnapshotsByTab.remove(tabId)
         pendingVideoRestoreByTab.remove(tabId)
         osKilledTabIds.remove(tabId)
+        discardedTabIds.remove(tabId)
+        lastTouchedAtByTab.remove(tabId)
         recentAutoRestoresByTab.remove(tabId)
         popupInitialCommittedByTab.remove(tabId)
         popupUserNavDepthByTab.remove(tabId)

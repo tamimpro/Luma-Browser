@@ -70,16 +70,26 @@
     "html, body, main, article, section, aside {",
     "  scrollbar-color: #2A3447 #000000;",
     "}",
-    "input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='image']),",
-    "textarea, select {",
+    "input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='image']):not([data-luma-transparent-input='1']),",
+    "textarea:not([data-luma-transparent-input='1']), select {",
     "  background-color: #111620 !important;",
     "  color: #F1F5F9 !important;",
     "  border-color: #2E3A50 !important;",
     "  caret-color: #6EA8FE !important;",
     "}",
-    "input::placeholder, textarea::placeholder {",
-    "  color: #93A3BA !important;",
+    "input[data-luma-transparent-input='1'], textarea[data-luma-transparent-input='1'] {",
+    "  background-color: transparent !important;",
+    "  color: #F1F5F9 !important;",
+    "  -webkit-text-fill-color: #F1F5F9 !important;",
+    "  caret-color: #6EA8FE !important;",
+    "}",
+    "input::placeholder, textarea::placeholder, input::-moz-placeholder, textarea::-moz-placeholder {",
+    "  color: #A3B3C9 !important;",
+    "  -webkit-text-fill-color: #A3B3C9 !important;",
     "  opacity: 1 !important;",
+    "  line-height: normal !important;",
+    "  overflow: visible !important;",
+    "  text-overflow: clip !important;",
     "}",
     "input:disabled, textarea:disabled, select:disabled, button:disabled {",
     "  color: #7A889E !important;",
@@ -267,11 +277,79 @@
     return { h: h * 360, s, l };
   }
 
+  const PLAYER_CONTROL_ANCESTOR_SELECTOR = [
+    ".video-js", ".vjs-control-bar", ".jwplayer", ".jw-controlbar",
+    ".plyr", ".plyr__controls", ".plyr__progress", ".shaka-controls-container",
+    ".shaka-video-container", ".fluid_video_wrapper", ".fp_controls", ".fp_progress",
+    ".kt-player", ".kt-controls", ".dplayer", ".dplayer-controller",
+    ".artplayer-app", ".art-bottom", ".art-controls",
+    "[class*='timebar']", "[class*='time-bar']", "[class*='seekbar']",
+    "[class*='seek-bar']", "[class*='scrubber']", "[class*='player-controls']",
+    "[class*='control-bar']", "[class*='controlbar']"
+  ].join(",");
+
+  function isInsidePlayerControl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    try {
+      if (el.closest && el.closest(PLAYER_CONTROL_ANCESTOR_SELECTOR)) return true;
+    } catch (_) {}
+    return false;
+  }
+
   function isProtectedContainer(el) {
     if (!el || el.nodeType !== 1) return true;
     const cls = ((typeof el.className === "string" ? el.className : "") + " " + (el.id || "")).toLowerCase();
     if (!cls) return false;
-    return /(?:leaflet|gm-style|mapbox|map-container|video-js|jwplayer|plyr__video|shaka-video|\bqr[-_]?code\b|qrcode|recharts|apexcharts|highcharts|echarts|\bchart[-_]?container\b|\b(?:brand[-_]?logo|site[-_]?logo|logo[-_]?mark|avatar|heatmap|sparkline)\b|captcha|turnstile|hcaptcha|recaptcha)/.test(cls);
+    return /(?:leaflet|gm-style|mapbox|map-container|video-js|vjs-control|jwplayer|jw-controlbar|plyr__video|plyr__controls|plyr__progress|shaka-video|shaka-controls|fluid_video_wrapper|fp_controls|fp_progress|kt-player|dplayer|artplayer|timebar|time-bar|seekbar|seek-bar|scrubber|\bqr[-_]?code\b|qrcode|recharts|apexcharts|highcharts|echarts|\bchart[-_]?container\b|\b(?:brand[-_]?logo|site[-_]?logo|logo[-_]?mark|avatar|heatmap|sparkline)\b|captcha|turnstile|hcaptcha|recaptcha)/.test(cls);
+  }
+
+  function isFloatingLabelTransparentInput(el, style) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA") return false;
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    if (type === "checkbox" || type === "radio" || type === "range" || type === "color" || type === "image" || type === "hidden" || type === "submit" || type === "button") {
+      return false;
+    }
+    try {
+      const bg = parseColorRgba(style ? style.backgroundColor : getComputedStyle(el).backgroundColor);
+      const isTransparent = !bg || bg.a <= 0.12;
+      if (!isTransparent) return false;
+      const parent = el.parentElement;
+      if (!parent) return false;
+      const siblingPlaceholder = parent.querySelector("label, [aria-hidden='true'], [class*='placeholder' i], [data-placeholder], [class*='floating' i]");
+      if (siblingPlaceholder && siblingPlaceholder !== el) {
+        const pTxt = (siblingPlaceholder.textContent || "").trim();
+        if (pTxt.length > 0 && pTxt.length <= 80) return true;
+      }
+      const gp = parent.parentElement;
+      if (gp) {
+        const gpLabel = gp.querySelector(":scope > label, :scope > span[aria-hidden='true']");
+        if (gpLabel && gpLabel !== el) {
+          const gpTxt = (gpLabel.textContent || "").trim();
+          if (gpTxt.length > 0 && gpTxt.length <= 80) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function isLegacyLayoutUnsafeForRemap() {
+    try {
+      const body = document.body;
+      if (!body) return false;
+      const legacyFontCount = document.querySelectorAll("font[color], [bgcolor], [text], table[border], map[name] area").length;
+      const tableCount = document.querySelectorAll("table").length;
+      const mediaOrChartCount = document.querySelectorAll("img[usemap], svg, canvas, img[src*='chart' i], img[src*='sky' i], img[src*='map' i], img[src*='plot' i], img[src*='orbit' i]").length;
+      const bodyHasLegacyAttrs = body.hasAttribute("bgcolor") || body.hasAttribute("text") || body.hasAttribute("link") || body.hasAttribute("vlink");
+      if (bodyHasLegacyAttrs && (legacyFontCount >= 2 || tableCount >= 1)) return true;
+      if (legacyFontCount >= 4 && tableCount >= 2) return true;
+      if (tableCount >= 2 && mediaOrChartCount >= 1 && !document.querySelector("main, article, [role='main']")) {
+        const hasSemanticModernRoot = Boolean(document.querySelector("header nav, [data-theme], [data-color-mode]"));
+        if (!hasSemanticModernRoot) return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   function isIconFontElement(style) {
@@ -493,6 +571,7 @@
         el.removeAttribute("data-luma-text");
         el.removeAttribute("data-luma-btn");
         el.removeAttribute("data-luma-border");
+        el.removeAttribute("data-luma-transparent-input");
         if (el.shadowRoot && el.shadowRoot.mode === "open") {
           restoreArtifactsInRoot(el.shadowRoot);
         }
@@ -560,7 +639,7 @@
     if (SKIP_TAGS.has(el.tagName)) return;
     if (el.tagName === "SVG" || el.namespaceURI === "http://www.w3.org/2000/svg") return;
     if (el.closest && el.closest("svg")) return;
-    if (isProtectedContainer(el)) return;
+    if (isProtectedContainer(el) || isInsidePlayerControl(el)) return;
 
     let style;
     try {
@@ -569,6 +648,23 @@
       return;
     }
     if (!style || style.display === "none" || style.visibility === "hidden") return;
+
+    // Preserve transparent floating-label inputs (e.g. Facebook mobile login) so sibling placeholder text is never clipped.
+    if (isFloatingLabelTransparentInput(el, style)) {
+      el.setAttribute("data-luma-transparent-input", "1");
+      if (el.parentElement) {
+        try {
+          const pStyle = getComputedStyle(el.parentElement);
+          const pBg = parseColorRgba(pStyle.backgroundColor);
+          if (pBg && relativeLuminance(pBg) > 0.62) {
+            rememberInline(el.parentElement);
+            el.parentElement.setAttribute(ATTR_BG, "1");
+            el.parentElement.style.setProperty("background-color", "#111620", "important");
+          }
+        } catch (_) {}
+      }
+      return;
+    }
 
     // Never touch elements sitting on top of photos or colorful non-light gradients.
     if (hasVisualMediaBackdrop(el)) return;
@@ -689,14 +785,21 @@
     const result = { pass: true, passRate: 1.0, criticalFailures: 0, total: 0, reason: "" };
     if (!document.body) return result;
 
+    if (isLegacyLayoutUnsafeForRemap()) {
+      result.pass = false;
+      result.passRate = 0.0;
+      result.reason = "legacy_layout_unsafe";
+      return result;
+    }
+
     const buckets = [
-      { selector: "p, li, article, main span", minRatio: 4.0, critical: true, limit: 16 },
+      { selector: "p, li, article, main span, font, b, strong", minRatio: 4.0, critical: true, limit: 18 },
       { selector: "h1, h2, h3, h4", minRatio: 3.0, critical: true, limit: 10 },
-      { selector: "a[href]", minRatio: 3.5, critical: false, limit: 14 },
+      { selector: "a[href], a[href] span", minRatio: 3.5, critical: false, limit: 14 },
       { selector: "button, [role='button'], input[type='submit'], input[type='button']", minRatio: 3.0, critical: true, limit: 12 },
       { selector: "input:not([type='hidden']):not([type='checkbox']):not([type='radio']), textarea, select", minRatio: 3.2, critical: true, limit: 10 },
       { selector: "nav a, [role='menuitem'], dialog, [role='menu'] *", minRatio: 3.2, critical: false, limit: 10 },
-      { selector: "th, td", minRatio: 3.2, critical: false, limit: 10 }
+      { selector: "th, td, th *, td *", minRatio: 3.2, critical: true, limit: 16 }
     ];
 
     let passed = 0;
@@ -714,7 +817,7 @@
       let sampled = 0;
       for (let i = 0; i < nodes.length && sampled < bucket.limit; i++) {
         const el = nodes[i];
-        if (!el || isProtectedContainer(el) || hasVisualMediaBackdrop(el)) continue;
+        if (!el || isProtectedContainer(el) || isInsidePlayerControl(el) || hasVisualMediaBackdrop(el)) continue;
         if (!isElementOnScreen(el)) continue;
         const isInputLike = el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
         if (!isInputLike && !hasDirectVisibleText(el)) continue;
@@ -739,7 +842,15 @@
       }
     }
 
-    if (total < 4) return result;
+    if (total < 4) {
+      const bodyTextLen = ((document.body.innerText || "").trim()).length;
+      if (bodyTextLen >= 80) {
+        result.pass = false;
+        result.passRate = 0.0;
+        result.reason = "insufficient_contrast_samples";
+      }
+      return result;
+    }
     const passRate = passed / total;
     result.total = total;
     result.passRate = Math.round(passRate * 100) / 100;
@@ -1014,13 +1125,28 @@
         ensureFirstPaintBlack();
         return;
       }
+      if (hostMode === "auto" && isLegacyLayoutUnsafeForRemap()) {
+        learnedOriginalFallback = true;
+        lastFallbackReason = "legacy_layout_unsafe";
+        writeLearnedOriginalFallback(true);
+        activeEffectiveMode = "original_fallback";
+        disconnectObserver();
+        restoreSmartDarkArtifacts();
+        removeStyleById(NATIVE_SIGNAL_STYLE_ID);
+        restoreRootColorScheme();
+        if (document.documentElement) {
+          document.documentElement.setAttribute(ATTR_NATIVE, "original_fallback");
+        }
+        reportDarkStatus();
+        return;
+      }
       ensureSmartStyle();
       removeStyleById(INIT_STYLE_ID);
       if (document.documentElement) {
         document.documentElement.setAttribute(ATTR_NATIVE, "smart");
       }
       scanRoot(document.documentElement, () => {
-        if (document.readyState === "complete") {
+        if (document.readyState === "complete" || document.readyState === "interactive") {
           runReadabilityGateIfNeeded();
         }
       });
@@ -1129,7 +1255,9 @@
       relativeLuminance,
       contrastRatio,
       liftHuePreservingColor,
-      isLightSolidGradient
+      isLightSolidGradient,
+      isProtectedContainer,
+      isLegacyLayoutUnsafeForRemap
     };
   }
 
@@ -1196,6 +1324,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     applyCurrentPolicy(false);
+    setTimeout(() => runReadabilityGateIfNeeded(), 120);
   }, { once: true });
 
   window.addEventListener("load", () => {

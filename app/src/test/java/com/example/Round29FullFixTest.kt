@@ -36,13 +36,13 @@ class Round29FullFixTest {
     @Test
     fun versionIs1_1_27Code29WithUnchangedAppIdAndZeroEmDashes() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(30, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.28", BuildConfig.VERSION_NAME)
+        assertEquals(31, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.29", BuildConfig.VERSION_NAME)
 
         val gradle = projectFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 30"))
-        assertTrue(gradle.contains("""versionName = "1.1.28""""))
+        assertTrue(gradle.contains("versionCode = 31"))
+        assertTrue(gradle.contains("""versionName = "1.1.29""""))
 
         val modifiedFiles = listOf(
             "app/build.gradle.kts",
@@ -459,8 +459,8 @@ class Round29FullFixTest {
     fun floatingAdGuardPopupGuardAndDarkModePauseOrThrottleDuringScroll() {
         val floatingJs = projectFile("app/src/main/assets/extensions/luma_helper/floating_ad_guard.js").readText()
         assertTrue(floatingJs.contains("isScrollingNow"))
-        assertTrue(floatingJs.contains("setTimeout(flushPendingCandidates, 160)"))
-        assertTrue(floatingJs.contains("350"))
+        assertTrue(floatingJs.contains("requestAnimationFrame(flushPendingCandidates)"))
+        assertTrue(floatingJs.contains("320"))
         assertTrue(floatingJs.contains("chaturbate.com"))
         assertTrue(floatingJs.contains("bet365.com"))
         assertFalse("Should no longer use queueMicrotask storm", floatingJs.contains("queueMicrotask(flushPendingCandidates)"))

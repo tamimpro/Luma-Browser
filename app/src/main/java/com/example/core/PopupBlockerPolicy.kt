@@ -441,7 +441,25 @@ object PopupBlockerPolicy {
         "go.hot-india.com",
         "creative.hot-india.com",
         "lelylakybyhawu.com",
-        "pxl-eu.lelylakybyhawu.com"
+        "pxl-eu.lelylakybyhawu.com",
+        // Session ad loaders, rotating adult redirectors, and common popunder networks (1.1.29)
+        "dmsik.com",
+        "go.dmsik.com",
+        "faphouse4.com",
+        "faphouse.com",
+        "html-load.com",
+        "stg.html-load.com",
+        "0.stg.html-load.com",
+        "cdn.html-load.com",
+        "adtng.com",
+        "twinrdsrv.com",
+        "twinrdsyte.com",
+        "xlirdr.com",
+        "strpst.com",
+        "rmhfrtnd.com",
+        "mnaspm.com",
+        "bngpt.com",
+        "bidgear.com"
     )
 
     private val trustedAuthAndPaymentDomains: Set<String> = setOf(
@@ -585,7 +603,13 @@ object PopupBlockerPolicy {
         "/do1/click",
         "/do3/click",
         "/belowvid",
-        "/bck-belowvid"
+        "/bck-belowvid",
+        "/html-load",
+        "/loader.min.js",
+        "/vast.xml",
+        "/vmap.xml",
+        "/preroll",
+        "/midroll"
     )
 
     val popupAdQueryKeys: Set<String> = linkedSetOf(
@@ -631,8 +655,23 @@ object PopupBlockerPolicy {
         "ads.trafficjunky.net",
         "ads.stickyadstv.com",
         "s.adtng.com",
+        "a.adtng.com",
+        "pt.adtng.com",
         "a.magsrv.com",
-        "s.magsrv.com"
+        "s.magsrv.com",
+        "s.pemsrv.com",
+        "a.realsrv.com",
+        "syndication.realsrv.com",
+        "a.exdynsrv.com",
+        "syndication.exdynsrv.com",
+        "syndication.exoclick.com",
+        "a.tsyndicate.com",
+        "s.tsyndicate.com",
+        "ads.tsyndicate.com",
+        "vast.tsyndicate.com",
+        "cdn.html-load.com",
+        "go.dmsik.com",
+        "faphouse4.com"
     )
 
     private val videoAdTagPathRegex = Regex(
@@ -662,17 +701,42 @@ object PopupBlockerPolicy {
     )
 
     private val belowVideoAdAttributionRegex = Regex(
-        """(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams)\.[a-z]{2,}[^&]*)(?:&|$)""",
+        """(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu|faphouse|dmsik|html-load)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams|faphouse[0-9a-z-]*|dmsik)\.[a-z]{2,}[^&]*)(?:&|$)""",
         RegexOption.IGNORE_CASE
     )
 
     private val adultAdSubdomainTokenRegex = Regex(
-        """(?:^|\.)(?:go|creative|ads?|pop|clk|trk|pxl(?:-[a-z0-9]+)?)\.(?:hot-india|lelylakybyhawu)\.[a-z]{2,}$""",
+        """(?:^|\.)(?:go|creative|ads?|pop|clk|trk|pxl(?:-[a-z0-9]+)?)\.(?:hot-india|lelylakybyhawu|dmsik)\.[a-z]{2,}$""",
         RegexOption.IGNORE_CASE
     )
 
     private val hotIndiaBrandHostRegex = Regex(
         """(?:^|\.)hot-india\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val faphouseRotatingHostRegex = Regex(
+        """(?:^|\.)faphouse[0-9a-z-]*\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val htmlLoadSessionHostRegex = Regex(
+        """(?:^|\.)(?:[0-9a-z-]+\.)*html-load\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val dmsikAdHostRegex = Regex(
+        """(?:^|\.)dmsik\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val goSafeFirstPartyHostRegex = Regex(
+        """(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val goTrackerAdQueryRegex = Regex(
+        """(?:^|[?&])(?:userid|memberid|utm_source|utm_medium|utm_campaign|click_?id|subid|zoneid|aff_?id|creative_?id|campaign_?id)=""",
         RegexOption.IGNORE_CASE
     )
 
@@ -686,7 +750,12 @@ object PopupBlockerPolicy {
             ) {
                 return false
             }
-            if (adultAdSubdomainTokenRegex.containsMatchIn(host) || hotIndiaBrandHostRegex.containsMatchIn(host)) {
+            if (adultAdSubdomainTokenRegex.containsMatchIn(host) ||
+                hotIndiaBrandHostRegex.containsMatchIn(host) ||
+                faphouseRotatingHostRegex.containsMatchIn(host) ||
+                htmlLoadSessionHostRegex.containsMatchIn(host) ||
+                dmsikAdHostRegex.containsMatchIn(host)
+            ) {
                 return true
             }
             if (rotatingClickRedirectHostRegex.containsMatchIn(host)) {
@@ -696,6 +765,9 @@ object PopupBlockerPolicy {
         val lower = urlOrHost.lowercase(Locale.US)
         if (rotatingClickPathRegex.containsMatchIn(lower)) return true
         val queryPart = lower.substringAfter('?', "")
+        if (queryPart.isNotEmpty() && host.startsWith("go.") && !goSafeFirstPartyHostRegex.containsMatchIn(host) && goTrackerAdQueryRegex.containsMatchIn(queryPart)) {
+            return true
+        }
         if (queryPart.isNotEmpty() && belowVideoAdAttributionRegex.containsMatchIn(queryPart)) {
             return true
         }

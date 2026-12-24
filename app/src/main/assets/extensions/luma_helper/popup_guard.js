@@ -37,7 +37,11 @@
       "babu88.live", "jili.games", "jilibet.com", "pgsoft.com", "slotomania.com",
       "betsson.com", "unibet.com", "williamhill.com", "bwin.com",
       "hot-india.com", "go.hot-india.com", "creative.hot-india.com",
-      "lelylakybyhawu.com", "pxl-eu.lelylakybyhawu.com"
+      "lelylakybyhawu.com", "pxl-eu.lelylakybyhawu.com",
+      "dmsik.com", "go.dmsik.com", "faphouse4.com", "faphouse.com",
+      "html-load.com", "stg.html-load.com", "0.stg.html-load.com", "cdn.html-load.com",
+      "adtng.com", "twinrdsrv.com", "twinrdsyte.com", "xlirdr.com", "strpst.com",
+      "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com"
     ]);
     var pathMarkers = [
       "/afu.php", "/popunder", "/pop-under", "/pop_under", "/popunder.js", "/pop.js",
@@ -50,12 +54,18 @@
       "/adult-ad", "/adult_ad", "/cam-ad", "/cam_ad", "/casino-ad", "/casino_ad",
       "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
       "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
-      "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid"
+      "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid",
+      "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll"
     ];
     var ROTATING_PXL_HOST_RE = /^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$/i;
     var HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;
+    var FAPHOUSE_HOST_RE = /(?:^|\.)faphouse[0-9a-z-]*\.[a-z]{2,}$/i;
+    var HTML_LOAD_HOST_RE = /(?:^|\.)(?:[0-9a-z-]+\.)*html-load\.[a-z]{2,}$/i;
+    var DMSIK_HOST_RE = /(?:^|\.)dmsik\.[a-z]{2,}$/i;
+    var GO_SAFE_FIRST_PARTY_RE = /(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$/i;
+    var GO_TRACKER_QUERY_RE = /(?:^|[?&])(?:userid|memberid|utm_source|utm_medium|utm_campaign|click_?id|subid|zoneid|aff_?id|creative_?id|campaign_?id)=/i;
     var ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
-    var BELOWVID_QUERY_RE = /(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams)\.[a-z]{2,}[^&]*)(?:&|$)/i;
+    var BELOWVID_QUERY_RE = /(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu|faphouse|dmsik|html-load)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams|faphouse[0-9a-z-]*|dmsik)\.[a-z]{2,}[^&]*)(?:&|$)/i;
 
     var videoAdDomainSet = new Set([
       "imasdk.googleapis.com", "imasdk.google.com", "pubads.g.doubleclick.net",
@@ -64,8 +74,12 @@
       "spotxchange.com", "spotx.tv", "innovid.com", "flashtalking.com", "tremorhub.com",
       "connatix.com", "aniview.com", "vidazoo.com", "vidoomy.com", "lkqd.net", "adap.tv",
       "vast.exoclick.com", "v.exoclick.com", "ads.exosrv.com", "syndication.exosrv.com",
+      "syndication.exoclick.com", "a.realsrv.com", "syndication.realsrv.com",
+      "a.exdynsrv.com", "syndication.exdynsrv.com",
       "adserver.juicyads.com", "ads.trafficjunky.net", "ads.stickyadstv.com",
-      "s.adtng.com", "a.magsrv.com", "s.magsrv.com"
+      "s.adtng.com", "a.adtng.com", "pt.adtng.com", "a.magsrv.com", "s.magsrv.com",
+      "s.pemsrv.com", "a.tsyndicate.com", "s.tsyndicate.com", "ads.tsyndicate.com",
+      "vast.tsyndicate.com", "cdn.html-load.com", "go.dmsik.com", "faphouse4.com"
     ]);
     var hiddenNodes = new WeakSet();
     var siteRememberedAdDomains = new Set();
@@ -146,7 +160,7 @@
       if (host) {
         var canon = canonicalHost(host);
         if (host.indexOf("adservice.google.") === 0) return true;
-        if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host)) return true;
+        if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host)) return true;
         if (adDomainSet.has(host) || siteRememberedAdDomains.has(host) || siteRememberedAdDomains.has(canon)) return true;
         var idx = host.indexOf(".");
         while (idx !== -1) {
@@ -160,6 +174,9 @@
       var qPos = lower.indexOf("?");
       if (qPos !== -1) {
         var q = lower.slice(qPos + 1);
+        if (host && host.indexOf("go.") === 0 && !GO_SAFE_FIRST_PARTY_RE.test(host) && GO_TRACKER_QUERY_RE.test(q)) {
+          return true;
+        }
         if (BELOWVID_QUERY_RE.test(q)) return true;
         if (q.indexOf("belowvid") !== -1 && (q.indexOf("realdomain=") !== -1 || q.indexOf("source=bck-") !== -1 || q.indexOf("target=") !== -1)) {
           return true;
@@ -179,8 +196,8 @@
     var DOWNLOAD_TEXT_RE = /\b(download|get file|direct link|save file|free download|start download|mirror)\b/i;
     var CONTINUE_TEXT_RE = /\b(download|continue|get\s*link|proceed|next\s*step|verify\s*link|unlock\s*link|direct\s*link|go\s*to\s*download|server\s*\d+|slow\s*download|fast\s*download|cloud\s*download|g-?drive|mega|mediafire|telegram\s*file|generate\s*link|click\s*here\s*to\s*continue)\b/i;
     var AUTH_PAYMENT_RE = /\b(sign in|log in|login|signin|oauth|continue with google|continue with apple|checkout|pay now|payment|billing|bkash|nagad|stripe|paypal|upload|choose file)\b/i;
-    var PLAYER_CLASS_RE = /(?:vjs-|jw-|plyr|video-?js|player-?controls|shaka-|hls-|video-?player|media-?player|artplayer|dplayer)/i;
-    var PLAYER_CONTROL_RE = /(?:control|play|pause|seek|progress|scrub|volume|mute|fullscreen|caption|subtitle|quality|speed|settings|time|duration|skip|next|prev)/i;
+    var PLAYER_CLASS_RE = /(?:vjs-|jw-|plyr|video-?js|player-?controls|shaka-|hls-|video-?player|media-?player|artplayer|dplayer|fluid_video|fluid_controls|fp_controls|fp_progress|kt-player|kt-control)/i;
+    var PLAYER_CONTROL_RE = /(?:control|play|pause|seek|progress|scrub|timebar|time-bar|timeline|buffer|volume|mute|fullscreen|caption|subtitle|quality|speed|settings|time|duration|skip|next|prev|slider)/i;
 
     function isInvisibleOverlay(el) {
       if (!el || el === document.body || el === document.documentElement) return false;
@@ -253,8 +270,9 @@
       var tag = el.tagName;
       if (tag === "VIDEO" || tag === "BUTTON" || tag === "INPUT" || tag === "SELECT") return true;
       var role = (el.getAttribute("role") || "").toLowerCase();
-      if (role === "button" || role === "slider" || role === "menuitem") return true;
+      if (role === "button" || role === "slider" || role === "menuitem" || role === "progressbar") return true;
       var cls = ((typeof el.className === "string" ? el.className : "") + " " + (el.id || "")).toLowerCase();
+      if (/(?:timebar|time[-_]?bar|seekbar|seek[-_]?bar|scrubber|timeline|control[-_]?bar|controlbar|player[-_]?controls|fp_controls|fp_progress|kt-controls|vjs-control|jw-controlbar|plyr__controls|shaka-controls)/.test(cls)) return true;
       if (PLAYER_CLASS_RE.test(cls) && PLAYER_CONTROL_RE.test(cls)) return true;
       return false;
     }
@@ -273,7 +291,7 @@
         var overlapH = Math.min(vRect.bottom, eRect.bottom) - Math.max(vRect.top, eRect.top);
         if (overlapW < vRect.width * 0.55 || overlapH < vRect.height * 0.55) return false;
         var text = (el.textContent || "").trim();
-        var hasControlsInside = !!el.querySelector("button, input, video, svg, .vjs-control, .jw-controlbar, .plyr__controls");
+        var hasControlsInside = !!el.querySelector("button, input, video, svg, [role='slider'], [role='progressbar'], .vjs-control, .jw-controlbar, .plyr__controls, .shaka-controls-container, .fp_controls, .kt-controls, [class*='timebar'], [class*='time-bar'], [class*='seekbar'], [class*='seek-bar'], [class*='scrubber'], [class*='progress'], [class*='control-bar'], [class*='controlbar']");
         if (hasControlsInside) return false;
         var opacity = parseFloat(style.opacity);
         var bg = (style.backgroundColor || "").replace(/\s+/g, "");
@@ -1760,10 +1778,10 @@
 
     var skippedAdSources = new Set();
     var adMutedRestoreMap = new WeakMap();
-    var PLAYER_AD_STATE_SELECTOR = ".vjs-ad-playing, .vjs-ad-loading, .jw-flag-ads, .jw-state-ad, .plyr--ad, .ima-ad-container, .ad-showing, .ad-interrupting, [data-ad-playing='true'], [data-ad-break='true']";
-    var PLAYER_SKIP_BTN_SELECTOR = ".vjs-skip-ad-button, .jw-skip, .ima-skip-button, .videoAdUiSkipButton, [class*='skip-ad'], [class*='skipAd'], [id*='skip-ad']";
-    var PLAYER_AD_OVERLAY_SELECTOR = ".vjs-pause-ad, .jw-pause-ad, [class*='pause-ad'], [class*='pause_ad'], [id*='pause-ad'], .vjs-ad-overlay, .jw-ad-overlay, .ima-overlay, .player-ad-banner, .video-ad-overlay, .video-ads-overlay, [class*='video-ad-overlay'], [class*='preroll-overlay'], [class*='midroll-overlay'], [data-ad-break], .jw-plugin-googima, .vjs-ima-ad-container, .ad-overlay-container";
-    var SUBTITLE_OR_CONTROL_RE = /(?:caption|subtitle|text-track|vjs-control|jw-controlbar|plyr__controls|shaka-controls|seek|progress|volume|fullscreen|play-control)/i;
+    var PLAYER_AD_STATE_SELECTOR = ".vjs-ad-playing, .vjs-ad-loading, .jw-flag-ads, .jw-state-ad, .plyr--ad, .ima-ad-container, .ad-showing, .ad-interrupting, .fp_ad_playing, .kt-ad-playing, .vast-playing, [class*='preroll-playing'], [class*='midroll-playing'], [class*='video-ad-playing'], [data-ad-playing='true'], [data-ad-break='true']";
+    var PLAYER_SKIP_BTN_SELECTOR = ".vjs-skip-ad-button, .jw-skip, .ima-skip-button, .videoAdUiSkipButton, .fp_skip, .kt-skip, .skip_ad, .skip-btn, .skip-button, .btn-skip, [data-skip-ad], [class*='skip-ad'], [class*='skipAd'], [class*='skip_ad'], [id*='skip-ad'], [id*='skip_ad']";
+    var PLAYER_AD_OVERLAY_SELECTOR = ".vjs-pause-ad, .jw-pause-ad, [class*='pause-ad'], [class*='pause_ad'], [id*='pause-ad'], .vjs-ad-overlay, .jw-ad-overlay, .ima-overlay, .player-ad-banner, .video-ad-overlay, .video-ads-overlay, .fp_ad_overlay, .kt-ad-overlay, .vast-overlay, [class*='video-ad-overlay'], [class*='preroll-overlay'], [class*='midroll-overlay'], [class*='spot-ad'], [class*='belowvid'], [data-ad-break], .jw-plugin-googima, .vjs-ima-ad-container, .ad-overlay-container";
+    var SUBTITLE_OR_CONTROL_RE = /(?:caption|subtitle|text-track|vjs-control|jw-controlbar|plyr__controls|shaka-controls|fp_controls|fp_progress|kt-control|timebar|time-bar|seekbar|seek-bar|scrubber|timeline|buffer|player-bar|control-bar|controlbar|duration|current-time|seek|progress|volume|fullscreen|play-control|slider)/i;
 
     function findPlayerContainerForVideo(video) {
       if (!video) return null;
@@ -1831,15 +1849,16 @@
     function tryClickPlayerSkipButton(container) {
       if (!container || !container.querySelectorAll) return false;
       try {
-        var buttons = container.querySelectorAll(PLAYER_SKIP_BTN_SELECTOR + ", button");
-        var limit = Math.min(buttons.length, 24);
+        var buttons = container.querySelectorAll(PLAYER_SKIP_BTN_SELECTOR + ", button, a[role='button'], div[role='button'], span[role='button']");
+        var limit = Math.min(buttons.length, 32);
         for (var i = 0; i < limit; i++) {
           var btn = buttons[i];
-          if (!btn || btn.disabled) continue;
+          if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") continue;
           var matchesSel = btn.matches && btn.matches(PLAYER_SKIP_BTN_SELECTOR);
           var txt = (btn.textContent || "").trim();
-          var matchesText = /^skip\s+ads?$/i.test(txt);
+          var matchesText = /^skip(?:\s+(?:ads?|video|now))?$/i.test(txt);
           if (!matchesSel && !matchesText) continue;
+          if (/skip\s+in\s*\d+/i.test(txt) || /\b\d+\s*s\b/i.test(txt) && /skip/i.test(txt)) continue;
           var style = window.getComputedStyle(btn);
           if (!style || style.display === "none" || style.visibility === "hidden" || style.pointerEvents === "none") continue;
           var r = btn.getBoundingClientRect();
@@ -1852,12 +1871,31 @@
       return false;
     }
 
+    function isMainVideoElementAlongsideAdVideo(video, container) {
+      if (!container || !container.querySelectorAll) return false;
+      var vids = container.querySelectorAll("video");
+      if (vids.length < 2) return false;
+      var src = video.currentSrc || video.src || "";
+      if (src && isKnownVideoAdUrl(src)) return false;
+      for (var i = 0; i < vids.length; i++) {
+        var other = vids[i];
+        if (other === video) continue;
+        var oSrc = other.currentSrc || other.src || "";
+        if (oSrc && isKnownVideoAdUrl(oSrc)) return true;
+      }
+      return false;
+    }
+
     function trySafeSkipInVideoAd(video) {
       if (!adBlockEnabled || !video) return;
       try {
         hidePlayerAdOverlays(video);
         var container = findPlayerContainerForVideo(video);
         if (tryClickPlayerSkipButton(container)) {
+          return;
+        }
+        if (isMainVideoElementAlongsideAdVideo(video, container)) {
+          restoreMutedAfterAdIfNeeded(video);
           return;
         }
         if (!isProvableVideoAd(video, container)) {
@@ -1890,7 +1928,12 @@
 
       video.addEventListener("loadedmetadata", function () {
         preferInitialMaximumQuality(video);
+        trySafeSkipInVideoAd(video);
         if (isDocumentFullscreen()) emitVideoState(video, true);
+      }, { passive: true });
+
+      video.addEventListener("canplay", function () {
+        trySafeSkipInVideoAd(video);
       }, { passive: true });
 
       video.addEventListener("play", function () {

@@ -1241,6 +1241,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _activePanel.value = ActivePanel.None
         _showFindBar.value = false
         sessionManager.setActiveTab(tabId)
+        sessionManager.trimInactiveSessions(
+            tabs = _clusterState.value.tabs,
+            activeTabId = tabId,
+            maxLive = com.example.core.TabSessionPoolPolicy.MAX_LIVE_NORMAL_SESSIONS
+        )
         if (next != null && next.isFtpPage) {
             if (!_ftpStatesByTab.value.containsKey(next.id)) {
                 openFtpUrlInTab(next.id, next.url, recordHistoryStep = false)
@@ -2499,11 +2504,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun onMemoryPressure(trimLevel: Int) {
         if (!VideoRecoveryPolicy.isHeavyMemoryPressure(trimLevel)) return
         hadMemoryPressure = true
-        _clusterState.value.tabs.forEach { tab ->
+        val cluster = _clusterState.value
+        cluster.tabs.forEach { tab ->
             if (!tab.isHomepage && !tab.isFtpPage) {
                 memoryPressureTabIds.add(tab.id)
             }
         }
+        sessionManager.trimInactiveSessions(
+            tabs = cluster.tabs,
+            activeTabId = cluster.activeTabId,
+            maxLive = com.example.core.TabSessionPoolPolicy.MAX_LIVE_PRESSURE_SESSIONS,
+            allowPrivateDiscard = false
+        )
+        sessionManager.cleanupOrphanThumbnails(cluster.tabs.map { it.id }.toSet())
     }
 
     private fun triggerSurfaceRebindAndProbe(

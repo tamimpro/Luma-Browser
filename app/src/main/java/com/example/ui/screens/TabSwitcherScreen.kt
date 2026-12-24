@@ -199,8 +199,8 @@ fun TabSwitcherScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f, fill = false)) {
-                        val normalCount = cluster.tabs.count { !it.isPrivate }
-                        val privateCount = cluster.tabs.count { it.isPrivate }
+                        val normalCount = com.example.core.TabSessionPoolPolicy.countNormalTabs(cluster.tabs)
+                        val privateCount = com.example.core.TabSessionPoolPolicy.countPrivateTabs(cluster.tabs)
                         SegmentedButton(
                             selected = !showPrivateSection,
                             onClick = { showPrivateSection = false },
@@ -578,7 +578,15 @@ private fun TabPreviewCard(
                     if (!f.exists()) return@safeCall null
                     val versionedKey = ThumbnailMemoryCache.buildKey(thumbPath, f.lastModified(), tab.url)
                     ThumbnailMemoryCache.get(versionedKey)?.let { return@safeCall it }
-                    BitmapFactory.decodeFile(f.absolutePath)?.takeIf { !it.isRecycled }?.also { bmp ->
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.absolutePath, bounds)
+                    val sampleOpts = BitmapFactory.Options().apply {
+                        inSampleSize = com.example.core.TabSessionPoolPolicy.computeThumbnailSampleSize(
+                            rawWidth = bounds.outWidth,
+                            rawHeight = bounds.outHeight
+                        )
+                    }
+                    BitmapFactory.decodeFile(f.absolutePath, sampleOpts)?.takeIf { !it.isRecycled }?.also { bmp ->
                         ThumbnailMemoryCache.put(versionedKey, bmp)
                     }
                 }

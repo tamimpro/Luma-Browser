@@ -399,10 +399,19 @@ object TabGroupManager {
                     val nearestIdx = posInGroup.coerceIn(0, remainingMembers.lastIndex)
                     remainingMembers[nearestIdx].id
                 } else {
-                    if (idx < remaining.size) remaining[idx].id else remaining.last().id
+                    val sameMode = remaining.filter { it.isPrivate == closedTab.isPrivate }
+                    val pool = sameMode.ifEmpty { remaining }
+                    pool.maxByOrNull { it.lastActiveAt }?.id
                 }
             } else {
-                if (idx < remaining.size) remaining[idx].id else remaining.last().id
+                val sameMode = remaining.filter { it.isPrivate == closedTab.isPrivate }
+                val pool = sameMode.ifEmpty { remaining }
+                if (sameMode.isNotEmpty()) {
+                    val posInMode = state.tabs.filter { it.isPrivate == closedTab.isPrivate }.indexOfFirst { it.id == tabId }
+                    if (posInMode >= 0 && posInMode < sameMode.size) sameMode[posInMode].id else sameMode.last().id
+                } else {
+                    if (idx < pool.size) pool[idx].id else pool.last().id
+                }
             }
         } else {
             state.activeTabId

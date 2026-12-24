@@ -63,7 +63,11 @@ const DEFAULT_AD_DOMAINS = [
   "babu88.live", "jili.games", "jilibet.com", "pgsoft.com", "slotomania.com",
   "betsson.com", "unibet.com", "williamhill.com", "bwin.com",
   "hot-india.com", "go.hot-india.com", "creative.hot-india.com",
-  "lelylakybyhawu.com", "pxl-eu.lelylakybyhawu.com"
+  "lelylakybyhawu.com", "pxl-eu.lelylakybyhawu.com",
+  "dmsik.com", "go.dmsik.com", "faphouse4.com", "faphouse.com",
+  "html-load.com", "stg.html-load.com", "0.stg.html-load.com", "cdn.html-load.com",
+  "adtng.com", "twinrdsrv.com", "twinrdsyte.com", "xlirdr.com", "strpst.com",
+  "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com"
 ];
 
 const DEFAULT_PATH_MARKERS = [
@@ -81,7 +85,8 @@ const DEFAULT_PATH_MARKERS = [
   "/adult-ad", "/adult_ad", "/cam-ad", "/cam_ad", "/casino-ad", "/casino_ad",
   "/betting-ad", "/bet-ad", "/slot-ad", "/gambling-ad", "/18plus",
   "/pop-ad", "/pop_ad", "/popunder/", "/clickunder/",
-  "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid"
+  "/do2/click", "/do1/click", "/do3/click", "/belowvid", "/bck-belowvid",
+  "/html-load", "/loader.min.js", "/vast.xml", "/vmap.xml", "/preroll", "/midroll"
 ];
 
 const DEFAULT_QUERY_KEYS = [
@@ -91,8 +96,13 @@ const DEFAULT_QUERY_KEYS = [
 
 const ROTATING_PXL_HOST_RE = /^pxl(?:-[a-z0-9]{1,8})+\.[a-z0-9-]+\.[a-z]{2,}$/i;
 const HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;
+const FAPHOUSE_HOST_RE = /(?:^|\.)faphouse[0-9a-z-]*\.[a-z]{2,}$/i;
+const HTML_LOAD_HOST_RE = /(?:^|\.)(?:[0-9a-z-]+\.)*html-load\.[a-z]{2,}$/i;
+const DMSIK_HOST_RE = /(?:^|\.)dmsik\.[a-z]{2,}$/i;
+const GO_SAFE_FIRST_PARTY_RE = /(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$/i;
+const GO_TRACKER_QUERY_RE = /(?:^|[?&])(?:userid|memberid|utm_source|utm_medium|utm_campaign|click_?id|subid|zoneid|aff_?id|creative_?id|campaign_?id)=/i;
 const ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
-const BELOWVID_ATTR_QUERY_RE = /(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams)\.[a-z]{2,}[^&]*)(?:&|$)/i;
+const BELOWVID_ATTR_QUERY_RE = /(?:^|[?&])(?:campaign=belowvid(?:eo)?|source=bck-belowvid|realdomain=(?:creative\.)?[^&]*(?:hot-india|exoclick|juicyads|trafficjunky|adsterra|monetag|propeller|popads|popcash|stripchat|chaturbate|bongacams|lelylakybyhawu|faphouse|dmsik|html-load)[^&]*|target=(?:www\.|go\.|creative\.)?(?:hot-india|lelylakybyhawu|chaturbate|stripchat|bongacams|faphouse[0-9a-z-]*|dmsik)\.[a-z]{2,}[^&]*)(?:&|$)/i;
 
 const DEFAULT_VIDEO_AD_DOMAINS = [
   "imasdk.googleapis.com", "imasdk.google.com", "pubads.g.doubleclick.net",
@@ -103,9 +113,13 @@ const DEFAULT_VIDEO_AD_DOMAINS = [
   "tremorvideo.com", "telaria.com", "stickyadstv.com", "ads.stickyadstv.com",
   "connatix.com", "aniview.com", "vidazoo.com", "vidoomy.com", "lkqd.net", "adap.tv",
   "yumenetworks.com", "brightroll.com", "btrll.com", "vast.exoclick.com", "v.exoclick.com",
-  "ads.exosrv.com", "syndication.exosrv.com", "syndication.realsrv.com", "a.realsrv.com",
-  "a.exdynsrv.com", "adserver.juicyads.com", "ads.trafficjunky.net", "s.adtng.com",
-  "a.magsrv.com", "s.magsrv.com", "ad.vdo.ai", "hbopenbid.pubmatic.com",
+  "ads.exosrv.com", "syndication.exosrv.com", "syndication.exoclick.com",
+  "syndication.realsrv.com", "a.realsrv.com", "a.exdynsrv.com", "syndication.exdynsrv.com",
+  "adserver.juicyads.com", "ads.trafficjunky.net", "s.adtng.com", "a.adtng.com", "pt.adtng.com",
+  "a.magsrv.com", "s.magsrv.com", "s.pemsrv.com",
+  "a.tsyndicate.com", "s.tsyndicate.com", "ads.tsyndicate.com", "vast.tsyndicate.com",
+  "cdn.html-load.com", "go.dmsik.com", "faphouse4.com",
+  "ad.vdo.ai", "hbopenbid.pubmatic.com",
   "prebid.adnxs.com", "fastlane.rubiconproject.com"
 ];
 
@@ -317,7 +331,7 @@ function isBlockedAdRequestUrl(url) {
   }
   if (host.startsWith("adservice.google.")) return true;
   if (hostMatchesSet(host, adDomainSet)) return true;
-  if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host)) return true;
+  if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host)) return true;
   if (isBlockedVideoAdRequest(url, host)) return true;
 
   const lower = url.toLowerCase();
@@ -328,6 +342,9 @@ function isBlockedAdRequestUrl(url) {
   const qIdx = lower.indexOf("?");
   if (qIdx !== -1) {
     const query = lower.slice(qIdx + 1);
+    if (host.startsWith("go.") && !GO_SAFE_FIRST_PARTY_RE.test(host) && GO_TRACKER_QUERY_RE.test(query)) {
+      return true;
+    }
     if (BELOWVID_ATTR_QUERY_RE.test(query)) return true;
     if (query.indexOf("belowvid") !== -1 && (query.indexOf("realdomain=") !== -1 || query.indexOf("source=bck-") !== -1 || query.indexOf("target=") !== -1)) {
       return true;
@@ -595,7 +612,7 @@ try {
                 }
               }
             }
-            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost));
+            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost) || FAPHOUSE_HOST_RE.test(reqHost) || HTML_LOAD_HOST_RE.test(reqHost) || DMSIK_HOST_RE.test(reqHost));
             if (!hitPath && !knownAdHit) return {};
           }
 
