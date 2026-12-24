@@ -30,6 +30,11 @@ enum class AmbientVfxMode(val id: String) {
     }
 }
 
+enum class VfxRenderMode(val id: String, val label: String) {
+    ANIMATED_MEDIUM_FAST("animated", "Animated"),
+    STATIC_LOW_POWER_GLOW("static_low_power_glow", "Static Low-Power Glow")
+}
+
 /**
  * Pure policy for YouTube and YouTube Music screen-off AOD-style and lock-screen ambient visuals:
  * - Very low OLED brightness, battery-sensible frame pacing (20 fps), burn-in-safe pixel shift.
@@ -54,6 +59,23 @@ object AodVisualPolicy {
 
     fun resolveFrameIntervalMs(isPowerSaveActive: Boolean = false): Long {
         return if (isPowerSaveActive) 66L else FRAME_INTERVAL_MS
+    }
+
+    /**
+     * Selects the battery-safe static low-power glow fallback whenever the device is in Power Save,
+     * has low RAM, disables animations (reduced motion), or encountered a rendering error.
+     */
+    fun resolveVfxRenderMode(
+        isPowerSaveActive: Boolean = false,
+        isLowRamDevice: Boolean = false,
+        reduceMotionEnabled: Boolean = false,
+        renderErrorOccurred: Boolean = false
+    ): VfxRenderMode {
+        return if (isPowerSaveActive || isLowRamDevice || reduceMotionEnabled || renderErrorOccurred) {
+            VfxRenderMode.STATIC_LOW_POWER_GLOW
+        } else {
+            VfxRenderMode.ANIMATED_MEDIUM_FAST
+        }
     }
 
     fun shouldShowAodVisual(

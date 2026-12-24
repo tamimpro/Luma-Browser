@@ -240,8 +240,19 @@ object GoogleDomainPolicy {
         "doubleverify.com",
         "integralads.com",
         "moatads.com",
-        "adsafeprotected.com"
+        "adsafeprotected.com",
+        "agl002.online",
+        "spix.agl002.online",
+        "v-c.spix.agl002.online",
+        "fygonotabozyju.com",
+        "cdn.fygonotabozyju.com"
     )
+
+    private val aglRotatingAdHostRegex =
+        Regex("""(?:^|\.)(?:[a-z0-9-]+\.)*agl\d{2,4}\.(?:online|site|xyz|top|click|fun|live|shop|info|icu|pro)$""", RegexOption.IGNORE_CASE)
+
+    private val fygonotabozyjuAdHostRegex =
+        Regex("""(?:^|\.)(?:[a-z0-9-]+\.)*fygonotabozyju\.[a-z]{2,}$""", RegexOption.IGNORE_CASE)
 
     private val googleDohFallbackRegex =
         Regex("""^([a-z0-9-]+\.)*google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$""")
@@ -282,7 +293,9 @@ object GoogleDomainPolicy {
         val host = normalizeHost(urlOrHost)
         if (host.isEmpty()) return false
         return adOrAnalyticsHosts.any { hostMatches(host, it) } ||
-            host.startsWith("adservice.google.")
+            host.startsWith("adservice.google.") ||
+            aglRotatingAdHostRegex.containsMatchIn(host) ||
+            fygonotabozyjuAdHostRegex.containsMatchIn(host)
     }
 
     /**

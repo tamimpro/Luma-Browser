@@ -194,7 +194,29 @@
       target.appendChild(style);
     }
 
-    // Emit passive scroll metrics so the browser chrome smoothly hides/reveals on YouTube.
+    var isDraggingMediaTarget = false;
+    function isMediaDragTarget(target) {
+      if (!target || typeof target.closest !== "function") return false;
+      try {
+        return !!target.closest(
+          "video, input[type='range'], [role='slider'], .progress-bar, .player-controls-content, " +
+          ".ytp-progress-bar-container, ytm-custom-control, .ytmusic-player-bar, #player-control-container"
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+    window.addEventListener("pointerdown", function (ev) {
+      isDraggingMediaTarget = isMediaDragTarget(ev && ev.target);
+    }, { passive: true, capture: true });
+    window.addEventListener("pointerup", function () {
+      isDraggingMediaTarget = false;
+    }, { passive: true, capture: true });
+    window.addEventListener("pointercancel", function () {
+      isDraggingMediaTarget = false;
+    }, { passive: true, capture: true });
+
+    // Emit passive scroll metrics so the browser chrome and shortcut pull-to-refresh work smoothly.
     function emitScrollMetrics(force) {
       try {
         var now = Date.now();
@@ -208,12 +230,16 @@
           body ? body.scrollHeight : 0
         );
         var viewportHeight = window.innerHeight || (docEl ? docEl.clientHeight : 0) || 0;
+        var roundedY = Math.round(Math.max(0, scrollY));
         safeSend({
           type: "page_scroll_metrics",
           pageUrl: window.location.href || "",
           scrollHeight: Math.round(scrollHeight),
           viewportHeight: Math.round(viewportHeight),
-          scrollY: Math.round(Math.max(0, scrollY))
+          scrollY: roundedY,
+          atTop: roundedY <= 2,
+          isShorts: isShortsPage(),
+          isDraggingMedia: isDraggingMediaTarget
         });
       } catch (_) {}
     }

@@ -12,6 +12,9 @@
   let statusPill = null;
   let lastBannerText = "";
   let scanTimer = null;
+  let seekReportTimer = null;
+  let rootObserver = null;
+  let cleanedUp = false;
 
   function collectBufferedRanges(video) {
     const ranges = [];
@@ -164,7 +167,11 @@
     video.addEventListener("seeking", () => {
       if (navigator.onLine === false && !isPositionBuffered(video, Number(video.currentTime || 0))) {
         resumePendingOnOnline = true;
-        setTimeout(() => reportState(video, "seek_outside_buffer_offline", true), 0);
+        if (seekReportTimer !== null) clearTimeout(seekReportTimer);
+        seekReportTimer = setTimeout(() => {
+          seekReportTimer = null;
+          if (!cleanedUp) reportState(video, "seek_outside_buffer_offline", true);
+        }, 0);
       }
     }, { passive: true });
 
@@ -212,16 +219,38 @@
   }, { passive: true });
 
   function scheduleScanVideos() {
-    if (scanTimer !== null) return;
+    if (cleanedUp || scanTimer !== null) return;
     scanTimer = setTimeout(() => {
       scanTimer = null;
-      scanVideos();
+      if (!cleanedUp) scanVideos();
     }, 400);
+  }
+
+  function cleanupBufferHelper() {
+    cleanedUp = true;
+    if (scanTimer !== null) {
+      clearTimeout(scanTimer);
+      scanTimer = null;
+    }
+    if (seekReportTimer !== null) {
+      clearTimeout(seekReportTimer);
+      seekReportTimer = null;
+    }
+    if (rootObserver) {
+      try { rootObserver.disconnect(); } catch (_) {}
+      rootObserver = null;
+    }
+    if (statusPill && statusPill.parentElement) {
+      try { statusPill.parentElement.removeChild(statusPill); } catch (_) {}
+    }
+    statusPill = null;
+    lastBannerText = "";
   }
 
   scanVideos();
   try {
-    const mo = new MutationObserver((mutations) => {
+    rootObserver = new MutationObserver((mutations) => {
+      if (cleanedUp) return;
       for (let i = 0; i < mutations.length; i++) {
         if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
           scheduleScanVideos();
@@ -229,6 +258,9 @@
         }
       }
     });
-    mo.observe(document.documentElement || document, { childList: true, subtree: true });
+    rootObserver.observe(document.documentElement || document, { childList: true, subtree: true });
   } catch (_) {}
+
+  window.addEventListener("pagehide", cleanupBufferHelper, { passive: true });
+  window.addEventListener("beforeunload", cleanupBufferHelper, { passive: true });
 })();

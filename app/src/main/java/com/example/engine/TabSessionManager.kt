@@ -2057,18 +2057,31 @@ class TabSessionManager(
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
                     mediaSessions[tabId] = mediaSession
-                    bindMediaCommands(mediaSession)
-                    val tab = callbacks.currentTab(tabId)
-                    MediaPlaybackBridge.startOrUpdateService(
-                        context,
-                        MediaPlaybackBridge.mediaInfo.value.copy(
-                            tabId = tabId,
-                            title = tab?.title ?: "Media",
-                            artist = tab?.host ?: "LumaBrowser",
-                            isActive = true,
-                            isPlaying = true
-                        )
+                    val cur = MediaPlaybackBridge.mediaInfo.value
+                    val canTake = com.example.core.BackgroundPlaybackPolicy.shouldAllowMediaOwnerTakeover(
+                        currentOwnerId = cur.tabId,
+                        incomingOwnerId = tabId,
+                        isCurrentPlaying = cur.isPlaying,
+                        currentOwnerIsStandalone = cur.isStandaloneOwner,
+                        incomingOwnerIsStandalone = false,
+                        incomingExplicitPlay = false
                     )
+                    if (canTake) {
+                        bindMediaCommands(mediaSession)
+                        val tab = callbacks.currentTab(tabId)
+                        MediaPlaybackBridge.startOrUpdateService(
+                            context,
+                            cur.copy(
+                                tabId = tabId,
+                                title = tab?.title ?: "Media",
+                                artist = tab?.host ?: "LumaBrowser",
+                                isActive = true,
+                                isPlaying = true,
+                                isStandaloneOwner = false
+                            )
+                        )
+                    }
+                    val tab = callbacks.currentTab(tabId)
                     callbacks.onMediaPlaybackUpdated(
                         tabId = tabId,
                         title = tab?.title,
@@ -2094,19 +2107,31 @@ class TabSessionManager(
             ) {
                 SafeUtils.safeRun("TabSessionManager") {
                     mediaSessions[tabId] = mediaSession
-                    bindMediaCommands(mediaSession)
                     val tab = callbacks.currentTab(tabId)
                     val title = meta.title?.takeIf { it.isNotBlank() } ?: tab?.title ?: "Playing Media"
                     val artist = meta.artist?.takeIf { it.isNotBlank() } ?: tab?.host ?: "LumaBrowser"
-                    MediaPlaybackBridge.startOrUpdateService(
-                        context,
-                        MediaPlaybackBridge.mediaInfo.value.copy(
-                            tabId = tabId,
-                            title = title,
-                            artist = artist,
-                            isActive = true
-                        )
+                    val cur = MediaPlaybackBridge.mediaInfo.value
+                    val canTake = com.example.core.BackgroundPlaybackPolicy.shouldAllowMediaOwnerTakeover(
+                        currentOwnerId = cur.tabId,
+                        incomingOwnerId = tabId,
+                        isCurrentPlaying = cur.isPlaying,
+                        currentOwnerIsStandalone = cur.isStandaloneOwner,
+                        incomingOwnerIsStandalone = false,
+                        incomingExplicitPlay = false
                     )
+                    if (canTake) {
+                        bindMediaCommands(mediaSession)
+                        MediaPlaybackBridge.startOrUpdateService(
+                            context,
+                            cur.copy(
+                                tabId = tabId,
+                                title = title,
+                                artist = artist,
+                                isActive = true,
+                                isStandaloneOwner = false
+                            )
+                        )
+                    }
                     callbacks.onMediaPlaybackUpdated(tabId = tabId, title = title)
                 }
             }
@@ -2114,12 +2139,28 @@ class TabSessionManager(
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
                     mediaSessions[tabId] = mediaSession
-                    bindMediaCommands(mediaSession)
                     callbacks.currentTab(tabId)?.url?.let { saveVideoSnapshot(tabId, it, isPlaying = true) }
-                    MediaPlaybackBridge.startOrUpdateService(
-                        context,
-                        MediaPlaybackBridge.mediaInfo.value.copy(tabId = tabId, isPlaying = true, isActive = true)
+                    val cur = MediaPlaybackBridge.mediaInfo.value
+                    val canTake = com.example.core.BackgroundPlaybackPolicy.shouldAllowMediaOwnerTakeover(
+                        currentOwnerId = cur.tabId,
+                        incomingOwnerId = tabId,
+                        isCurrentPlaying = cur.isPlaying,
+                        currentOwnerIsStandalone = cur.isStandaloneOwner,
+                        incomingOwnerIsStandalone = false,
+                        incomingExplicitPlay = true
                     )
+                    if (canTake) {
+                        bindMediaCommands(mediaSession)
+                        MediaPlaybackBridge.startOrUpdateService(
+                            context,
+                            cur.copy(
+                                tabId = tabId,
+                                isPlaying = true,
+                                isActive = true,
+                                isStandaloneOwner = false
+                            )
+                        )
+                    }
                     callbacks.onMediaPlaybackUpdated(tabId = tabId, isPlaying = true)
                 }
             }

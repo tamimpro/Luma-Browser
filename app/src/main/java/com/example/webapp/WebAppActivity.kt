@@ -1,5 +1,6 @@
 package com.example.webapp
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
@@ -7,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
@@ -22,11 +24,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,30 +43,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,9 +80,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -83,15 +96,16 @@ import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
 import com.example.core.AmbientVfxMode
 import com.example.core.AodVisualPolicy
+import com.example.core.BackgroundPlaybackPolicy
 import com.example.core.BrowserSettings
 import com.example.core.FullscreenOrientation
-import com.example.core.FullscreenStateMachine
 import com.example.core.GoogleDomainPolicy
 import com.example.core.InstalledWebApp
 import com.example.core.OrientationAction
 import com.example.core.OrientationController
 import com.example.core.OrientationOwner
 import com.example.core.PreFullscreenOrientationSnapshot
+import com.example.core.PullToRefreshPolicy
 import com.example.core.SafeUtils
 import com.example.core.ScopeNavigationDecision
 import com.example.core.WebAppDisplayMode
@@ -100,6 +114,7 @@ import com.example.data.SettingsStore
 import com.example.data.WebAppRegistry
 import com.example.engine.GeckoEngineManager
 import com.example.media.AodVisualActivity
+import com.example.media.BatteryOptimizationHelper
 import com.example.media.MediaPlaybackBridge
 import com.example.ui.theme.LumaBrowserTheme
 import kotlinx.coroutines.Job
@@ -113,6 +128,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.MediaSession
+import kotlin.math.roundToInt
 
 /**
  * Standalone app-mode Activity for installed web apps and pinned Home screen shortcuts.
@@ -137,16 +153,36 @@ class WebAppActivity : ComponentActivity() {
     private var activeApp: InstalledWebApp? = null
     private var activeBitmap: Bitmap? = null
     private var geckoSession: GeckoSession? = null
+    private var geckoViewRef: GeckoView? = null
     private var activeMediaSession: MediaSession? = null
     private var screenOffReceiverRegistered = false
     private var currentUrl: String = ""
     private var canGoBack: Boolean = false
     private var isFullscreen: Boolean = false
+    private var crashRecoveryAttempts: Int = 0
     private var showAppMenu = mutableStateOf(false)
     private var showRemoveConfirm = mutableStateOf(false)
     private var showSplash = mutableStateOf(true)
     private var isInPip = mutableStateOf(false)
+    private var isRefreshing = mutableStateOf(false)
+    private var pageAtTop = mutableStateOf(true)
+    private var pageIsShorts = mutableStateOf(false)
+    private var pageDraggingMedia = mutableStateOf(false)
+    private var currentUrlState = mutableStateOf("")
+    private var missingPermissionSummary = mutableStateOf<String?>(null)
+    private var permissionBannerDismissed = mutableStateOf(false)
+    private var showPermissionDialog = mutableStateOf(false)
     private var currentSettings = BrowserSettings()
+    private var refreshResetJob: Job? = null
+    private var splashFailsafeJob: Job? = null
+    private var previousScrollMetricsListener: ((String, Int, Boolean, Boolean, Boolean) -> Unit)? = null
+    private var standaloneScrollMetricsListener: ((String, Int, Boolean, Boolean, Boolean) -> Unit)? = null
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        refreshBackgroundPermissionStatus()
+    }
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -188,6 +224,8 @@ class WebAppActivity : ComponentActivity() {
         }
         activeApp = resolved
         currentUrl = resolved.startUrl
+        currentUrlState.value = resolved.startUrl
+        pageIsShorts.value = PullToRefreshPolicy.isShortsUrl(resolved.startUrl)
         WebAppRegistry.markOpened(this, resolved.id)
 
         val iconBmp = WebAppRegistry.loadCachedIconOrMonogram(this, resolved)
@@ -195,6 +233,14 @@ class WebAppActivity : ComponentActivity() {
         applyTaskDescription(resolved, iconBmp)
         applySystemBarAppearance(resolved)
         installVideoAspectListener()
+        installScrollMetricsListener()
+        refreshBackgroundPermissionStatus()
+        // Bounded splash failsafe guarantees the shortcut can never freeze behind the splash screen.
+        splashFailsafeJob?.cancel()
+        splashFailsafeJob = lifecycleScope.launch {
+            delay(2500L)
+            showSplash.value = false
+        }
         if (!screenOffReceiverRegistered) {
             SafeUtils.safeRun("WebAppActivity") {
                 ContextCompat.registerReceiver(
@@ -215,6 +261,7 @@ class WebAppActivity : ComponentActivity() {
             MediaPlaybackBridge.backgroundPlayEnabled = loadedSettings.backgroundPlayEnabled
             MediaPlaybackBridge.aodVfxEnabled = loadedSettings.aodAudioVisualEnabled
             MediaPlaybackBridge.lockScreenVfxEnabled = loadedSettings.lockScreenVfxEnabled
+            refreshBackgroundPermissionStatus()
             ensureSessionReady(resolved, loadedSettings)
             setContent {
                 LumaBrowserTheme(themeMode = loadedSettings.themeMode, isPrivateMode = false) {
@@ -224,9 +271,17 @@ class WebAppActivity : ComponentActivity() {
                         showSplash = showSplash.value,
                         isFullscreen = isFullscreen,
                         isInPip = isInPip.value,
+                        isRefreshing = isRefreshing.value,
+                        isAtTop = pageAtTop.value,
+                        isShortsPage = pageIsShorts.value,
+                        isVideoOrOverlayDragging = pageDraggingMedia.value,
+                        currentUrl = currentUrlState.value,
                         showAppMenu = showAppMenu.value,
                         showRemoveConfirm = showRemoveConfirm.value,
+                        permissionBannerText = if (!permissionBannerDismissed.value) missingPermissionSummary.value else null,
+                        showPermissionDialog = showPermissionDialog.value,
                         onAttachGeckoView = { view ->
+                            geckoViewRef = view
                             geckoSession?.let { sess ->
                                 if (view.session !== sess) {
                                     view.setSession(sess)
@@ -238,7 +293,7 @@ class WebAppActivity : ComponentActivity() {
                         onDismissMenu = { showAppMenu.value = false },
                         onReload = {
                             showAppMenu.value = false
-                            geckoSession?.reload()
+                            triggerReloadWithIndicator()
                         },
                         onOpenInBrowser = {
                             showAppMenu.value = false
@@ -253,6 +308,13 @@ class WebAppActivity : ComponentActivity() {
                             showRemoveConfirm.value = false
                             WebAppRegistry.remove(this@WebAppActivity, resolved.id)
                             finishAndRemoveTask()
+                        },
+                        onDismissPermissionBanner = { permissionBannerDismissed.value = true },
+                        onOpenPermissionDialog = { showPermissionDialog.value = true },
+                        onDismissPermissionDialog = { showPermissionDialog.value = false },
+                        onGrantBackgroundPermissions = {
+                            showPermissionDialog.value = false
+                            requestMissingBackgroundPermissions()
                         }
                     )
                 }
@@ -272,23 +334,38 @@ class WebAppActivity : ComponentActivity() {
         // Warm resume: avoid reloading if the session is already alive in this task.
         if (geckoSession == null) {
             ensureSessionReady(resolved, currentSettings)
+        } else {
+            activeMediaSession?.let { bindStandaloneMediaCommands(it) }
         }
+        refreshBackgroundPermissionStatus()
     }
 
     override fun onResume() {
         super.onResume()
         activityResumed = true
-        activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(true, it.startUrl) }
+        activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(true, currentUrl.ifBlank { it.startUrl }) }
+        refreshBackgroundPermissionStatus()
         runOrientationWatchdogOnce("webapp_on_resume")
     }
 
     override fun onPause() {
         activityResumed = false
-        activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(false, it.startUrl) }
+        // Keep standalone app mode active during screen-off/background playback so music never drops.
         if (!isFullscreen && !isInPip.value) {
             runOrientationWatchdogOnce("webapp_on_pause")
         }
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val pm = getSystemService(PowerManager::class.java)
+        val am = getSystemService(ActivityManager::class.java)
+        GeckoEngineManager.onTrimMemory(
+            level = level,
+            isLowRamDevice = am?.isLowRamDevice == true,
+            isPowerSaveMode = pm?.isPowerSaveMode == true
+        )
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -328,19 +405,28 @@ class WebAppActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        splashFailsafeJob?.cancel()
+        splashFailsafeJob = null
+        refreshResetJob?.cancel()
+        refreshResetJob = null
         stopOrientationWatchdog()
         disablePortraitHoldListener()
         if (screenOffReceiverRegistered) {
             SafeUtils.safeRun("WebAppActivity") { unregisterReceiver(screenOffReceiver) }
             screenOffReceiverRegistered = false
         }
-        activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(false, it.startUrl) }
         if (GeckoEngineManager.onVideoStateListener === standaloneVideoStateListener) {
             GeckoEngineManager.onVideoStateListener = previousVideoStateListener
         }
         standaloneVideoStateListener = null
         previousVideoStateListener = null
+        if (GeckoEngineManager.onStandaloneScrollMetricsListener === standaloneScrollMetricsListener) {
+            GeckoEngineManager.onStandaloneScrollMetricsListener = previousScrollMetricsListener
+        }
+        standaloneScrollMetricsListener = null
+        previousScrollMetricsListener = null
         if (isFinishing) {
+            activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(false, it.startUrl) }
             val appId = activeApp?.id
             if (appId != null && MediaPlaybackBridge.mediaInfo.value.tabId == appId) {
                 MediaPlaybackBridge.stopService(applicationContext)
@@ -349,6 +435,8 @@ class WebAppActivity : ComponentActivity() {
             val action = orientationController.forceReleaseToDefault("webapp_destroy")
             applyOrientationAction(action)
             SafeUtils.safeRun("WebAppActivity") {
+                geckoViewRef?.releaseSession()
+                geckoViewRef = null
                 geckoSession?.close()
                 geckoSession = null
             }
@@ -391,6 +479,9 @@ class WebAppActivity : ComponentActivity() {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 if (!url.isNullOrBlank()) {
                     currentUrl = url
+                    currentUrlState.value = url
+                    pageIsShorts.value = PullToRefreshPolicy.isShortsUrl(url)
+                    pageAtTop.value = true
                     val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(
                         url,
                         currentSettings.privacyLevel,
@@ -430,6 +521,19 @@ class WebAppActivity : ComponentActivity() {
             }
         }
 
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                finishRefreshingIndicator()
+                showSplash.value = false
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (progress >= 100) {
+                    finishRefreshingIndicator()
+                }
+            }
+        }
+
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onFirstComposite(session: GeckoSession) {
                 showSplash.value = false
@@ -437,6 +541,14 @@ class WebAppActivity : ComponentActivity() {
 
             override fun onFirstContentfulPaint(session: GeckoSession) {
                 showSplash.value = false
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                recoverCrashedOrKilledSession(app, session)
+            }
+
+            override fun onKill(session: GeckoSession) {
+                recoverCrashedOrKilledSession(app, session)
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
@@ -539,7 +651,8 @@ class WebAppActivity : ComponentActivity() {
                             artist = app.name,
                             artwork = activeBitmap,
                             isActive = true,
-                            isPlaying = true
+                            isPlaying = true,
+                            isStandaloneOwner = true
                         )
                     )
                 }
@@ -566,7 +679,8 @@ class WebAppActivity : ComponentActivity() {
                             title = title,
                             artist = artist,
                             artwork = activeBitmap,
-                            isActive = true
+                            isActive = true,
+                            isStandaloneOwner = true
                         )
                     )
                 }
@@ -575,12 +689,14 @@ class WebAppActivity : ComponentActivity() {
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("WebAppActivity") {
                     bindStandaloneMediaCommands(mediaSession)
+                    refreshBackgroundPermissionStatus()
                     MediaPlaybackBridge.startOrUpdateService(
                         applicationContext,
                         MediaPlaybackBridge.mediaInfo.value.copy(
                             tabId = ownerId,
                             isPlaying = true,
-                            isActive = true
+                            isActive = true,
+                            isStandaloneOwner = true
                         )
                     )
                 }
@@ -595,7 +711,8 @@ class WebAppActivity : ComponentActivity() {
                             MediaPlaybackBridge.mediaInfo.value.copy(
                                 tabId = ownerId,
                                 isPlaying = false,
-                                isActive = true
+                                isActive = true,
+                                isStandaloneOwner = true
                             )
                         )
                     }
@@ -649,11 +766,105 @@ class WebAppActivity : ComponentActivity() {
 
     private fun handleAppBack() {
         when {
+            showPermissionDialog.value -> showPermissionDialog.value = false
             showAppMenu.value -> showAppMenu.value = false
             isFullscreen -> geckoSession?.exitFullScreen()
             canGoBack -> geckoSession?.goBack()
             else -> moveTaskToBack(true)
         }
+    }
+
+    private fun isNotificationsGranted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun refreshBackgroundPermissionStatus() {
+        if (!currentSettings.backgroundPlayEnabled) {
+            missingPermissionSummary.value = null
+            return
+        }
+        val notificationsOk = isNotificationsGranted()
+        val batteryOk = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)
+        missingPermissionSummary.value = BackgroundPlaybackPolicy.buildMissingPermissionSummary(
+            notificationsGranted = notificationsOk,
+            batteryUnrestricted = batteryOk
+        )
+    }
+
+    private fun requestMissingBackgroundPermissions() {
+        if (!isNotificationsGranted() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SafeUtils.safeRun("WebAppActivity") {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            return
+        }
+        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)) {
+            BatteryOptimizationHelper.launchBatteryExemptionWithFallback(this)
+        }
+    }
+
+    private fun triggerReloadWithIndicator() {
+        val sess = geckoSession ?: return
+        isRefreshing.value = true
+        refreshResetJob?.cancel()
+        refreshResetJob = lifecycleScope.launch {
+            delay(PullToRefreshPolicy.REFRESH_TIMEOUT_MS)
+            isRefreshing.value = false
+        }
+        SafeUtils.safeRun("WebAppActivity") { sess.reload() }
+    }
+
+    private fun finishRefreshingIndicator() {
+        refreshResetJob?.cancel()
+        refreshResetJob = null
+        if (isRefreshing.value) {
+            runOnUiThread { isRefreshing.value = false }
+        }
+    }
+
+    private fun recoverCrashedOrKilledSession(app: InstalledWebApp, deadSession: GeckoSession) {
+        if (isFinishing || crashRecoveryAttempts >= 2) {
+            showSplash.value = false
+            return
+        }
+        crashRecoveryAttempts++
+        val restoreUrl = currentUrl.ifBlank { app.startUrl }
+        SafeUtils.safeRun("WebAppActivity") {
+            geckoViewRef?.releaseSession()
+            deadSession.close()
+        }
+        if (geckoSession === deadSession) {
+            geckoSession = null
+        }
+        lifecycleScope.launch {
+            delay(250L)
+            if (!isFinishing) {
+                ensureSessionReady(app.copy(startUrl = restoreUrl), currentSettings)
+                geckoViewRef?.let { view ->
+                    geckoSession?.let { view.setSession(it) }
+                }
+            }
+        }
+    }
+
+    private fun installScrollMetricsListener() {
+        val prev = GeckoEngineManager.onStandaloneScrollMetricsListener
+        previousScrollMetricsListener = prev
+        val listener: (String, Int, Boolean, Boolean, Boolean) -> Unit = { pageUrl, _, atTop, isShorts, isDraggingMedia ->
+            prev?.invoke(pageUrl, 0, atTop, isShorts, isDraggingMedia)
+            if (activityResumed) {
+                pageAtTop.value = atTop
+                pageIsShorts.value = isShorts || PullToRefreshPolicy.isShortsUrl(pageUrl)
+                pageDraggingMedia.value = isDraggingMedia
+            }
+        }
+        standaloneScrollMetricsListener = listener
+        GeckoEngineManager.onStandaloneScrollMetricsListener = listener
     }
 
     private fun openInNormalBrowser(url: String) {
@@ -896,8 +1107,15 @@ private fun WebAppStandaloneContent(
     showSplash: Boolean,
     isFullscreen: Boolean,
     isInPip: Boolean,
+    isRefreshing: Boolean,
+    isAtTop: Boolean,
+    isShortsPage: Boolean,
+    isVideoOrOverlayDragging: Boolean,
+    currentUrl: String,
     showAppMenu: Boolean,
     showRemoveConfirm: Boolean,
+    permissionBannerText: String?,
+    showPermissionDialog: Boolean,
     onAttachGeckoView: (GeckoView) -> Unit,
     onBackPressed: () -> Unit,
     onRevealMenu: () -> Unit,
@@ -906,7 +1124,11 @@ private fun WebAppStandaloneContent(
     onOpenInBrowser: () -> Unit,
     onRequestRemove: () -> Unit,
     onDismissRemove: () -> Unit,
-    onConfirmRemove: () -> Unit
+    onConfirmRemove: () -> Unit,
+    onDismissPermissionBanner: () -> Unit,
+    onOpenPermissionDialog: () -> Unit,
+    onDismissPermissionDialog: () -> Unit,
+    onGrantBackgroundPermissions: () -> Unit
 ) {
     BackHandler(onBack = onBackPressed)
     val bgInt = remember(app.backgroundColorHex, app.themeColorHex) {
@@ -916,6 +1138,11 @@ private fun WebAppStandaloneContent(
         )
     }
     val splashBg = Color(bgInt)
+    var pullOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isRefreshing) {
+        if (!isRefreshing) pullOffsetPx = 0f
+    }
 
     Box(
         modifier = Modifier
@@ -924,6 +1151,67 @@ private fun WebAppStandaloneContent(
             .then(
                 if (isFullscreen || isInPip) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()
             )
+            .pointerInput(
+                isAtTop,
+                isFullscreen,
+                isInPip,
+                isShortsPage,
+                isVideoOrOverlayDragging,
+                showAppMenu,
+                isRefreshing,
+                currentUrl
+            ) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    var trackingPull = false
+                    var latestOffset = 0f
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val activePointers = event.changes.count { it.pressed }
+                        if (activePointers == 0) {
+                            if (trackingPull && PullToRefreshPolicy.shouldTriggerRefresh(latestOffset, isRefreshing = isRefreshing)) {
+                                onReload()
+                            }
+                            pullOffsetPx = 0f
+                            break
+                        }
+                        if (activePointers != 1) {
+                            trackingPull = false
+                            pullOffsetPx = 0f
+                            continue
+                        }
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: continue
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (!trackingPull) {
+                            val allowed = PullToRefreshPolicy.canStartPull(
+                                isAtTop = isAtTop,
+                                isFullscreen = isFullscreen,
+                                isInPip = isInPip,
+                                isShortsPage = isShortsPage,
+                                isVideoOrOverlayDragging = isVideoOrOverlayDragging,
+                                isMenuOpen = showAppMenu,
+                                isRefreshing = isRefreshing,
+                                pointerCount = activePointers,
+                                currentUrl = currentUrl
+                            )
+                            if (allowed && PullToRefreshPolicy.isVerticalDownwardGesture(dx, dy)) {
+                                trackingPull = true
+                            }
+                        }
+                        if (trackingPull) {
+                            latestOffset = PullToRefreshPolicy.computePullOffset(dy)
+                            pullOffsetPx = latestOffset
+                            if (dy <= 0f) {
+                                trackingPull = false
+                                pullOffsetPx = 0f
+                            }
+                        }
+                    }
+                }
+            }
             .testTag("webapp_standalone_root")
     ) {
         AndroidView(
@@ -938,6 +1226,94 @@ private fun WebAppStandaloneContent(
                 .fillMaxSize()
                 .testTag("webapp_gecko_view")
         )
+
+        // Smooth pull-to-refresh floating pill indicator (shown only when pulling or actively refreshing).
+        if (!isFullscreen && !isInPip && (pullOffsetPx > 12f || isRefreshing)) {
+            val shownOffset = if (isRefreshing) 72f else pullOffsetPx.coerceAtMost(132f)
+            val progress = (pullOffsetPx / PullToRefreshPolicy.DEFAULT_TRIGGER_THRESHOLD_PX).coerceIn(0f, 1f)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, (shownOffset * 0.6f).roundToInt()) }
+                    .padding(top = 12.dp)
+                    .size(40.dp)
+                    .testTag("webapp_pull_to_refresh_indicator")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(20.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Pull to refresh",
+                            tint = if (progress >= 1f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = progress * 300f }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Dismissible shortcut banner asking for missing background-play permissions when needed.
+        if (!isFullscreen && !isInPip && !showSplash && permissionBannerText != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .testTag("webapp_bg_permission_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryAlert,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = permissionBannerText,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onOpenPermissionDialog,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("webapp_bg_permission_fix")
+                    ) {
+                        Text("Allow")
+                    }
+                    IconButton(
+                        onClick = onDismissPermissionBanner,
+                        modifier = Modifier.testTag("webapp_bg_permission_dismiss")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss permission reminder",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
 
         // Discreet right-edge swipe zone to open standalone app-mode menu (hidden during normal use).
         if (!isFullscreen && !isInPip) {
@@ -1014,7 +1390,7 @@ private fun WebAppStandaloneContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(app.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = "Standalone app mode",
+                                text = "Standalone app mode · shared browser storage",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1025,7 +1401,7 @@ private fun WebAppStandaloneContent(
                     WebAppMenuOption(icon = Icons.Rounded.Security, label = "Manage in Settings", onClick = onOpenInBrowser)
                     WebAppMenuOption(
                         icon = Icons.Rounded.DeleteOutline,
-                        label = "Remove shortcut data",
+                        label = "Remove shortcut",
                         onClick = onRequestRemove
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1038,7 +1414,7 @@ private fun WebAppStandaloneContent(
                 onDismissRequest = onDismissRemove,
                 title = { Text("Remove ${app.name}?") },
                 text = {
-                    Text("Removes this app entry from LumaBrowser. If an icon was pinned to your Android home screen, you may need to remove it manually from your launcher.")
+                    Text("Removes this shortcut entry from LumaBrowser. Cookies, logins, and site cache are shared with LumaBrowser and will stay intact. If pinned to your home screen, remove the launcher icon manually.")
                 },
                 confirmButton = {
                     TextButton(
@@ -1054,6 +1430,36 @@ private fun WebAppStandaloneContent(
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        if (showPermissionDialog) {
+            AlertDialog(
+                onDismissRequest = onDismissPermissionDialog,
+                title = { Text("Keep background playback active") },
+                text = {
+                    Text(
+                        "Android may pause music or hide controls when the screen turns off unless notifications and unrestricted battery are allowed for LumaBrowser. You can change these settings anytime."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = onGrantBackgroundPermissions,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("webapp_bg_permission_continue")
+                    ) {
+                        Text("Continue")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = onDismissPermissionDialog,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Text("Not now")
                     }
                 }
             )

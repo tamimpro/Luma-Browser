@@ -65,6 +65,7 @@ object WebAppRegistry {
             }
             _apps.value = list
             loaded = true
+            pruneOrphanedAssetsLocked(context, list)
             return list
         }
     }
@@ -113,7 +114,42 @@ object WebAppRegistry {
             val next = WebAppPolicy.removeFromRegistry(_apps.value, id)
             _apps.value = next
             persistLocked(context, next)
+            pruneOrphanedAssetsLocked(context, next)
         }
+    }
+
+    /**
+     * Deletes only orphaned shortcut icon PNGs and leftover registry temp files.
+     * Never deletes shared GeckoRuntime caches, cookies, logins, or site storage.
+     */
+    fun pruneOrphanedAssets(context: Context): Int {
+        synchronized(this) {
+            val list = ensureLoaded(context)
+            return pruneOrphanedAssetsLocked(context, list)
+        }
+    }
+
+    private fun pruneOrphanedAssetsLocked(context: Context, list: List<InstalledWebApp>): Int {
+        var deleted = 0
+        SafeUtils.safeRun("WebAppRegistry") {
+            val keepNames = list.flatMap { app ->
+                val explicit = app.iconFilePath.takeIf { it.isNotBlank() }?.let { File(it).name }
+                listOfNotNull("${app.id}.png", explicit)
+            }.toSet()
+            val dir = File(context.applicationContext.filesDir, ICONS_DIR)
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.name !in keepNames) {
+                        if (file.delete()) deleted++
+                    }
+                }
+            }
+            val tmpFile = File(context.applicationContext.filesDir, "$REGISTRY_FILE.tmp")
+            if (tmpFile.exists() && tmpFile.delete()) {
+                deleted++
+            }
+        }
+        return deleted
     }
 
     private fun persistLocked(context: Context, list: List<InstalledWebApp>) {
@@ -138,7 +174,13 @@ object WebAppRegistry {
     ): Pair<Bitmap, String> = withContext(Dispatchers.IO) {
         val downloaded = downloadBitmap(iconUrl)
         val rendered = if (downloaded != null) {
-            renderAdaptiveIconBitmap(downloaded, themeColorHex, isMaskable)
+            try {
+                renderAdaptiveIconBitmap(downloaded, themeColorHex, isMaskable)
+            } finally {
+                if (!downloaded.isRecycled) {
+                    downloaded.recycle()
+                }
+            }
         } else {
             renderMonogramIconBitmap(appName, themeColorHex)
         }

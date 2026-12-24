@@ -52,7 +52,8 @@ data class ActiveMediaInfo(
     val positionMs: Long = PlaybackState.PLAYBACK_POSITION_UNKNOWN,
     val durationMs: Long = -1L,
     val playbackRate: Float = 1.0f,
-    val canSeek: Boolean = false
+    val canSeek: Boolean = false,
+    val isStandaloneOwner: Boolean = false
 )
 
 /**
@@ -129,6 +130,7 @@ object MediaPlaybackBridge {
         userExplicitlyStopped = true
         isServiceRunning = false
         _mediaInfo.value = ActiveMediaInfo()
+        MediaPlaybackService.clearCheckpoint(context)
         SafeUtils.safeRun("MediaPlaybackBridge") {
             context.stopService(Intent(context, MediaPlaybackService::class.java))
         }
@@ -145,6 +147,74 @@ class MediaPlaybackService : Service() {
         const val ACTION_PAUSE = "com.example.media.PAUSE"
         const val ACTION_NEXT = "com.example.media.NEXT"
         const val ACTION_STOP = "com.example.media.STOP"
+        private const val CHECKPOINT_PREFS = "luma_playback_checkpoint"
+        private const val KEY_TAB_ID = "tab_id"
+        private const val KEY_TITLE = "title"
+        private const val KEY_ARTIST = "artist"
+        private const val KEY_POS_MS = "pos_ms"
+        private const val KEY_DUR_MS = "dur_ms"
+        private const val KEY_RATE = "rate"
+        private const val KEY_CAN_SEEK = "can_seek"
+        private const val KEY_STANDALONE = "standalone"
+        private const val KEY_WAS_PLAYING = "was_playing"
+        private const val KEY_ACTIVE = "active"
+        private const val KEY_SAVED_AT = "saved_at"
+
+        fun saveCheckpoint(context: Context, info: ActiveMediaInfo) {
+            if (!info.isActive) {
+                clearCheckpoint(context)
+                return
+            }
+            SafeUtils.safeRun("MediaService") {
+                context.applicationContext
+                    .getSharedPreferences(CHECKPOINT_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TAB_ID, info.tabId)
+                    .putString(KEY_TITLE, info.title)
+                    .putString(KEY_ARTIST, info.artist)
+                    .putLong(KEY_POS_MS, info.positionMs)
+                    .putLong(KEY_DUR_MS, info.durationMs)
+                    .putFloat(KEY_RATE, info.playbackRate)
+                    .putBoolean(KEY_CAN_SEEK, info.canSeek)
+                    .putBoolean(KEY_STANDALONE, info.isStandaloneOwner)
+                    .putBoolean(KEY_WAS_PLAYING, info.isPlaying)
+                    .putBoolean(KEY_ACTIVE, info.isActive)
+                    .putLong(KEY_SAVED_AT, System.currentTimeMillis())
+                    .apply()
+            }
+        }
+
+        fun loadCheckpoint(context: Context): ActiveMediaInfo? {
+            return SafeUtils.safeCall("MediaService", null) {
+                val prefs = context.applicationContext
+                    .getSharedPreferences(CHECKPOINT_PREFS, Context.MODE_PRIVATE)
+                if (!prefs.getBoolean(KEY_ACTIVE, false)) return@safeCall null
+                val tabId = prefs.getString(KEY_TAB_ID, "").orEmpty()
+                if (tabId.isBlank()) return@safeCall null
+                ActiveMediaInfo(
+                    tabId = tabId,
+                    title = prefs.getString(KEY_TITLE, "").orEmpty(),
+                    artist = prefs.getString(KEY_ARTIST, "").orEmpty(),
+                    isPlaying = prefs.getBoolean(KEY_WAS_PLAYING, false),
+                    isActive = true,
+                    positionMs = prefs.getLong(KEY_POS_MS, PlaybackState.PLAYBACK_POSITION_UNKNOWN),
+                    durationMs = prefs.getLong(KEY_DUR_MS, -1L),
+                    playbackRate = prefs.getFloat(KEY_RATE, 1.0f),
+                    canSeek = prefs.getBoolean(KEY_CAN_SEEK, false),
+                    isStandaloneOwner = prefs.getBoolean(KEY_STANDALONE, false)
+                )
+            }
+        }
+
+        fun clearCheckpoint(context: Context) {
+            SafeUtils.safeRun("MediaService") {
+                context.applicationContext
+                    .getSharedPreferences(CHECKPOINT_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+            }
+        }
     }
 
     private var mediaSession: MediaSession? = null
@@ -389,6 +459,18 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Restore lightweight playback metadata after an OS START_STICKY restart so we keep the
+        // notification alive instead of self-stopping with blank in-memory state.
+        if (intent == null &&
+            !MediaPlaybackBridge.mediaInfo.value.isActive &&
+            MediaPlaybackBridge.backgroundPlayEnabled &&
+            !MediaPlaybackBridge.userExplicitlyStopped
+        ) {
+            loadCheckpoint(this)?.let { restored ->
+                MediaPlaybackBridge.updateMedia(restored)
+            }
+        }
+
         // Call startForeground immediately so Android 12+ never throws ForegroundServiceDidNotStartInTimeException.
         val initialInfo = MediaPlaybackBridge.mediaInfo.value
         if (!isForeground) {
@@ -430,6 +512,8 @@ class MediaPlaybackService : Service() {
             return START_NOT_STICKY
         }
 
+        saveCheckpoint(this, info)
+
         if (info.isPlaying) {
             userExplicitlyPaused = false
             AudioOutputController.resetRecoveryForPlayback()
@@ -465,6 +549,7 @@ class MediaPlaybackService : Service() {
     private fun stopPlaybackAndService(invokeBridgeStop: Boolean) {
         MediaPlaybackBridge.userExplicitlyStopped = true
         MediaPlaybackBridge.isServiceRunning = false
+        clearCheckpoint(this)
         userExplicitlyPaused = true
         needsResumeAfterNetwork = false
         releaseWakeLock()

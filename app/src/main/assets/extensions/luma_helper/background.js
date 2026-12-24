@@ -72,7 +72,9 @@ const DEFAULT_AD_DOMAINS = [
   "dmsik.com", "go.dmsik.com", "faphouse4.com", "faphouse.com",
   "html-load.com", "stg.html-load.com", "0.stg.html-load.com", "cdn.html-load.com",
   "adtng.com", "twinrdsrv.com", "twinrdsyte.com", "xlirdr.com", "strpst.com",
-  "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com"
+  "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com",
+  "agl002.online", "spix.agl002.online", "v-c.spix.agl002.online",
+  "fygonotabozyju.com", "cdn.fygonotabozyju.com"
 ];
 
 const DEFAULT_PATH_MARKERS = [
@@ -106,6 +108,8 @@ const HOT_INDIA_HOST_RE = /(?:^|\.)hot-india\.[a-z]{2,}$/i;
 const FAPHOUSE_HOST_RE = /(?:^|\.)faphouse[0-9a-z-]*\.[a-z]{2,}$/i;
 const HTML_LOAD_HOST_RE = /(?:^|\.)(?:[0-9a-z-]+\.)*html-load\.[a-z]{2,}$/i;
 const DMSIK_HOST_RE = /(?:^|\.)dmsik\.[a-z]{2,}$/i;
+const AGL_AD_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*agl\d{2,4}\.(?:online|site|xyz|top|click|fun|live|shop|info|icu|pro)$/i;
+const FYGONOTABOZYJU_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*fygonotabozyju\.[a-z]{2,}$/i;
 const GO_SAFE_FIRST_PARTY_RE = /(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$/i;
 const GO_TRACKER_QUERY_RE = /(?:^|[?&])(?:userid|memberid|utm_source|utm_medium|utm_campaign|click_?id|subid|zoneid|aff_?id|creative_?id|campaign_?id)=/i;
 const ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
@@ -126,6 +130,8 @@ const DEFAULT_VIDEO_AD_DOMAINS = [
   "a.magsrv.com", "s.magsrv.com", "s.pemsrv.com",
   "a.tsyndicate.com", "s.tsyndicate.com", "ads.tsyndicate.com", "vast.tsyndicate.com",
   "cdn.html-load.com", "go.dmsik.com", "faphouse4.com",
+  "agl002.online", "spix.agl002.online", "v-c.spix.agl002.online",
+  "fygonotabozyju.com", "cdn.fygonotabozyju.com",
   "ads.youtube.com", "ad.youtube.com", "doubleclick.com", "googletagservices.com",
   "googleads.com", "googleadapis.com", "2mdn.net", "sizmek.com", "extremereach.com",
   "c3metrics.com", "exactag.com", "weborama.com", "nielsen.com", "comscore.com",
@@ -348,7 +354,7 @@ function isBlockedAdRequestUrl(url) {
   }
   if (isYoutubeAdHost(host) || host.startsWith("adservice.google.")) return true;
   if (hostMatchesSet(host, adDomainSet)) return true;
-  if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host)) return true;
+  if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host) || AGL_AD_HOST_RE.test(host) || FYGONOTABOZYJU_HOST_RE.test(host)) return true;
   if (isBlockedVideoAdRequest(url, host)) return true;
   if (isYoutubeHost(host)) return false;
 
@@ -641,7 +647,7 @@ try {
                 }
               }
             }
-            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost) || FAPHOUSE_HOST_RE.test(reqHost) || HTML_LOAD_HOST_RE.test(reqHost) || DMSIK_HOST_RE.test(reqHost));
+            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost) || FAPHOUSE_HOST_RE.test(reqHost) || HTML_LOAD_HOST_RE.test(reqHost) || DMSIK_HOST_RE.test(reqHost) || AGL_AD_HOST_RE.test(reqHost) || FYGONOTABOZYJU_HOST_RE.test(reqHost));
             if (!hitPath && !knownAdHit) return {};
           }
 

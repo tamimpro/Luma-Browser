@@ -139,8 +139,8 @@ class SessionVideoBufferCache(
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     companion object {
-        const val DEFAULT_MAX_BYTES = 128L * 1024L * 1024L
-        const val DEFAULT_LOW_STORAGE_CAP_BYTES = 24L * 1024L * 1024L
+        const val DEFAULT_MAX_BYTES = 48L * 1024L * 1024L
+        const val DEFAULT_LOW_STORAGE_CAP_BYTES = 12L * 1024L * 1024L
         private const val VOLATILE_SEGMENT_EPSILON_SEC = 0.25
 
         private val EXPIRING_QUERY_KEYS = setOf(
@@ -358,6 +358,27 @@ class SessionVideoBufferCache(
     fun clearSession() {
         synchronized(lock) {
             entries.clear()
+        }
+    }
+
+    /**
+     * Releases cached media bytes under OS memory pressure without breaking active playback.
+     * Non-aggressive trim activates the low-storage cap and evicts unprotected segments;
+     * aggressive trim drops all non-protected entries and clears everything if still over cap.
+     */
+    fun trimForMemoryPressure(aggressive: Boolean) {
+        synchronized(lock) {
+            lowStorageMode = true
+            if (aggressive) {
+                entries.entries.removeAll { (_, entry) ->
+                    entry.segments.none { entry.isSegmentProtected(it) }
+                }
+                entries.values.forEach { entry ->
+                    entry.segments.removeAll { !entry.isSegmentProtected(it) }
+                }
+                entries.entries.removeAll { (_, entry) -> entry.segments.isEmpty() }
+            }
+            evictIfNeeded()
         }
     }
 

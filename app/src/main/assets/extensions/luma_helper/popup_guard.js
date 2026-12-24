@@ -46,7 +46,9 @@
       "dmsik.com", "go.dmsik.com", "faphouse4.com", "faphouse.com",
       "html-load.com", "stg.html-load.com", "0.stg.html-load.com", "cdn.html-load.com",
       "adtng.com", "twinrdsrv.com", "twinrdsyte.com", "xlirdr.com", "strpst.com",
-      "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com"
+      "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com",
+      "agl002.online", "spix.agl002.online", "v-c.spix.agl002.online",
+      "fygonotabozyju.com", "cdn.fygonotabozyju.com"
     ]);
     var pathMarkers = [
       "/afu.php", "/popunder", "/pop-under", "/pop_under", "/popunder.js", "/pop.js",
@@ -69,6 +71,8 @@
     var FAPHOUSE_HOST_RE = /(?:^|\.)faphouse[0-9a-z-]*\.[a-z]{2,}$/i;
     var HTML_LOAD_HOST_RE = /(?:^|\.)(?:[0-9a-z-]+\.)*html-load\.[a-z]{2,}$/i;
     var DMSIK_HOST_RE = /(?:^|\.)dmsik\.[a-z]{2,}$/i;
+    var AGL_AD_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*agl\d{2,4}\.(?:online|site|xyz|top|click|fun|live|shop|info|icu|pro)$/i;
+    var FYGONOTABOZYJU_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*fygonotabozyju\.[a-z]{2,}$/i;
     var GO_SAFE_FIRST_PARTY_RE = /(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$/i;
     var GO_TRACKER_QUERY_RE = /(?:^|[?&])(?:userid|memberid|utm_source|utm_medium|utm_campaign|click_?id|subid|zoneid|aff_?id|creative_?id|campaign_?id)=/i;
     var ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
@@ -87,6 +91,8 @@
       "s.adtng.com", "a.adtng.com", "pt.adtng.com", "a.magsrv.com", "s.magsrv.com",
       "s.pemsrv.com", "a.tsyndicate.com", "s.tsyndicate.com", "ads.tsyndicate.com",
       "vast.tsyndicate.com", "cdn.html-load.com", "go.dmsik.com", "faphouse4.com",
+      "agl002.online", "spix.agl002.online", "v-c.spix.agl002.online",
+      "fygonotabozyju.com", "cdn.fygonotabozyju.com",
       "ads.youtube.com", "ad.youtube.com", "doubleclick.com", "googletagservices.com",
       "googleads.com", "googleadapis.com", "2mdn.net", "sizmek.com", "extremereach.com",
       "c3metrics.com", "exactag.com", "weborama.com", "nielsen.com", "comscore.com",
@@ -172,7 +178,7 @@
       if (host) {
         var canon = canonicalHost(host);
         if (host.indexOf("adservice.google.") === 0) return true;
-        if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host)) return true;
+        if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host) || AGL_AD_HOST_RE.test(host) || FYGONOTABOZYJU_HOST_RE.test(host)) return true;
         if (adDomainSet.has(host) || siteRememberedAdDomains.has(host) || siteRememberedAdDomains.has(canon)) return true;
         var idx = host.indexOf(".");
         while (idx !== -1) {
@@ -914,6 +920,20 @@
     // PART 3: PAGE SCROLL METRICS (for BUG 3 URL bar short-page protection)
     // =========================================================================
 
+    var isDraggingMediaTarget = false;
+    window.addEventListener("pointerdown", function (ev) {
+      try {
+        var t = ev && ev.target;
+        isDraggingMediaTarget = !!(t && t.closest && t.closest(
+          "video, audio, input[type='range'], [role='slider'], .plyr__progress, .vjs-progress-control, .jw-slider-time"
+        ));
+      } catch (_) {
+        isDraggingMediaTarget = false;
+      }
+    }, { passive: true, capture: true });
+    window.addEventListener("pointerup", function () { isDraggingMediaTarget = false; }, { passive: true, capture: true });
+    window.addEventListener("pointercancel", function () { isDraggingMediaTarget = false; }, { passive: true, capture: true });
+
     var scrollMetricsTimer = null;
     function reportPageScrollMetrics() {
       if (isDocumentFullscreen()) return;
@@ -927,12 +947,17 @@
         var viewportHeight = window.innerHeight || (docEl ? docEl.clientHeight : 0) || 0;
         var scrollY = window.scrollY || (docEl ? docEl.scrollTop : 0) || 0;
         if (viewportHeight <= 0) return;
+        var roundedY = Math.round(Math.max(0, scrollY));
+        var lowerHref = (window.location.href || "").toLowerCase();
         browser.runtime.sendMessage({
           type: "page_scroll_metrics",
           pageUrl: window.location.href || "",
           scrollHeight: Math.round(scrollHeight),
           viewportHeight: Math.round(viewportHeight),
-          scrollY: Math.round(scrollY)
+          scrollY: roundedY,
+          atTop: roundedY <= 2,
+          isShorts: lowerHref.indexOf("/shorts/") !== -1 || /\/shorts$/.test(lowerHref),
+          isDraggingMedia: isDraggingMediaTarget
         }).catch(function () {});
       } catch (_) {}
     }
@@ -2497,11 +2522,36 @@
     } else {
       initCosmeticFilter();
     }
+    function cleanupPopupGuard() {
+      if (scanTimer !== null) {
+        clearTimeout(scanTimer);
+        scanTimer = null;
+      }
+      if (scrollMetricsTimer !== null) {
+        clearTimeout(scrollMetricsTimer);
+        scrollMetricsTimer = null;
+      }
+      if (fastScrollIdleTimer !== null) {
+        clearTimeout(fastScrollIdleTimer);
+        fastScrollIdleTimer = null;
+      }
+      if (inlineSeekHudTimer !== null) {
+        clearTimeout(inlineSeekHudTimer);
+        inlineSeekHudTimer = null;
+      }
+      if (cosmeticObserver && observerActive) {
+        try { cosmeticObserver.disconnect(); } catch (_) {}
+        observerActive = false;
+      }
+    }
+
     window.addEventListener("load", function () {
       detectAndReportRedirectStub();
       bindAllVideos();
       reportPageScrollMetrics();
       if (adBlockEnabled && !isPlaybackSmoothMode()) scanDomForAds(document.body);
     }, { once: true });
+    window.addEventListener("pagehide", cleanupPopupGuard, { passive: true });
+    window.addEventListener("beforeunload", cleanupPopupGuard, { passive: true });
   } catch (_) {}
 })();

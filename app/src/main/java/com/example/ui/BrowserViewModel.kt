@@ -2502,6 +2502,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onMemoryPressure(trimLevel: Int) {
+        com.example.engine.GeckoEngineManager.onTrimMemory(level = trimLevel)
         if (!VideoRecoveryPolicy.isHeavyMemoryPressure(trimLevel)) return
         hadMemoryPressure = true
         val cluster = _clusterState.value

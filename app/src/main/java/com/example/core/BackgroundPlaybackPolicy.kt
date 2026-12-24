@@ -97,6 +97,50 @@ object BackgroundPlaybackPolicy {
         return backgroundPlayEnabled && !isIgnoringOptimizations && !userDismissedOrDeclined
     }
 
+    fun isStandaloneOwnerId(ownerId: String): Boolean {
+        if (ownerId.isBlank()) return false
+        return ownerId == WebAppPolicy.YOUTUBE_APP_ID ||
+            ownerId == WebAppPolicy.YOUTUBE_MUSIC_APP_ID ||
+            ownerId.startsWith("luma_pwa_")
+    }
+
+    /**
+     * Prevents a background browser tab from silently hijacking MediaPlaybackBridge callbacks
+     * (notification, lock screen, headset keys) while a standalone shortcut is actively playing.
+     * Explicit user-initiated play actions (`incomingExplicitPlay = true`) always take ownership.
+     */
+    fun shouldAllowMediaOwnerTakeover(
+        currentOwnerId: String,
+        incomingOwnerId: String,
+        isCurrentPlaying: Boolean,
+        currentOwnerIsStandalone: Boolean = isStandaloneOwnerId(currentOwnerId),
+        incomingOwnerIsStandalone: Boolean = isStandaloneOwnerId(incomingOwnerId),
+        incomingExplicitPlay: Boolean = false
+    ): Boolean {
+        if (incomingOwnerId.isBlank()) return false
+        if (currentOwnerId.isBlank() || currentOwnerId == incomingOwnerId) return true
+        if (incomingExplicitPlay) return true
+        if (currentOwnerIsStandalone && isCurrentPlaying && !incomingOwnerIsStandalone) {
+            return false
+        }
+        return true
+    }
+
+    fun buildMissingPermissionSummary(
+        notificationsGranted: Boolean,
+        batteryUnrestricted: Boolean
+    ): String? {
+        return when {
+            !notificationsGranted && !batteryUnrestricted ->
+                "Allow notifications and unrestricted battery so background playback keeps playing."
+            !notificationsGranted ->
+                "Allow notifications to keep media controls visible during background playback."
+            !batteryUnrestricted ->
+                "Allow unrestricted battery so Android does not stop music after the screen turns off."
+            else -> null
+        }
+    }
+
     fun detectManufacturer(rawManufacturer: String, rawBrand: String = ""): ManufacturerFamily {
         val combined = "${rawManufacturer.trim()} ${rawBrand.trim()}".lowercase()
         return when {

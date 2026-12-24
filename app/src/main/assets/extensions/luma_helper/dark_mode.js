@@ -1358,4 +1358,14 @@
       });
     }
   } catch (_) {}
+
+  function cleanupDarkMode() {
+    if (darkScrollTimer !== null) {
+      clearTimeout(darkScrollTimer);
+      darkScrollTimer = null;
+    }
+    disconnectObserver();
+  }
+  window.addEventListener("pagehide", cleanupDarkMode, { passive: true });
+  window.addEventListener("beforeunload", cleanupDarkMode, { passive: true });
 })();

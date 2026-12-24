@@ -476,7 +476,7 @@ class WatchMovieTest {
 
         val gradle = File(projectRoot, "app/build.gradle.kts").readText()
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 32"))
-        assertTrue(gradle.contains("""versionName = "1.1.30""""))
+        assertTrue(gradle.contains("versionCode = 33"))
+        assertTrue(gradle.contains("""versionName = "1.1.31""""))
     }
 }

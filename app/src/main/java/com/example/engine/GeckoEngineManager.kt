@@ -9,6 +9,8 @@ import com.example.core.DohProvider
 import com.example.core.GoogleDomainPolicy
 import com.example.core.LocalNetworkPolicy
 import com.example.core.LumaThemeMode
+import com.example.core.MediaRenderHealthPolicy
+import com.example.core.MediaRenderProfile
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
 import android.content.res.Configuration
@@ -166,6 +168,12 @@ object GeckoEngineManager {
     @Volatile
     var onDarkModeStatusListener: ((SiteDarkStatusReport) -> Unit)? = null
 
+    @Volatile
+    var onStandaloneScrollMetricsListener: ((pageUrl: String, scrollY: Int, isAtTop: Boolean, isShorts: Boolean, isDraggingMedia: Boolean) -> Unit)? = null
+
+    @Volatile
+    private var lastAppliedRenderProfile: MediaRenderProfile = MediaRenderHealthPolicy.BALANCED_PROFILE
+
     val sessionVideoBufferCache = SessionVideoBufferCache()
 
     private val _detectedManifestByHost = MutableStateFlow<Map<String, WebAppManifestInfo>>(emptyMap())
@@ -182,6 +190,47 @@ object GeckoEngineManager {
 
     fun clearTabVideoBufferCache(tabId: String) {
         sessionVideoBufferCache.clearTab(tabId)
+    }
+
+    /**
+     * Adjusts media buffers and hardware forcing flags dynamically when memory/thermal pressure rises.
+     */
+    fun applyMediaRenderProfile(profile: MediaRenderProfile) {
+        if (lastAppliedRenderProfile == profile) return
+        lastAppliedRenderProfile = profile
+        sessionVideoBufferCache.setLowStorageMode(profile == MediaRenderHealthPolicy.CONSTRAINED_PROFILE)
+        if (runtime == null) return
+        SafeUtils.safeRun(TAG) {
+            val branch = GeckoPreferenceController.PREF_BRANCH_USER
+            GeckoPreferenceController.setGeckoPref("media.hardware-video-decoding.force-enabled", profile.forceHardwareDecode, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.audio", profile.audioEvictionThresholdBytes, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.video", profile.videoEvictionThresholdBytes, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_size", profile.mediaCacheSizeKb, branch)
+            GeckoPreferenceController.setGeckoPref("media.video-queue.default-size", profile.videoQueueDefaultSize, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_readahead_limit", profile.cacheReadaheadLimitSec, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_resume_threshold", profile.cacheResumeThresholdSec, branch)
+            GeckoPreferenceController.setGeckoPref("layers.acceleration.force-enabled", profile.forceLayerAcceleration, branch)
+        }
+    }
+
+    fun onTrimMemory(
+        level: Int,
+        isLowRamDevice: Boolean = false,
+        isPowerSaveMode: Boolean = false,
+        thermalStatusSevereOrHigher: Boolean = false
+    ) {
+        if (MediaRenderHealthPolicy.shouldEnableLowStorageCap(level)) {
+            sessionVideoBufferCache.trimForMemoryPressure(
+                aggressive = MediaRenderHealthPolicy.shouldTrimBufferAggressively(level)
+            )
+        }
+        val profile = MediaRenderHealthPolicy.resolveProfile(
+            isLowRamDevice = isLowRamDevice,
+            trimMemoryLevel = level,
+            isPowerSaveMode = isPowerSaveMode,
+            thermalStatusSevereOrHigher = thermalStatusSevereOrHigher
+        )
+        applyMediaRenderProfile(profile)
     }
 
     fun latestUserTapContext(): UserTapContext? = lastUserTapContext
@@ -760,9 +809,10 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("dom.disable_open_during_load", settings.blockPopupsEnabled, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_maximum", 3, branch)
             GeckoPreferenceController.setGeckoPref("dom.popup_allowed_events", "click dblclick", branch)
-            // Maximum video & audio quality configuration (H.264, VP9, AV1 HW decode; full-channel/full-rate audio; no voice routing or downmix).
+            // Balanced mobile media & audio quality configuration (H.264, VP9, AV1 HW decode; full-channel/full-rate audio; bounded buffers).
+            val renderProfile = lastAppliedRenderProfile
             GeckoPreferenceController.setGeckoPref("media.hardware-video-decoding.enabled", true, branch)
-            GeckoPreferenceController.setGeckoPref("media.hardware-video-decoding.force-enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("media.hardware-video-decoding.force-enabled", renderProfile.forceHardwareDecode, branch)
             GeckoPreferenceController.setGeckoPref("media.av1.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("media.av1.use-dav1d", true, branch)
             GeckoPreferenceController.setGeckoPref("media.mediasource.enabled", true, branch)
@@ -777,12 +827,12 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("media.hls.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("media.cubeb.output_voice_routing", false, branch)
             GeckoPreferenceController.setGeckoPref("media.audio.max_channels", 8, branch)
-            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.audio", 33554432, branch)
-            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.video", 209715200, branch)
-            GeckoPreferenceController.setGeckoPref("media.cache_size", 512000, branch)
-            GeckoPreferenceController.setGeckoPref("media.video-queue.default-size", 16, branch)
-            GeckoPreferenceController.setGeckoPref("media.cache_readahead_limit", 120, branch)
-            GeckoPreferenceController.setGeckoPref("media.cache_resume_threshold", 60, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.audio", renderProfile.audioEvictionThresholdBytes, branch)
+            GeckoPreferenceController.setGeckoPref("media.mediasource.eviction_threshold.video", renderProfile.videoEvictionThresholdBytes, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_size", renderProfile.mediaCacheSizeKb, branch)
+            GeckoPreferenceController.setGeckoPref("media.video-queue.default-size", renderProfile.videoQueueDefaultSize, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_readahead_limit", renderProfile.cacheReadaheadLimitSec, branch)
+            GeckoPreferenceController.setGeckoPref("media.cache_resume_threshold", renderProfile.cacheResumeThresholdSec, branch)
             GeckoPreferenceController.setGeckoPref("media.suspend-bkgnd-video.enabled", !settings.backgroundPlayEnabled, branch)
             GeckoPreferenceController.setGeckoPref("nglayout.initialpaint.delay", 0, branch)
             GeckoPreferenceController.setGeckoPref("nglayout.initialpaint.delay_in_oopif", 0, branch)
@@ -791,7 +841,7 @@ object GeckoEngineManager {
             // Match active display refresh rate (90/120/144 Hz) and hardware compositing for smooth scrolling.
             GeckoPreferenceController.setGeckoPref("layout.frame_rate", -1, branch)
             GeckoPreferenceController.setGeckoPref("gfx.webrender.all", true, branch)
-            GeckoPreferenceController.setGeckoPref("layers.acceleration.force-enabled", true, branch)
+            GeckoPreferenceController.setGeckoPref("layers.acceleration.force-enabled", renderProfile.forceLayerAcceleration, branch)
         }
     }
 
@@ -1167,11 +1217,22 @@ object GeckoEngineManager {
                                                             )
                                                         }
                                                         "page_scroll_metrics" -> {
+                                                            val pageUrl = obj.optString("pageUrl", "")
+                                                            val scrollHeight = obj.optInt("scrollHeight", 0)
+                                                            val viewportHeight = obj.optInt("viewportHeight", 0)
+                                                            val scrollY = obj.optInt("scrollY", 0)
                                                             onPageScrollMetricsListener?.invoke(
-                                                                obj.optString("pageUrl", ""),
-                                                                obj.optInt("scrollHeight", 0),
-                                                                obj.optInt("viewportHeight", 0),
-                                                                obj.optInt("scrollY", 0)
+                                                                pageUrl,
+                                                                scrollHeight,
+                                                                viewportHeight,
+                                                                scrollY
+                                                            )
+                                                            onStandaloneScrollMetricsListener?.invoke(
+                                                                pageUrl,
+                                                                scrollY,
+                                                                obj.optBoolean("atTop", scrollY <= 2),
+                                                                obj.optBoolean("isShorts", false),
+                                                                obj.optBoolean("isDraggingMedia", false)
                                                             )
                                                         }
                                                         "redirect_stub_detected" -> {
@@ -1439,12 +1500,13 @@ object GeckoEngineManager {
             appendLine("  media.hls.enabled: true")
             appendLine("  media.cubeb.output_voice_routing: false")
             appendLine("  media.audio.max_channels: 8")
-            appendLine("  media.mediasource.eviction_threshold.audio: 33554432")
-            appendLine("  media.mediasource.eviction_threshold.video: 209715200")
-            appendLine("  media.cache_size: 512000")
-            appendLine("  media.video-queue.default-size: 16")
-            appendLine("  media.cache_readahead_limit: 120")
-            appendLine("  media.cache_resume_threshold: 60")
+            val defaultProfile = MediaRenderHealthPolicy.BALANCED_PROFILE
+            appendLine("  media.mediasource.eviction_threshold.audio: ${defaultProfile.audioEvictionThresholdBytes}")
+            appendLine("  media.mediasource.eviction_threshold.video: ${defaultProfile.videoEvictionThresholdBytes}")
+            appendLine("  media.cache_size: ${defaultProfile.mediaCacheSizeKb}")
+            appendLine("  media.video-queue.default-size: ${defaultProfile.videoQueueDefaultSize}")
+            appendLine("  media.cache_readahead_limit: ${defaultProfile.cacheReadaheadLimitSec}")
+            appendLine("  media.cache_resume_threshold: ${defaultProfile.cacheResumeThresholdSec}")
             appendLine("  media.suspend-bkgnd-video.enabled: ${!settings.backgroundPlayEnabled}")
             appendLine("  nglayout.initialpaint.delay: 0")
             appendLine("  nglayout.initialpaint.delay_in_oopif: 0")
@@ -1452,7 +1514,7 @@ object GeckoEngineManager {
             appendLine("  gfx.color_management.enablev4: true")
             appendLine("  layout.frame_rate: -1")
             appendLine("  gfx.webrender.all: true")
-            appendLine("  layers.acceleration.force-enabled: true")
+            appendLine("  layers.acceleration.force-enabled: ${defaultProfile.forceLayerAcceleration}")
             appendLine("  privacy.resistFingerprinting: $isStrict")
             appendLine("  privacy.resistFingerprinting.pbmode: $isStrict")
             appendLine("  privacy.fingerprintingProtection: $isStrict")

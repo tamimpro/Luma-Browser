@@ -59,7 +59,9 @@
     "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com", "onclkds.com",
     "onclickmax.com", "onclickperformance.com", "onclickprediction.com",
     "onclicksuper.com", "oclasrv.com", "adnium.com", "zeropark.com",
-    "trafficforce.com", "deloplen.com", "thaudray.com", "uiz.io"
+    "trafficforce.com", "deloplen.com", "thaudray.com", "uiz.io",
+    "agl002.online", "spix.agl002.online", "v-c.spix.agl002.online",
+    "fygonotabozyju.com", "cdn.fygonotabozyju.com"
   ];
   let pathMarkers = [
     "/inpage-push", "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
@@ -79,6 +81,8 @@
   const FAPHOUSE_HOST_RE = /(?:^|\.)faphouse[0-9a-z-]*\.[a-z]{2,}$/i;
   const HTML_LOAD_HOST_RE = /(?:^|\.)(?:[0-9a-z-]+\.)*html-load\.[a-z]{2,}$/i;
   const DMSIK_HOST_RE = /(?:^|\.)dmsik\.[a-z]{2,}$/i;
+  const AGL_AD_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*agl\d{2,4}\.(?:online|site|xyz|top|click|fun|live|shop|info|icu|pro)$/i;
+  const FYGONOTABOZYJU_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*fygonotabozyju\.[a-z]{2,}$/i;
   const GO_SAFE_FIRST_PARTY_RE = /(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$/i;
   const GO_TRACKER_QUERY_RE = /(?:^|[?&])(?:userid|memberid|utm_source|utm_medium|utm_campaign|click_?id|subid|zoneid|aff_?id|creative_?id|campaign_?id)=/i;
   const ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
@@ -217,7 +221,15 @@
     "script[src*='dmsik.com']",
     "a[href*='go.dmsik.com']",
     "a[href*='faphouse']",
-    "img[src*='faphouse']"
+    "img[src*='faphouse']",
+    "iframe[src*='agl002.online']",
+    "script[src*='agl002.online']",
+    "a[href*='agl002.online']",
+    "img[src*='agl002.online']",
+    "iframe[src*='fygonotabozyju']",
+    "script[src*='fygonotabozyju']",
+    "a[href*='fygonotabozyju']",
+    "img[src*='fygonotabozyju']"
   ].join(",\n") + ` {
     display: none !important;
     visibility: hidden !important;
@@ -331,7 +343,7 @@
     if (!url || typeof url !== "string") return false;
     const host = extractHost(url);
     if (host && hostMatchesList(host, CMP_DOMAINS)) return false;
-    if (host && (host.startsWith("adservice.google.") || HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host) || hostMatchesList(host, adDomains) || hostMatchesList(host, rememberedAdDomains))) {
+    if (host && (host.startsWith("adservice.google.") || HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host) || AGL_AD_HOST_RE.test(host) || FYGONOTABOZYJU_HOST_RE.test(host) || hostMatchesList(host, adDomains) || hostMatchesList(host, rememberedAdDomains))) {
       return true;
     }
     const lower = url.toLowerCase();
@@ -1126,6 +1138,36 @@
     }
   } catch (_) {}
 
+  const lifecycleTimers = new Set();
+  function scheduleLifecycleTimer(fn, delayMs) {
+    const id = setTimeout(() => {
+      lifecycleTimers.delete(id);
+      if (enabled && !isFullscreenPaused()) fn();
+    }, delayMs);
+    lifecycleTimers.add(id);
+    return id;
+  }
+
+  function cleanupFloatingGuard() {
+    stopObserver();
+    lifecycleTimers.forEach((id) => clearTimeout(id));
+    lifecycleTimers.clear();
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+      flushScheduled = false;
+    }
+    if (scrollSettleTimer !== null) {
+      clearTimeout(scrollSettleTimer);
+      scrollSettleTimer = null;
+    }
+    if (flushRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(flushRafId);
+      flushRafId = null;
+      flushScheduled = false;
+    }
+  }
+
   // 3. Respect host fullscreen state and live remembered ad domain updates.
   try {
     if (typeof browser !== "undefined" && browser.runtime && browser.runtime.onMessage) {
@@ -1134,7 +1176,7 @@
         if (msg.action === "fullscreen_state") {
           hostFullscreenActive = !!msg.active;
           if (!hostFullscreenActive && enabled) {
-            setTimeout(() => scanRootTargeted(document), 180);
+            scheduleLifecycleTimer(() => scanRootTargeted(document), 180);
           }
         } else if (msg.action === "update_remembered_ad_domains" && Array.isArray(msg.entries)) {
           const pageCanon = canonicalHost(location.hostname || "");
@@ -1151,7 +1193,7 @@
           }
           rememberedAdDomains = list;
           if (enabled && !isFullscreenPaused()) {
-            setTimeout(() => scanRootTargeted(document), 80);
+            scheduleLifecycleTimer(() => scanRootTargeted(document), 80);
           }
         }
       });
@@ -1163,10 +1205,10 @@
     if (!enabled) return;
     injectStyleIntoRoot(document);
     startObserver();
-    scanRootTargeted(document);
-    setTimeout(() => scanRootTargeted(document), 600);
-    setTimeout(() => scanRootTargeted(document), 1800);
-    setTimeout(() => scanRootTargeted(document), 4200);
+    if (!isFullscreenPaused()) scanRootTargeted(document);
+    scheduleLifecycleTimer(() => scanRootTargeted(document), 600);
+    scheduleLifecycleTimer(() => scanRootTargeted(document), 1800);
+    scheduleLifecycleTimer(() => scanRootTargeted(document), 4200);
   };
 
   if (document.readyState === "loading") {
@@ -1175,7 +1217,7 @@
     runBoundedPostLoadSweeps();
   }
   window.addEventListener("load", () => {
-    if (enabled) scanRootTargeted(document);
+    if (enabled && !isFullscreenPaused()) scanRootTargeted(document);
   }, { once: true });
 
   // 5. Passive post-scroll settle sweep catches scroll-triggered sticky/slide-in ads without scrolling jank.
@@ -1205,4 +1247,7 @@
       }
     }, 320);
   }, { passive: true });
+
+  window.addEventListener("pagehide", cleanupFloatingGuard, { passive: true });
+  window.addEventListener("beforeunload", cleanupFloatingGuard, { passive: true });
 })();

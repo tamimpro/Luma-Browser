@@ -467,6 +467,12 @@ object PopupBlockerPolicy {
         "mnaspm.com",
         "bngpt.com",
         "bidgear.com",
+        // Rotating ad-delivery and CDN ad-serving variants (1.1.31)
+        "agl002.online",
+        "spix.agl002.online",
+        "v-c.spix.agl002.online",
+        "fygonotabozyju.com",
+        "cdn.fygonotabozyju.com",
         // Measurement, verification, video ad serving & viewability domains (1.1.30)
         "innovid.com",
         "sizmek.com",
@@ -702,6 +708,11 @@ object PopupBlockerPolicy {
         "cdn.html-load.com",
         "go.dmsik.com",
         "faphouse4.com",
+        "agl002.online",
+        "spix.agl002.online",
+        "v-c.spix.agl002.online",
+        "fygonotabozyju.com",
+        "cdn.fygonotabozyju.com",
         "ads.youtube.com",
         "ad.youtube.com",
         "doubleclick.com",
@@ -780,6 +791,16 @@ object PopupBlockerPolicy {
         RegexOption.IGNORE_CASE
     )
 
+    private val aglRotatingAdHostRegex = Regex(
+        """(?:^|\.)(?:[a-z0-9-]+\.)*agl\d{2,4}\.(?:online|site|xyz|top|click|fun|live|shop|info|icu|pro)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val fygonotabozyjuAdHostRegex = Regex(
+        """(?:^|\.)(?:[a-z0-9-]+\.)*fygonotabozyju\.[a-z]{2,}$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val goSafeFirstPartyHostRegex = Regex(
         """(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$""",
         RegexOption.IGNORE_CASE
@@ -804,7 +825,9 @@ object PopupBlockerPolicy {
                 hotIndiaBrandHostRegex.containsMatchIn(host) ||
                 faphouseRotatingHostRegex.containsMatchIn(host) ||
                 htmlLoadSessionHostRegex.containsMatchIn(host) ||
-                dmsikAdHostRegex.containsMatchIn(host)
+                dmsikAdHostRegex.containsMatchIn(host) ||
+                aglRotatingAdHostRegex.containsMatchIn(host) ||
+                fygonotabozyjuAdHostRegex.containsMatchIn(host)
             ) {
                 return true
             }

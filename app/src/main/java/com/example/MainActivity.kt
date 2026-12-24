@@ -1043,6 +1043,36 @@ private fun LumaBrowserRoot(
         }
     }
 
+    val mediaSnapshot by com.example.media.MediaPlaybackBridge.mediaInfo.collectAsStateWithLifecycle()
+    var bgPermPromptDismissed by remember { mutableStateOf(false) }
+    var showBgPermDialog by remember { mutableStateOf(false) }
+    var bgPermPromptText by remember { mutableStateOf<String?>(null) }
+    val bgNotifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        if (!com.example.media.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
+            com.example.media.BatteryOptimizationHelper.launchBatteryExemptionWithFallback(context)
+        }
+    }
+    LaunchedEffect(mediaSnapshot.isPlaying, settings.backgroundPlayEnabled) {
+        if (!mediaSnapshot.isPlaying || !settings.backgroundPlayEnabled || bgPermPromptDismissed) return@LaunchedEffect
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val batteryOk = com.example.media.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+        val summary = com.example.core.BackgroundPlaybackPolicy.buildMissingPermissionSummary(
+            notificationsGranted = notifOk,
+            batteryUnrestricted = batteryOk
+        )
+        if (summary != null) {
+            bgPermPromptText = summary
+            showBgPermDialog = true
+        }
+    }
+
     val backPressContext = BackPressContext(
         confirmBeforeExit = settings.confirmBeforeExit,
         isExitDialogVisible = showExitDialog,
@@ -2248,6 +2278,52 @@ private fun LumaBrowserRoot(
                 onLater = { viewModel.onEntryUpdateLater() }
             )
         }
+    }
+
+    if (showBgPermDialog && bgPermPromptText != null && !isExiting) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                showBgPermDialog = false
+                bgPermPromptDismissed = true
+            },
+            title = { androidx.compose.material3.Text("Keep background playback active") },
+            text = { androidx.compose.material3.Text(bgPermPromptText ?: "") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showBgPermDialog = false
+                        bgPermPromptDismissed = true
+                        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                                PackageManager.PERMISSION_GRANTED
+                        } else {
+                            true
+                        }
+                        if (!notifOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            bgNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else if (!com.example.media.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
+                            com.example.media.BatteryOptimizationHelper.launchBatteryExemptionWithFallback(context)
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("main_bg_permission_continue")
+                ) {
+                    androidx.compose.material3.Text("Continue")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showBgPermDialog = false
+                        bgPermPromptDismissed = true
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    androidx.compose.material3.Text("Not now")
+                }
+            }
+        )
     }
 
     if (showExitDialog && !isExiting) {
