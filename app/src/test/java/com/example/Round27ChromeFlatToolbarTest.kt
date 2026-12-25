@@ -149,8 +149,8 @@ class Round27ChromeFlatToolbarTest {
     @Test
     fun versionIs1_1_25Code27AndZeroEmDashesInModifiedFiles() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(33, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.31", BuildConfig.VERSION_NAME)
+        assertEquals(34, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.32", BuildConfig.VERSION_NAME)
 
         val files = listOf(
             "app/build.gradle.kts",

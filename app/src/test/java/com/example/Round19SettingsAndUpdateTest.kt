@@ -106,7 +106,7 @@ class Round19SettingsAndUpdateTest {
         assertTrue("theme_picker" in SettingsCatalog.visibleItemIds("nebula", values))
         assertTrue("aod_vfx" in SettingsCatalog.visibleItemIds("aod vfx", values))
         assertTrue("crossfade" in SettingsCatalog.visibleItemIds("crossfade", values))
-        assertTrue("geckoview_version" in SettingsCatalog.visibleItemIds("geckoview", values))
+        assertTrue("geckoview_version" in SettingsCatalog.visibleItemIds("engine", values))
         assertTrue("search_engine" in SettingsCatalog.visibleItemIds("duckduckgo", values))
 
         val downloadMatches = SettingsCatalog.visibleItemIds("download", values)
@@ -145,7 +145,7 @@ class Round19SettingsAndUpdateTest {
         assertTrue("Expected app/build.gradle.kts to exist", gradleFile.exists())
         val gradleText = gradleFile.readText()
         assertTrue(gradleText.contains("versionCode = 33"))
-        assertTrue(gradleText.contains("versionName = \"1.1.31\""))
+        assertTrue(gradleText.contains("versionName = \"1.1.32\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
 
         assertEquals(

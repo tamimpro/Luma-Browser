@@ -206,8 +206,8 @@ class AodVisualActivity : ComponentActivity() {
                 style = initialStyle,
                 mode = currentMode,
                 initialRenderMode = initialRenderMode,
-                title = media.title.ifBlank { "Now Playing" },
-                artist = media.artist.ifBlank { "LumaBrowser" },
+                title = com.example.core.LumaBrandPolicy.resolveMediaNotificationTitle(media.title),
+                artist = com.example.core.LumaBrandPolicy.resolveMediaNotificationSubtitle(media.artist, "LumaBrowser"),
                 isPlaying = media.isPlaying,
                 onTogglePlayPause = {
                     if (media.isPlaying) {

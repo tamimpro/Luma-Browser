@@ -30,7 +30,7 @@ enum class SettingsGroup(
     UPDATES_ABOUT(
         id = "updates_about",
         title = "Updates and About",
-        shortSummary = "Updates, version, GeckoView engine"
+        shortSummary = "Updates, version, Luma engine"
     )
 }
 
@@ -122,8 +122,8 @@ object SettingsCatalog {
             id = "firefox_addons",
             group = SettingsGroup.GENERAL,
             section = SettingsSection.GEN_BEHAVIOUR,
-            title = "Firefox Add-ons",
-            description = "Install and manage GeckoView extensions.",
+            title = "Luma Add-ons",
+            description = "Install and manage Luma extensions.",
             keywords = listOf("extensions", "addon", "add-on", "ublock", "xpi", "plugin")
         ),
         SettingsItemMeta(
@@ -361,9 +361,9 @@ object SettingsCatalog {
             id = "geckoview_version",
             group = SettingsGroup.UPDATES_ABOUT,
             section = SettingsSection.UPD_INFO,
-            title = "GeckoView version",
-            description = "Mozilla Firefox rendering engine powering LumaBrowser.",
-            keywords = listOf("gecko", "geckoview", "mozilla", "firefox", "engine", "about"),
+            title = "Luma engine version",
+            description = "Luma rendering engine powering LumaBrowser.",
+            keywords = listOf("luma", "engine", "version", "about"),
             isReadOnly = true
         )
     )

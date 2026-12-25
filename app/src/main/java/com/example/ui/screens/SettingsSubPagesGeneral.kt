@@ -186,8 +186,8 @@ internal fun GeneralSettingsPage(
             ) {
                 SettingsNavRow(
                     icon = Icons.Rounded.Extension,
-                    title = "Firefox Add-ons",
-                    subtitle = "Install and manage GeckoView extensions",
+                    title = "Luma Add-ons",
+                    subtitle = "Install and manage Luma extensions",
                     tag = "open_addons_button",
                     onClick = onOpenAddons
                 )
@@ -668,8 +668,8 @@ internal fun UpdatesAboutSettingsPage(
             ) {
                 SettingsInfoRow(
                     icon = Icons.Rounded.Security,
-                    title = "GeckoView version",
-                    description = "Mozilla Firefox rendering engine powering LumaBrowser.",
+                    title = "Luma engine version",
+                    description = "Luma rendering engine powering LumaBrowser.",
                     valueText = geckoVersion,
                     tag = "settings_geckoview_version_row"
                 )

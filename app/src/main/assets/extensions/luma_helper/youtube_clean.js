@@ -789,7 +789,8 @@
 
     // Event-driven in-player and Shorts ad skipper (no polling loops or observers).
     var adSavedMediaState = new WeakMap();
-    var SKIP_BUTTON_SEL = ".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, [class*='skip-ad-button']";
+    var MAX_SKIPPABLE_AD_DURATION_SEC = 180;
+    var SKIP_BUTTON_SEL = ".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-slot button, [class*='skip-ad-button']";
 
     function isProvableAdPlaying(video) {
       if (!video || !video.closest) return false;
@@ -805,7 +806,13 @@
           }
           return false;
         }
-        if (video.closest(".html5-video-player.ad-showing, .html5-video-player.ad-interrupting, .ad-showing, .ad-interrupting")) {
+        var adPlayer = video.closest(".html5-video-player.ad-showing, .html5-video-player.ad-interrupting, .ad-showing, .ad-interrupting");
+        if (adPlayer) {
+          // Guard against stale .ad-showing class lingering after YouTube swaps back to a long main video/song.
+          var dur = video.duration;
+          if (Number.isFinite(dur) && dur > MAX_SKIPPABLE_AD_DURATION_SEC) {
+            return false;
+          }
           return true;
         }
       } catch (_) {}
@@ -846,7 +853,7 @@
         if (video.playbackRate < 8) {
           video.playbackRate = 16;
         }
-        if (Number.isFinite(video.duration) && video.duration > 0.3 && video.currentTime < video.duration - 0.15) {
+        if (Number.isFinite(video.duration) && video.duration > 0.3 && video.duration <= MAX_SKIPPABLE_AD_DURATION_SEC && video.currentTime < video.duration - 0.15) {
           video.currentTime = Math.max(0, video.duration - 0.05);
         }
       } catch (_) {}
@@ -855,9 +862,15 @@
     function onCaptureMediaEvent(e) {
       var target = e && e.target;
       if (target && target.tagName === "VIDEO") {
+        if (e.type === "loadstart" || e.type === "emptied") {
+          restoreAdSavedState(target);
+          return;
+        }
         handlePotentialAdVideo(target);
       }
     }
+    doc.addEventListener("loadstart", onCaptureMediaEvent, true);
+    doc.addEventListener("emptied", onCaptureMediaEvent, true);
     doc.addEventListener("play", onCaptureMediaEvent, true);
     doc.addEventListener("playing", onCaptureMediaEvent, true);
     doc.addEventListener("loadedmetadata", onCaptureMediaEvent, true);

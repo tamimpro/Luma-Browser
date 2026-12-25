@@ -51,7 +51,7 @@ object AudioQualityPolicy {
         "Requests the website's highest available audio stream without unnecessary downgrading. " +
             "YouTube and most web streams are lossy (Opus/AAC), not lossless. " +
             "EQ and loudness apply through Android audio effects when allowed by your device; " +
-            "GeckoView controls the internal web mixer."
+            "Luma controls the internal web mixer."
 
     fun clampBandDb(db: Int): Int = db.coerceIn(MIN_BAND_DB, MAX_BAND_DB)
 

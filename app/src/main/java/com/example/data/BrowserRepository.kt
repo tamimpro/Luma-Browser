@@ -31,6 +31,9 @@ class BrowserRepository(
 
     companion object {
         const val REMOVED_BD_RAILWAY_HOST: String = "eticket.railway.gov.bd"
+        const val REPLACED_HEAVENS_ABOVE_HOST: String = "heavens-above.com"
+        const val NEWSTODAY_TITLE: String = "NewsToday"
+        const val NEWSTODAY_URL: String = "https://tangailtodaynews.blogspot.com/"
 
         val BD_TRAVEL_SHORTCUTS: List<Pair<String, String>> = listOf(
             "BD Tickets" to "https://bdtickets.com/"
@@ -43,6 +46,31 @@ class BrowserRepository(
 
         fun findBangladeshRailwayShortcutIds(existing: List<ShortcutEntity>): List<Long> {
             return existing.filter(::isRemovedBangladeshRailwayShortcut).map { it.id }
+        }
+
+        fun isReplacedHeavensAboveShortcut(shortcut: ShortcutEntity): Boolean {
+            val host = UrlUtils.extractHost(shortcut.url).lowercase().removePrefix("www.")
+            return host == REPLACED_HEAVENS_ABOVE_HOST || host.endsWith(".$REPLACED_HEAVENS_ABOVE_HOST")
+        }
+
+        fun findHeavensAboveShortcutIds(existing: List<ShortcutEntity>): List<Long> {
+            return existing.filter(::isReplacedHeavensAboveShortcut).map { it.id }
+        }
+
+        fun computeNewsTodayReplacement(existing: List<ShortcutEntity>): ShortcutEntity? {
+            val hasNewsToday = existing.any {
+                UrlUtils.extractHost(it.url).equals("tangailtodaynews.blogspot.com", ignoreCase = true)
+            }
+            if (hasNewsToday) return null
+            val targetOrder = existing.firstOrNull(::isReplacedHeavensAboveShortcut)?.sortOrder
+                ?: ((existing.maxOfOrNull { it.sortOrder } ?: -1) + 1)
+            return ShortcutEntity(
+                title = NEWSTODAY_TITLE,
+                url = NEWSTODAY_URL,
+                sortOrder = targetOrder,
+                isAstronomy = false,
+                faviconUrl = UrlUtils.buildFaviconUrl(NEWSTODAY_URL)
+            )
         }
 
         fun computeMissingBdTravelShortcuts(
@@ -72,6 +100,7 @@ class BrowserRepository(
         val alreadySeededBase = settingsStore.isShortcutsSeeded()
         val alreadySeededBdTravel = settingsStore.isBdTravelShortcutsSeeded()
         val alreadyRemovedRailway = settingsStore.isBdRailwayShortcutRemoved()
+        val alreadyReplacedHeavens = settingsStore.isHeavensAboveReplacedWithNewsToday()
         if (!alreadySeededBase) {
             if (db.shortcutDao().count() == 0) {
                 val baseDefaults = listOf(
@@ -85,7 +114,7 @@ class BrowserRepository(
                     ShortcutEntity(title = "NASA", url = "https://www.nasa.gov", sortOrder = 7, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.nasa.gov")),
                     ShortcutEntity(title = "Space.com", url = "https://www.space.com", sortOrder = 8, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.space.com")),
                     ShortcutEntity(title = "Time and Date", url = "https://www.timeanddate.com/astronomy/", sortOrder = 9, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.timeanddate.com")),
-                    ShortcutEntity(title = "Heavens-Above", url = "https://www.heavens-above.com", sortOrder = 10, isAstronomy = true, faviconUrl = UrlUtils.buildFaviconUrl("https://www.heavens-above.com"))
+                    ShortcutEntity(title = NEWSTODAY_TITLE, url = NEWSTODAY_URL, sortOrder = 10, isAstronomy = false, faviconUrl = UrlUtils.buildFaviconUrl(NEWSTODAY_URL))
                 )
                 val allDefaults = baseDefaults + computeMissingBdTravelShortcuts(baseDefaults)
                 db.shortcutDao().insertAll(allDefaults)
@@ -93,6 +122,7 @@ class BrowserRepository(
             settingsStore.markShortcutsSeeded()
             settingsStore.markBdTravelShortcutsSeeded()
             settingsStore.markBdRailwayShortcutRemoved()
+            settingsStore.markHeavensAboveReplacedWithNewsToday()
             return@safeRun
         }
 
@@ -115,6 +145,21 @@ class BrowserRepository(
                 db.shortcutDao().deleteById(id)
             }
             settingsStore.markBdRailwayShortcutRemoved()
+        }
+
+        if (!alreadyReplacedHeavens) {
+            val existing = db.shortcutDao().getAll()
+            val heavensIds = findHeavensAboveShortcutIds(existing)
+            if (heavensIds.isNotEmpty()) {
+                val replacement = computeNewsTodayReplacement(existing)
+                heavensIds.forEach { id ->
+                    db.shortcutDao().deleteById(id)
+                }
+                if (replacement != null) {
+                    db.shortcutDao().insert(replacement)
+                }
+            }
+            settingsStore.markHeavensAboveReplacedWithNewsToday()
         }
     }
 

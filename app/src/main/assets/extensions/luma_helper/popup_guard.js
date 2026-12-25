@@ -1957,19 +1957,78 @@
       } catch (_) {}
     }
 
+    var inlineReflowHinted = new WeakSet();
+    var INLINE_CONTROL_BAR_SEL = ".vjs-control-bar, .jw-controlbar, .plyr__controls, .shaka-controls-container, .fp_controls, .kt-controls, .dplayer-controller, .art-bottom, .fluid_controls_container, [class*='timebar'], [class*='time-bar'], [class*='seekbar'], [class*='seek-bar'], [class*='control-bar'], [class*='controlbar']";
+
+    function isDecorativeBackgroundVideo(video) {
+      if (!video) return true;
+      try {
+        if (video.hasAttribute("loop") && video.hasAttribute("muted") && video.hasAttribute("autoplay") && !video.hasAttribute("controls")) {
+          var dur = video.duration;
+          if (!Number.isFinite(dur) || dur <= 20) return true;
+        }
+        var rect = video.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && (rect.width < 120 || rect.height < 80)) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function ensureInlineVideoTimebarVisible(video) {
+      if (!video || video.tagName !== "VIDEO" || isDocumentFullscreen()) return;
+      try {
+        var host = (window.location.hostname || "").toLowerCase();
+        // YouTube & YouTube Music manage their own native mobile/music players.
+        if (host.indexOf("youtube.com") !== -1 || host.indexOf("youtube-nocookie.com") !== -1) return;
+        if (isDecorativeBackgroundVideo(video)) return;
+
+        var container = findPlayerContainerForVideo(video);
+        if (container && container.matches && container.matches(PLAYER_AD_STATE_SELECTOR)) return;
+
+        var customBar = container && container.querySelector ? container.querySelector(INLINE_CONTROL_BAR_SEL) : null;
+        if (customBar) {
+          var cs = window.getComputedStyle(customBar);
+          var rect = customBar.getBoundingClientRect();
+          var collapsed = (cs.opacity === "0" || cs.visibility === "hidden" || rect.height === 0);
+          if (collapsed && !customBar.hasAttribute("data-luma-inline-bar")) {
+            customBar.setAttribute("data-luma-inline-bar", "1");
+            customBar.style.setProperty("visibility", "visible", "important");
+            customBar.style.setProperty("opacity", "1", "important");
+            customBar.style.setProperty("pointer-events", "auto", "important");
+            if (cs.display === "none") {
+              customBar.style.setProperty("display", "flex", "important");
+            }
+          }
+          // Trigger one resize reflow per inline video so custom players compute seekbar width immediately.
+          if (!inlineReflowHinted.has(video) && rect.height <= 1) {
+            inlineReflowHinted.add(video);
+            try { window.dispatchEvent(new Event("resize")); } catch (_) {}
+          }
+        } else if (!video.hasAttribute("controls")) {
+          // No custom player controls found: expose native inline controls without creating duplicates.
+          video.controls = true;
+          video.setAttribute("data-luma-inline-controls", "1");
+        }
+      } catch (_) {}
+    }
+
     function bindVideoElement(video) {
       if (!video || boundVideos.has(video)) return;
       boundVideos.add(video);
       neutralizePlayerClickOverlays(video);
       hidePlayerAdOverlays(video);
+      ensureInlineVideoTimebarVisible(video);
 
       video.addEventListener("loadedmetadata", function () {
+        ensureInlineVideoTimebarVisible(video);
         preferInitialMaximumQuality(video);
         trySafeSkipInVideoAd(video);
         if (isDocumentFullscreen()) emitVideoState(video, true);
       }, { passive: true });
 
       video.addEventListener("canplay", function () {
+        ensureInlineVideoTimebarVisible(video);
         trySafeSkipInVideoAd(video);
       }, { passive: true });
 
@@ -1978,6 +2037,7 @@
         videoPlayingCount = Math.max(1, videoPlayingCount + 1);
         smoothPlaybackSinceAt = Date.now();
         pauseCosmeticWorkForPlayback();
+        ensureInlineVideoTimebarVisible(video);
         preferInitialMaximumQuality(video);
         trySafeSkipInVideoAd(video);
         emitVideoState(video, true);
@@ -1986,6 +2046,7 @@
       video.addEventListener("playing", function () {
         activeVideoRef = video;
         pauseCosmeticWorkForPlayback();
+        ensureInlineVideoTimebarVisible(video);
         preferInitialMaximumQuality(video);
         trySafeSkipInVideoAd(video);
         emitVideoState(video, true);

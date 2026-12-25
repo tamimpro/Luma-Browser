@@ -25,6 +25,9 @@ import com.example.core.BlockedPopupEntry
 import com.example.core.BlockedPopupReason
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
+import com.example.core.CacheOptimizePhase
+import com.example.core.CacheOptimizePolicy
+import com.example.core.CacheOptimizeUiState
 import com.example.core.CrossfadeConfig
 import com.example.core.CrossfadePhase
 import com.example.core.DarkWebsitePolicy
@@ -49,6 +52,8 @@ import com.example.core.PermissionDefaultMode
 import com.example.core.PopupBlockedBannerState
 import com.example.core.PopupBlockerPolicy
 import com.example.core.PrivacyLevel
+import com.example.core.PrivateSessionPolicy
+import com.example.core.PrivateSessionSearchState
 import com.example.core.SafeUtils
 import com.example.core.SearchEngine
 import com.example.core.SettingsGroup
@@ -67,6 +72,7 @@ import com.example.core.VideoProbeResult
 import com.example.core.VideoRecoveryPolicy
 import com.example.crash.CrashHandler
 import com.example.data.BookmarkEntity
+import com.example.data.CacheOptimizer
 import com.example.data.DownloadEntity
 import com.example.data.HistoryEntity
 import com.example.data.ShortcutEntity
@@ -273,6 +279,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _entryUpdatePromptRelease = MutableStateFlow<ReleaseAssetInfo?>(null)
     val entryUpdatePromptRelease: StateFlow<ReleaseAssetInfo?> = _entryUpdatePromptRelease.asStateFlow()
+
+    private val _privateSessionSearch = MutableStateFlow(PrivateSessionSearchState())
+    val privateSessionSearch: StateFlow<PrivateSessionSearchState> = _privateSessionSearch.asStateFlow()
+
+    private val _cacheOptimizeState = MutableStateFlow(CacheOptimizeUiState())
+    val cacheOptimizeState: StateFlow<CacheOptimizeUiState> = _cacheOptimizeState.asStateFlow()
+
+    private val exitCleanupScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
 
     val audioCapabilities: StateFlow<AudioCapabilities> =
         com.example.media.AudioOutputController.capabilities
@@ -527,6 +543,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 UnblockNavigationPolicy.decodeRememberedProviderMap(settingsStore.getRememberedDohProviders())
             )
             viewModelScope.launch { evaluateEntryUpdatePrompt() }
+            val cachedBytes = CacheOptimizer.measureUnnecessaryCacheBytes(app)
+            _cacheOptimizeState.value = _cacheOptimizeState.value.copy(measuredCacheBytes = cachedBytes)
         }
         viewModelScope.launch {
             combine(_openingFinished, homeReady, _settings) { opened, ready, latestSettings ->
@@ -667,13 +685,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun openUrlInActiveTabImmediate(rawInput: String) {
-        val resolved = UrlUtils.resolveInput(rawInput, settings.value.searchEngine)
+        val tab = activeTab() ?: return
+        val effectiveEngine = PrivateSessionPolicy.resolveEffectiveSearchEngine(
+            isPrivateTab = tab.isPrivate,
+            normalDefault = settings.value.searchEngine,
+            sessionState = _privateSessionSearch.value
+        )
+        val resolved = UrlUtils.resolveInput(rawInput, effectiveEngine)
         if (resolved.isBlank()) return
         if (UrlUtils.isExternalScheme(resolved)) {
             ExternalSchemeHandler.openExternalUri(app, resolved) { showToast(it) }
             return
         }
-        val tab = activeTab() ?: return
         if (LocalNetworkPolicy.isFtpUrl(resolved)) {
             openFtpUrlInTab(tab.id, resolved, recordHistoryStep = false)
             return
@@ -1181,9 +1204,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 sessionManager.getExistingSession(prevFsTabId)?.exitFullScreen()
             }
         }
+        val hadExistingPrivateTabs = _clusterState.value.tabs.any { it.isPrivate }
         val newId = UUID.randomUUID().toString()
         _tabSwitchDirection.value = 1
         _clusterState.value = TabGroupManager.openBlankTab(_clusterState.value, isPrivate, newId)
+        if (isPrivate) {
+            _privateSessionSearch.value = PrivateSessionPolicy.onPrivateSessionStarted(
+                current = _privateSessionSearch.value,
+                hadExistingPrivateTabs = hadExistingPrivateTabs,
+                normalDefault = _settings.value.searchEngine
+            )
+        }
         suggestionJob?.cancel()
         _suggestions.value = emptyList()
         _addressBar.value = AddressBarFocusPolicy.onExplicitNewBlankTab(_addressBar.value)
@@ -1295,6 +1326,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openLinkInNewTab(url: String, isPrivate: Boolean, switchTo: Boolean = false) {
+        val hadExistingPrivateTabs = _clusterState.value.tabs.any { it.isPrivate }
         val sourceId = _clusterState.value.activeTabId
         val newId = UUID.randomUUID().toString()
         val nextState = TabGroupManager.openLinkInNewTab(
@@ -1306,6 +1338,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             newTabId = newId
         )
         _clusterState.value = nextState
+        if (isPrivate && switchTo) {
+            _privateSessionSearch.value = PrivateSessionPolicy.onPrivateSessionStarted(
+                current = _privateSessionSearch.value,
+                hadExistingPrivateTabs = hadExistingPrivateTabs,
+                normalDefault = _settings.value.searchEngine
+            )
+        }
         // Never popup address bar or keyboard when opening a link in a new tab.
         _addressBar.value = AddressBarFocusPolicy.onLinkOpenedInNewTab(_addressBar.value)
         val created = nextState.tabs.firstOrNull { it.id == newId }
@@ -1455,6 +1494,77 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         GeckoEngineManager.clearPrivateBrowsingData()
         privateFtpOrigins.forEach { origin -> ftpCredentialsByOrigin.remove(origin) }
         privateFtpOrigins.clear()
+        _privateSessionSearch.value = PrivateSessionPolicy.onPrivateSessionEnded(_settings.value.searchEngine)
+    }
+
+    fun requestPrivateSearchEnginePicker() {
+        _privateSessionSearch.value = PrivateSessionPolicy.onPickerRequested(_privateSessionSearch.value)
+    }
+
+    fun togglePrivateSearchSaveAsDefault(checked: Boolean) {
+        _privateSessionSearch.value = PrivateSessionPolicy.onSaveAsDefaultToggled(
+            _privateSessionSearch.value,
+            checked
+        )
+    }
+
+    fun selectPrivateSearchEngine(engine: SearchEngine) {
+        val result = PrivateSessionPolicy.onEngineSelected(_privateSessionSearch.value, engine)
+        _privateSessionSearch.value = result.state
+        if (result.persistAsNormalDefault) {
+            setSearchEngine(engine)
+            showToast("Saved ${PrivateSessionPolicy.labelFor(engine)} as default")
+        } else {
+            showToast("Private session: ${PrivateSessionPolicy.labelFor(engine)}")
+        }
+    }
+
+    fun dismissPrivateSearchEnginePicker() {
+        _privateSessionSearch.value = PrivateSessionPolicy.onPickerDismissed(_privateSessionSearch.value)
+    }
+
+    fun dismissCacheOptimiseCard() {
+        _cacheOptimizeState.value = _cacheOptimizeState.value.copy(dismissedForLaunch = true)
+    }
+
+    fun dismissCacheOptimiseScreen() {
+        _cacheOptimizeState.value = _cacheOptimizeState.value.copy(screenVisible = false, phase = CacheOptimizePhase.IDLE)
+    }
+
+    fun startCacheOptimise() {
+        if (_cacheOptimizeState.value.phase == CacheOptimizePhase.CLEANING ||
+            _cacheOptimizeState.value.phase == CacheOptimizePhase.SCANNING
+        ) return
+        _cacheOptimizeState.value = _cacheOptimizeState.value.copy(
+            screenVisible = true,
+            phase = CacheOptimizePhase.SCANNING,
+            progress = 0.08f,
+            statusText = "Scanning temporary cache..."
+        )
+        viewModelScope.launch {
+            val freed = CacheOptimizer.cleanUnnecessaryCacheAnimated(app) { progress, status ->
+                _cacheOptimizeState.value = _cacheOptimizeState.value.copy(
+                    phase = if (progress < 0.25f) CacheOptimizePhase.SCANNING else CacheOptimizePhase.CLEANING,
+                    progress = progress,
+                    statusText = status
+                )
+            }
+            val remaining = CacheOptimizer.measureUnnecessaryCacheBytes(app)
+            _cacheOptimizeState.value = _cacheOptimizeState.value.copy(
+                measuredCacheBytes = remaining,
+                lastFreedBytes = freed,
+                phase = CacheOptimizePhase.DONE,
+                progress = 1f,
+                statusText = "Freed ${CacheOptimizePolicy.formatBytesCompact(freed)}",
+                dismissedForLaunch = true
+            )
+        }
+    }
+
+    fun cleanCacheOnExitNonBlocking() {
+        exitCleanupScope.launch {
+            CacheOptimizer.cleanUnnecessaryCacheOnExit(app)
+        }
     }
 
     fun closeOtherTabs(keepTabId: String) {
@@ -3285,6 +3395,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         GeckoEngineManager.onFullscreenOverlayStateListener = null
         GeckoEngineManager.onFullscreenExitIntentListener = null
         preFullscreenSnapshotProvider = null
+        cleanCacheOnExitNonBlocking()
         sessionManager.closeAllSessions()
         super.onCleared()
     }

@@ -670,8 +670,14 @@ class WebAppActivity : ComponentActivity() {
             override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
                 SafeUtils.safeRun("WebAppActivity") {
                     bindStandaloneMediaCommands(mediaSession)
-                    val title = meta.title?.takeIf { it.isNotBlank() } ?: app.name
-                    val artist = meta.artist?.takeIf { it.isNotBlank() } ?: app.name
+                    val title = com.example.core.LumaBrandPolicy.resolveMediaNotificationTitle(
+                        meta.title?.takeIf { it.isNotBlank() } ?: app.name,
+                        app.name
+                    )
+                    val artist = com.example.core.LumaBrandPolicy.resolveMediaNotificationSubtitle(
+                        meta.artist?.takeIf { it.isNotBlank() } ?: app.name,
+                        app.name
+                    )
                     MediaPlaybackBridge.startOrUpdateService(
                         applicationContext,
                         MediaPlaybackBridge.mediaInfo.value.copy(

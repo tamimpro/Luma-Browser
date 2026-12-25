@@ -1329,7 +1329,7 @@ fun AddonsScreen(
 ) {
     var xpiUrl by remember { mutableStateOf("") }
 
-    LibraryScaffold(title = "Firefox Add-ons", onBack = onBack) {
+    LibraryScaffold(title = "Luma Add-ons", onBack = onBack) {
         LazyColumn(
             contentPadding = PaddingValues(LumaSpace.lg),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1345,7 +1345,7 @@ fun AddonsScreen(
                         Text("Recommended Ad & Tracker Blocker", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Install uBlock Origin directly from Mozilla Add-ons via GeckoView WebExtensionController.",
+                            text = "Install uBlock Origin directly from the Luma Add-ons library.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

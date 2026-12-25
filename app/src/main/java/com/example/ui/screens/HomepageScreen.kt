@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +46,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.HorizontalDivider
@@ -72,11 +77,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.AstronomySnapshot
 import com.example.core.BrowserTab
+import com.example.core.CacheOptimizePolicy
+import com.example.core.CacheOptimizeUiState
 import com.example.core.LumaThemeMode
 import com.example.core.UrlUtils
 import com.example.data.ShortcutEntity
 import com.example.ui.components.LumaMotion
 import com.example.ui.components.MoonPhaseCanvas
+import com.example.ui.components.OptimiseBrowserCard
 import com.example.ui.components.SiteFavicon
 import com.example.ui.components.StarfieldBackdrop
 import com.example.ui.components.StarlightPulseDot
@@ -105,6 +113,11 @@ fun HomepageScreen(
     openWebTabs: List<BrowserTab> = emptyList(),
     onOpenExistingTab: (String) -> Unit = {},
     onOpenWatchMovie: () -> Unit = {},
+    privateSearchEngineLabel: String = "Brave (Recommended)",
+    onOpenPrivateSearchPicker: () -> Unit = {},
+    cacheOptimizeState: CacheOptimizeUiState = CacheOptimizeUiState(),
+    onOptimiseBrowser: () -> Unit = {},
+    onDismissOptimiseCard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -239,115 +252,225 @@ fun HomepageScreen(
                         }
                     }
 
-                    // Shortcuts Header (reclaims top vertical space cleanly with no redundant app title/tagline)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Shortcuts",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        TextButton(
-                            onClick = onAddShortcut,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("add_shortcut_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(LumaSpace.sm))
-
-                    // Even 4-column shortcut grid with real favicons and 2-line readable labels
-                    val rows = shortcuts.chunked(4)
-                    if (rows.isEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = cardSurfaceColor,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { onAddShortcut() }
-                        ) {
-                            Text(
-                                text = "No shortcuts pinned. Tap Add to pin a site.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(LumaSpace.lg)
-                            )
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(LumaSpace.sm)) {
-                            rows.forEachIndexed { rowIdx, rowItems ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm)
+                    AnimatedContent(
+                        targetState = isPrivate,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(LumaMotion.spec(true)) togetherWith fadeOut(LumaMotion.spec(true))
+                            } else {
+                                (fadeIn(LumaMotion.spec(false, durationMillis = 260)) +
+                                    scaleIn(initialScale = 0.96f, animationSpec = LumaMotion.spec(false, durationMillis = 260)))
+                                    .togetherWith(fadeOut(LumaMotion.spec(false, durationMillis = 160)))
+                            }
+                        },
+                        label = "privateHomeModeTransition"
+                    ) { privateModeActive ->
+                        if (privateModeActive) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 28.dp, bottom = LumaSpace.lg)
+                                    .testTag("private_mode_home_view"),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .border(
+                                            1.5.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                                            CircleShape
+                                        )
                                 ) {
-                                    rowItems.forEachIndexed { colIdx, item ->
-                                        val globalIdx = rowIdx * 4 + colIdx
-                                        AnimatedVisibility(
-                                            visible = revealed,
-                                            enter = if (reducedMotion) {
-                                                fadeIn(LumaMotion.spec(true))
-                                            } else {
-                                                fadeIn(
-                                                    LumaMotion.spec(
-                                                        reducedMotion = false,
-                                                        durationMillis = 220,
-                                                        delayMillis = (globalIdx * 18).coerceAtMost(180)
-                                                    )
-                                                ) + scaleIn(
-                                                    initialScale = 0.9f,
-                                                    animationSpec = LumaMotion.spec(
-                                                        reducedMotion = false,
-                                                        durationMillis = 220,
-                                                        delayMillis = (globalIdx * 18).coerceAtMost(180)
-                                                    )
-                                                )
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            ShortcutTile(
-                                                shortcut = item,
-                                                onClick = { onOpenShortcut(item) },
-                                                onLongClick = { onLongPressShortcut(item) },
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                    }
-                                    repeat(4 - rowItems.size) {
-                                        Spacer(modifier = Modifier.weight(1f))
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Shield,
+                                            contentDescription = "Private browsing active",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(40.dp)
+                                        )
                                     }
                                 }
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(
+                                    text = "Private Session",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Browsing history, cookies, and form data clear when you close all private tabs. Your normal shortcuts stay hidden here.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                )
+                                Spacer(modifier = Modifier.height(18.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                            RoundedCornerShape(50)
+                                        )
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { onOpenPrivateSearchPicker() }
+                                        .testTag("private_search_engine_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Search: $privateSearchEngineLabel",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (CacheOptimizePolicy.shouldShowOptimiseCard(
+                                        measuredCacheBytes = cacheOptimizeState.measuredCacheBytes,
+                                        dismissedForLaunch = cacheOptimizeState.dismissedForLaunch
+                                    )
+                                ) {
+                                    OptimiseBrowserCard(
+                                        measuredCacheBytes = cacheOptimizeState.measuredCacheBytes,
+                                        onOptimiseClick = onOptimiseBrowser,
+                                        onDismissClick = onDismissOptimiseCard,
+                                        modifier = Modifier.padding(bottom = LumaSpace.lg)
+                                    )
+                                }
+
+                                // Shortcuts Header (only shown in normal mode)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Shortcuts",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    TextButton(
+                                        onClick = onAddShortcut,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("add_shortcut_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Add", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(LumaSpace.sm))
+
+                                // Even 4-column shortcut grid with real favicons and 2-line readable labels
+                                val rows = shortcuts.chunked(4)
+                                if (rows.isEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = cardSurfaceColor,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { onAddShortcut() }
+                                    ) {
+                                        Text(
+                                            text = "No shortcuts pinned. Tap Add to pin a site.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(LumaSpace.lg)
+                                        )
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(LumaSpace.sm)) {
+                                        rows.forEachIndexed { rowIdx, rowItems ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(LumaSpace.sm)
+                                            ) {
+                                                rowItems.forEachIndexed { colIdx, item ->
+                                                    val globalIdx = rowIdx * 4 + colIdx
+                                                    AnimatedVisibility(
+                                                        visible = revealed,
+                                                        enter = if (reducedMotion) {
+                                                            fadeIn(LumaMotion.spec(true))
+                                                        } else {
+                                                            fadeIn(
+                                                                LumaMotion.spec(
+                                                                    reducedMotion = false,
+                                                                    durationMillis = 220,
+                                                                    delayMillis = (globalIdx * 18).coerceAtMost(180)
+                                                                )
+                                                            ) + scaleIn(
+                                                                initialScale = 0.9f,
+                                                                animationSpec = LumaMotion.spec(
+                                                                    reducedMotion = false,
+                                                                    durationMillis = 220,
+                                                                    delayMillis = (globalIdx * 18).coerceAtMost(180)
+                                                                )
+                                                            )
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        ShortcutTile(
+                                                            shortcut = item,
+                                                            onClick = { onOpenShortcut(item) },
+                                                            onLongClick = { onLongPressShortcut(item) },
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                }
+                                                repeat(4 - rowItems.size) {
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(LumaSpace.lg))
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(LumaSpace.lg))
+                    if (!isPrivate) {
+                        AnimatedVisibility(
+                            visible = revealed,
+                            enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 260, delayMillis = 40)) +
+                                slideInVertically(
+                                    initialOffsetY = { it / 10 },
+                                    animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 280, delayMillis = 40)
+                                )
+                        ) {
+                            WatchMovieHomeCard(onClick = onOpenWatchMovie)
+                        }
 
-                    AnimatedVisibility(
-                        visible = revealed,
-                        enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 260, delayMillis = 40)) +
-                            slideInVertically(
-                                initialOffsetY = { it / 10 },
-                                animationSpec = LumaMotion.spec(reducedMotion, durationMillis = 280, delayMillis = 40)
-                            )
-                    ) {
-                        WatchMovieHomeCard(onClick = onOpenWatchMovie)
+                        Spacer(modifier = Modifier.height(LumaSpace.lg))
                     }
 
-                    Spacer(modifier = Modifier.height(LumaSpace.lg))
-
-                    // Live Astronomy Widget Card with fade + gentle rise entrance
-                    AnimatedVisibility(
+                    // Live Astronomy Widget Card (only shown on normal homepage)
+                    if (!isPrivate) AnimatedVisibility(
                         visible = revealed,
                         enter = fadeIn(LumaMotion.spec(reducedMotion, durationMillis = 280, delayMillis = 60)) +
                             slideInVertically(

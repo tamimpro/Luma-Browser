@@ -54,6 +54,7 @@ class SettingsStore(context: Context) {
         val SHORTCUTS_SEEDED_ONCE = booleanPreferencesKey("shortcuts_seeded_once")
         val SHORTCUTS_SEEDED_V119_BD_TRAVEL = booleanPreferencesKey("shortcuts_seeded_v119_bd_travel")
         val SHORTCUTS_MIGRATED_REMOVE_BD_RAILWAY = booleanPreferencesKey("shortcuts_migrated_v121_remove_bd_railway")
+        val SHORTCUTS_MIGRATED_HEAVENS_TO_NEWSTODAY = booleanPreferencesKey("shortcuts_migrated_v132_heavens_to_newstoday")
         val SITE_SETTINGS_SEEDED_ONCE = booleanPreferencesKey("site_settings_seeded_once")
         val ACTIVE_TAB_ID = stringPreferencesKey("active_tab_id")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -170,6 +171,14 @@ class SettingsStore(context: Context) {
 
     suspend fun markBdRailwayShortcutRemoved() = SafeUtils.safeRun("SettingsStore") {
         dataStore.edit { it[Keys.SHORTCUTS_MIGRATED_REMOVE_BD_RAILWAY] = true }
+    }
+
+    suspend fun isHeavensAboveReplacedWithNewsToday(): Boolean = SafeUtils.safeCall("SettingsStore", false) {
+        dataStore.data.catch { emit(emptyPreferences()) }.first()[Keys.SHORTCUTS_MIGRATED_HEAVENS_TO_NEWSTODAY] == true
+    }
+
+    suspend fun markHeavensAboveReplacedWithNewsToday() = SafeUtils.safeRun("SettingsStore") {
+        dataStore.edit { it[Keys.SHORTCUTS_MIGRATED_HEAVENS_TO_NEWSTODAY] = true }
     }
 
     suspend fun isSiteSettingsSeeded(): Boolean = SafeUtils.safeCall("SettingsStore", false) {

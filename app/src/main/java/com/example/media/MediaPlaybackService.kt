@@ -37,6 +37,7 @@ import com.example.core.AudioFocusActionType
 import com.example.core.AudioFocusSignal
 import com.example.core.AudioSessionStateMachine
 import com.example.core.BackgroundPlaybackPolicy
+import com.example.core.LumaBrandPolicy
 import com.example.core.SafeUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,13 +96,19 @@ object MediaPlaybackBridge {
         }
     }
 
+    private fun sanitize(info: ActiveMediaInfo): ActiveMediaInfo = info.copy(
+        title = LumaBrandPolicy.sanitizeUserVisibleBrand(info.title),
+        artist = LumaBrandPolicy.sanitizeUserVisibleBrand(info.artist)
+    )
+
     fun updateMedia(info: ActiveMediaInfo) {
-        _mediaInfo.value = info
+        _mediaInfo.value = sanitize(info)
     }
 
     fun startOrUpdateService(context: Context, info: ActiveMediaInfo) {
-        _mediaInfo.value = info
-        if (info.isPlaying) {
+        val clean = sanitize(info)
+        _mediaInfo.value = clean
+        if (clean.isPlaying) {
             userExplicitlyStopped = false
         }
         SafeUtils.safeRun("MediaPlaybackBridge") {
@@ -170,8 +177,8 @@ class MediaPlaybackService : Service() {
                     .getSharedPreferences(CHECKPOINT_PREFS, Context.MODE_PRIVATE)
                     .edit()
                     .putString(KEY_TAB_ID, info.tabId)
-                    .putString(KEY_TITLE, info.title)
-                    .putString(KEY_ARTIST, info.artist)
+                    .putString(KEY_TITLE, LumaBrandPolicy.sanitizeUserVisibleBrand(info.title))
+                    .putString(KEY_ARTIST, LumaBrandPolicy.sanitizeUserVisibleBrand(info.artist))
                     .putLong(KEY_POS_MS, info.positionMs)
                     .putLong(KEY_DUR_MS, info.durationMs)
                     .putFloat(KEY_RATE, info.playbackRate)
@@ -193,8 +200,8 @@ class MediaPlaybackService : Service() {
                 if (tabId.isBlank()) return@safeCall null
                 ActiveMediaInfo(
                     tabId = tabId,
-                    title = prefs.getString(KEY_TITLE, "").orEmpty(),
-                    artist = prefs.getString(KEY_ARTIST, "").orEmpty(),
+                    title = LumaBrandPolicy.sanitizeUserVisibleBrand(prefs.getString(KEY_TITLE, "")),
+                    artist = LumaBrandPolicy.sanitizeUserVisibleBrand(prefs.getString(KEY_ARTIST, "")),
                     isPlaying = prefs.getBoolean(KEY_WAS_PLAYING, false),
                     isActive = true,
                     positionMs = prefs.getLong(KEY_POS_MS, PlaybackState.PLAYBACK_POSITION_UNKNOWN),
@@ -603,10 +610,12 @@ class MediaPlaybackService : Service() {
                     .setState(stateCode, info.positionMs, speed)
                     .build()
             )
+            val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
+            val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
             session.setMetadata(
                 MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, info.title.ifBlank { "Now Playing" })
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, info.artist.ifBlank { "LumaBrowser" })
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, safeArtist)
                     .apply {
                         if (info.durationMs > 0L) {
                             putLong(MediaMetadata.METADATA_KEY_DURATION, info.durationMs)
@@ -682,9 +691,12 @@ class MediaPlaybackService : Service() {
             stopPi
         ).build()
 
+        val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
+        val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle(info.title.ifBlank { "Now Playing" })
-            .setContentText(info.artist.ifBlank { "LumaBrowser" })
+            .setSubText(LumaBrandPolicy.APP_BRAND_NAME)
+            .setContentTitle(safeTitle)
+            .setContentText(safeArtist)
             .setSmallIcon(R.drawable.ic_stat_luma)
             .setLargeIcon(info.artwork)
             .setContentIntent(openIntent)

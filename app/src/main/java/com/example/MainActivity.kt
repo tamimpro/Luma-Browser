@@ -356,6 +356,7 @@ class MainActivity : ComponentActivity() {
                         onPinToHomeScreen = { title, url -> pinSiteToAndroidHomeScreen(title, url) },
                         onQueryLocation = { fetchLastKnownLocationAndUpdateAstronomy() },
                         onExitApp = {
+                            viewModel.cleanCacheOnExitNonBlocking()
                             if (!isFinishing && !isDestroyed) {
                                 finish()
                             }
@@ -865,6 +866,8 @@ private fun LumaBrowserRoot(
     val findQuery by viewModel.findQuery.collectAsStateWithLifecycle()
     val engineStatus by viewModel.engineStatus.collectAsStateWithLifecycle()
     val astronomy by viewModel.astronomy.collectAsStateWithLifecycle()
+    val privateSessionSearch by viewModel.privateSessionSearch.collectAsStateWithLifecycle()
+    val cacheOptimizeState by viewModel.cacheOptimizeState.collectAsStateWithLifecycle()
     val tabSwitchDirection by viewModel.tabSwitchDirection.collectAsStateWithLifecycle()
     val isScrollAtTop by viewModel.isScrollAtTop.collectAsStateWithLifecycle()
     val openingFinished by viewModel.openingFinished.collectAsStateWithLifecycle()
@@ -1249,7 +1252,14 @@ private fun LumaBrowserRoot(
                         onOpenWatchMovie = {
                             viewModel.dismissAddressEditing()
                             viewModel.setActivePanel(ActivePanel.WatchMovie)
-                        }
+                        },
+                        privateSearchEngineLabel = com.example.core.PrivateSessionPolicy.labelFor(
+                            privateSessionSearch.selectedEngine
+                        ),
+                        onOpenPrivateSearchPicker = { viewModel.requestPrivateSearchEnginePicker() },
+                        cacheOptimizeState = cacheOptimizeState,
+                        onOptimiseBrowser = { viewModel.startCacheOptimise() },
+                        onDismissOptimiseCard = { viewModel.dismissCacheOptimiseCard() }
                     )
                 } else if (activeTab.isFtpPage) {
                     val ftpState = ftpStatesByTab[activeTab.id]
@@ -2258,6 +2268,20 @@ private fun LumaBrowserRoot(
             }
         )
     }
+
+    if (privateSessionSearch.pickerVisible && activeTab?.isPrivate == true) {
+        com.example.ui.dialogs.PrivateSearchEngineDialog(
+            state = privateSessionSearch,
+            onToggleSaveAsDefault = { viewModel.togglePrivateSearchSaveAsDefault(it) },
+            onSelectEngine = { viewModel.selectPrivateSearchEngine(it) },
+            onDismiss = { viewModel.dismissPrivateSearchEnginePicker() }
+        )
+    }
+
+    com.example.ui.components.OptimiseBrowserCleanScreen(
+        state = cacheOptimizeState,
+        onDoneDismiss = { viewModel.dismissCacheOptimiseScreen() }
+    )
 
     if (showUpdateDialog) {
         AppUpdateDialog(

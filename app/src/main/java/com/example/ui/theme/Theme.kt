@@ -127,7 +127,7 @@ fun resolveChromeToolbarColors(
 
     // Dark themes always use a calm flat neutral toolbar close to the page bottom (never a bright purple card).
     val neutralToolbarBg = when {
-        isPrivateMode -> Color(0xFF161518)
+        isPrivateMode -> Color(0xFF161026)
         themeMode == LumaThemeMode.AMOLED_BLACK -> Color(0xFF0A0A0C)
         themeMode == LumaThemeMode.NEBULA -> Color(0xFF121215)
         themeMode == LumaThemeMode.GALAXY -> Color(0xFF111215)
@@ -138,12 +138,12 @@ fun resolveChromeToolbarColors(
         else -> Color(0xFF101216)
     }
     val neutralOmniboxBg = when {
-        isPrivateMode -> Color(0xFF26242A)
+        isPrivateMode -> Color(0xFF251B3D)
         themeMode == LumaThemeMode.AMOLED_BLACK -> Color(0xFF1C1C20)
         else -> Color(0xFF232428)
     }
     val neutralOmniboxFocusedBg = when {
-        isPrivateMode -> Color(0xFF2E2C33)
+        isPrivateMode -> Color(0xFF2F234D)
         themeMode == LumaThemeMode.AMOLED_BLACK -> Color(0xFF232328)
         else -> Color(0xFF2A2C31)
     }

@@ -2108,8 +2108,14 @@ class TabSessionManager(
                 SafeUtils.safeRun("TabSessionManager") {
                     mediaSessions[tabId] = mediaSession
                     val tab = callbacks.currentTab(tabId)
-                    val title = meta.title?.takeIf { it.isNotBlank() } ?: tab?.title ?: "Playing Media"
-                    val artist = meta.artist?.takeIf { it.isNotBlank() } ?: tab?.host ?: "LumaBrowser"
+                    val title = com.example.core.LumaBrandPolicy.resolveMediaNotificationTitle(
+                        meta.title?.takeIf { it.isNotBlank() } ?: tab?.title,
+                        tab?.host
+                    )
+                    val artist = com.example.core.LumaBrandPolicy.resolveMediaNotificationSubtitle(
+                        meta.artist?.takeIf { it.isNotBlank() } ?: tab?.host,
+                        tab?.host
+                    )
                     val cur = MediaPlaybackBridge.mediaInfo.value
                     val canTake = com.example.core.BackgroundPlaybackPolicy.shouldAllowMediaOwnerTakeover(
                         currentOwnerId = cur.tabId,

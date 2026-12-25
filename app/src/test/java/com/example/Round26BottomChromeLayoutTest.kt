@@ -83,13 +83,13 @@ class Round26BottomChromeLayoutTest {
     @Test
     fun versionIs1_1_25Code27AndNoEmDashesInModifiedFiles() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(33, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.31", BuildConfig.VERSION_NAME)
+        assertEquals(34, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.32", BuildConfig.VERSION_NAME)
 
         val gradle = File(root, "app/build.gradle.kts").readText()
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 33"))
-        assertTrue(gradle.contains("""versionName = "1.1.31""""))
+        assertTrue(gradle.contains("versionCode = 34"))
+        assertTrue(gradle.contains("""versionName = "1.1.32""""))
 
         val modified = listOf(
             "app/build.gradle.kts",

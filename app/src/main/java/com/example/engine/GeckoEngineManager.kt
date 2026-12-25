@@ -620,7 +620,7 @@ object GeckoEngineManager {
         } catch (t: Throwable) {
             runtime = null
             SafeUtils.safeLog(TAG, "Failed to create GeckoRuntime", t)
-            val detail = "${t::class.java.simpleName}: ${t.message ?: "Mozilla GeckoView engine could not start."}"
+            val detail = "${t::class.java.simpleName}: ${t.message ?: "Luma engine could not start."}"
             _engineStatus.value = EngineStatus.Failed(detail)
             null
         }
@@ -1093,10 +1093,10 @@ object GeckoEngineManager {
     }
 
     fun getGeckoVersion(): String {
-        return SafeUtils.safeCall(TAG, "Mozilla GeckoView") {
+        return SafeUtils.safeCall(TAG, "Luma Engine") {
             val ver = org.mozilla.geckoview.BuildConfig.MOZ_APP_VERSION
             val build = org.mozilla.geckoview.BuildConfig.MOZ_APP_BUILDID
-            "GeckoView $ver ($build)"
+            "Luma Engine $ver ($build)"
         }
     }
 

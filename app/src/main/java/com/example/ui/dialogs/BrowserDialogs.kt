@@ -834,7 +834,7 @@ fun SiteShieldDialog(
                                 }
                             } else if (isSecureConnection) {
                                 Text(
-                                    text = "TLS verified by GeckoView for $host. Certificate chain metadata was not exposed for this response.",
+                                    text = "TLS verified by Luma for $host. Certificate chain metadata was not exposed for this response.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1623,7 +1623,7 @@ fun AddonInstallPromptDialog(
         title = { Text("Install ${request.name}?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("This Firefox add-on requests:")
+                Text("This Luma add-on requests:")
                 val items = (request.permissions + request.origins).take(8)
                 if (items.isEmpty()) {
                     Text("No extra host permissions requested.", style = MaterialTheme.typography.bodySmall)
