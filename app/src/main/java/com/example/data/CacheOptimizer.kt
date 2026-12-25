@@ -65,7 +65,7 @@ object CacheOptimizer {
                 clearSiteData = false,
                 onDone = {}
             )
-            GeckoEngineManager.sessionVideoBufferCache.clearAll()
+            GeckoEngineManager.sessionVideoBufferCache.clearSession()
         }
         delay(260L)
 
