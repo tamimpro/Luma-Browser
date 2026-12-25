@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.content.Context
+import android.os.Build
 import android.os.LocaleList
 import android.os.Looper
 import com.example.core.BrowserSettings
@@ -525,16 +526,20 @@ object GeckoEngineManager {
 
     fun resolveSystemLocaleTags(): Array<String> {
         val tags = LinkedHashSet<String>()
-        val list = LocaleList.getDefault()
-        for (i in 0 until list.size()) {
-            val locale = list.get(i) ?: continue
-            val tag = locale.toLanguageTag()
-            if (tag.isNotBlank() && tag != "und") {
-                tags.add(tag)
+        try {
+            val list = LocaleList.getDefault()
+            for (i in 0 until list.size()) {
+                val locale = list.get(i) ?: continue
+                val tag = locale.toLanguageTag()
+                if (tag.isNotBlank() && tag != "und") {
+                    tags.add(tag)
+                }
+                if (locale.language.isNotBlank()) {
+                    tags.add(locale.language)
+                }
             }
-            if (locale.language.isNotBlank()) {
-                tags.add(locale.language)
-            }
+        } catch (_: Throwable) {
+            // Pure JVM unit tests do not mock android.os.LocaleList; fall back to java.util.Locale.
         }
         if (tags.isEmpty()) {
             val fallback = Locale.getDefault()
@@ -549,8 +554,40 @@ object GeckoEngineManager {
         return tags.toTypedArray()
     }
 
+    internal fun buildAcceptLanguagesHeader(localeTags: Array<String>): String {
+        val cleaned = LinkedHashSet<String>()
+        localeTags.forEach { raw ->
+            val tag = raw.trim()
+            if (tag.isNotEmpty() && tag != "und") cleaned.add(tag)
+        }
+        if (cleaned.isEmpty()) {
+            cleaned.add("en-US")
+            cleaned.add("en")
+        }
+        return cleaned.joinToString(",")
+    }
+
+    internal fun buildCoherentMobileUserAgentFallback(
+        androidRelease: String,
+        geckoVersion: String
+    ): String {
+        val cleanAndroid = androidRelease.trim()
+            .replace(";", "")
+            .ifBlank { "14" }
+        val rvMajor = Regex("""^(\d+(?:\.\d+)?)""").find(geckoVersion.trim())?.groupValues?.get(1)
+            ?: "136.0"
+        val rv = if (rvMajor.contains('.')) rvMajor else "$rvMajor.0"
+        return "Mozilla/5.0 (Android $cleanAndroid; Mobile; rv:$rv) Gecko/$rv Firefox/$rv"
+    }
+
     fun getDefaultMobileUserAgent(): String {
-        return SafeUtils.safeCall(TAG, "Mozilla/5.0 (Android 14; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0") {
+        val fallback = buildCoherentMobileUserAgentFallback(
+            androidRelease = Build.VERSION.RELEASE.orEmpty(),
+            geckoVersion = SafeUtils.safeCall(TAG, "") {
+                org.mozilla.geckoview.BuildConfig.MOZ_APP_VERSION.orEmpty()
+            }
+        )
+        return SafeUtils.safeCall(TAG, fallback) {
             GeckoSession.getDefaultUserAgent()
         }
     }
@@ -682,6 +719,11 @@ object GeckoEngineManager {
             if (!locales.contentEquals(lastAppliedLocales)) {
                 lastAppliedLocales = locales
                 s.setLocales(locales)
+                GeckoPreferenceController.setGeckoPref(
+                    "intl.accept_languages",
+                    buildAcceptLanguagesHeader(locales),
+                    GeckoPreferenceController.PREF_BRANCH_USER
+                )
             }
             s.setPreferredColorScheme(resolveColorScheme(settings.themeMode))
             temporaryHttpsBypassActive = false
@@ -712,7 +754,7 @@ object GeckoEngineManager {
             s.contentBlocking.setAllowListConvenienceTrackingProtection(!isStrict)
             s.contentBlocking.setQueryParameterStrippingEnabled(true)
             s.contentBlocking.setQueryParameterStrippingPrivateBrowsingEnabled(true)
-            s.contentBlocking.setQueryParameterStrippingAllowList(*GoogleDomainPolicy.narrowFirstPartyAllowlistArray)
+            s.contentBlocking.setQueryParameterStrippingAllowList(*GoogleDomainPolicy.queryParamAllowlistArray)
             pushPrivacyToExtension(settings)
         }
     }
@@ -800,7 +842,12 @@ object GeckoEngineManager {
             GeckoPreferenceController.setGeckoPref("network.http.http3.enable", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.echconfig.enabled", true, branch)
             GeckoPreferenceController.setGeckoPref("network.dns.http3_echconfig.enabled", true, branch)
-            GeckoPreferenceController.setGeckoPref("network.dns.echconfig.fallback_to_origin_when_all_failed", false, branch)
+            GeckoPreferenceController.setGeckoPref("network.dns.echconfig.fallback_to_origin_when_all_failed", true, branch)
+            GeckoPreferenceController.setGeckoPref(
+                "intl.accept_languages",
+                buildAcceptLanguagesHeader(resolveSystemLocaleTags()),
+                branch
+            )
             GeckoPreferenceController.setGeckoPref("security.mixed_content.block_active_content", true, branch)
             GeckoPreferenceController.setGeckoPref("security.mixed_content.upgrade_display_content", true, branch)
             GeckoPreferenceController.setGeckoPref("dom.security.https_only_mode", settings.httpsOnlyEnabled, branch)
@@ -1447,7 +1494,7 @@ object GeckoEngineManager {
             .allowListConvenienceTrackingProtection(!isStrict)
             .queryParameterStrippingEnabled(true)
             .queryParameterStrippingPrivateBrowsingEnabled(true)
-            .queryParameterStrippingAllowList(*GoogleDomainPolicy.narrowFirstPartyAllowlistArray)
+            .queryParameterStrippingAllowList(*GoogleDomainPolicy.queryParamAllowlistArray)
             .build()
     }
 
@@ -1545,7 +1592,8 @@ object GeckoEngineManager {
             appendLine("  network.http.http3.enable: true")
             appendLine("  network.dns.echconfig.enabled: true")
             appendLine("  network.dns.http3_echconfig.enabled: true")
-            appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed: false")
+            appendLine("  network.dns.echconfig.fallback_to_origin_when_all_failed: true")
+            appendLine("  intl.accept_languages: \"${buildAcceptLanguagesHeader(resolveSystemLocaleTags())}\"")
             appendLine("  security.mixed_content.block_active_content: true")
             appendLine("  security.mixed_content.upgrade_display_content: true")
             appendLine("  dom.security.https_only_mode: ${settings.httpsOnlyEnabled}")

@@ -197,6 +197,25 @@ object GoogleDomainPolicy {
     val narrowFirstPartyAllowlistArray: Array<String>
         get() = narrowFirstPartyAllowlist.toTypedArray()
 
+    /**
+     * Narrow static/reCAPTCHA support hosts needed to keep Google verification frames
+     * and query parameters coherent. Never includes YouTube or ad domains.
+     */
+    val captchaAuthSupportAllowlist: Set<String> = linkedSetOf(
+        "ssl.gstatic.com",
+        "fonts.gstatic.com",
+        "recaptcha.net",
+        "www.recaptcha.net"
+    )
+
+    val queryParamAllowlist: Set<String> = linkedSetOf<String>().apply {
+        addAll(narrowFirstPartyAllowlist)
+        addAll(captchaAuthSupportAllowlist)
+    }
+
+    val queryParamAllowlistArray: Array<String>
+        get() = queryParamAllowlist.toTypedArray()
+
     private val youtubeHosts = setOf(
         "youtube.com",
         "youtu.be",
@@ -307,6 +326,17 @@ object GoogleDomainPolicy {
         if (host.isEmpty()) return false
         if (isYoutubeHost(host) || isKnownAdOrTrackerHost(host)) return false
         return host in narrowFirstPartyAllowlist
+    }
+
+    /**
+     * Narrow allowlist for preserving query parameters on Google search/sign-in and
+     * reCAPTCHA verification frames. YouTube and ad endpoints are always false.
+     */
+    fun isGoogleOrCaptchaQueryAllowlistedHost(urlOrHost: String): Boolean {
+        val host = normalizeHost(urlOrHost)
+        if (host.isEmpty()) return false
+        if (isYoutubeHost(host) || isKnownAdOrTrackerHost(host)) return false
+        return host in queryParamAllowlist
     }
 
     /**

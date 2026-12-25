@@ -44,8 +44,8 @@ class AddressBarFocusPolicyTest {
         assertFalse(afterLinkOpen.requestFocusAndKeyboard)
 
         val afterBlankNewTab = AddressBarFocusPolicy.onExplicitNewBlankTab(afterLinkOpen)
-        assertTrue(afterBlankNewTab.isEditing)
-        assertTrue(afterBlankNewTab.requestFocusAndKeyboard)
+        assertFalse(afterBlankNewTab.isEditing)
+        assertFalse(afterBlankNewTab.requestFocusAndKeyboard)
     }
 
     @Test

@@ -68,8 +68,8 @@ class DirectUnblockTest {
         assertTrue("Expected Cloudflare IP bootstrap in YAML:\n$yaml", yaml.contains("network.trr.bootstrapAddr: \"1.1.1.1\""))
         assertTrue("Expected ECH enabled in YAML:\n$yaml", yaml.contains("network.dns.echconfig.enabled: true"))
         assertTrue(
-            "Expected strict ECH no-origin-fallback in YAML:\n$yaml",
-            yaml.contains("network.dns.echconfig.fallback_to_origin_when_all_failed: false")
+            "Expected ECH origin fallback enabled when all ECH configs fail in YAML:\n$yaml",
+            yaml.contains("network.dns.echconfig.fallback_to_origin_when_all_failed: true")
         )
 
         val alternate = GeckoEngineManager.switchToAlternateDohProvider(settings)

@@ -1501,22 +1501,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _privateSessionSearch.value = PrivateSessionPolicy.onPickerRequested(_privateSessionSearch.value)
     }
 
-    fun togglePrivateSearchSaveAsDefault(checked: Boolean) {
-        _privateSessionSearch.value = PrivateSessionPolicy.onSaveAsDefaultToggled(
-            _privateSessionSearch.value,
-            checked
-        )
-    }
-
     fun selectPrivateSearchEngine(engine: SearchEngine) {
-        val result = PrivateSessionPolicy.onEngineSelected(_privateSessionSearch.value, engine)
-        _privateSessionSearch.value = result.state
-        if (result.persistAsNormalDefault) {
-            setSearchEngine(engine)
-            showToast("Saved ${PrivateSessionPolicy.labelFor(engine)} as default")
-        } else {
-            showToast("Private session: ${PrivateSessionPolicy.labelFor(engine)}")
-        }
+        val next = PrivateSessionPolicy.onEngineSelected(_privateSessionSearch.value, engine)
+        _privateSessionSearch.value = next
+        showToast("Private session: ${PrivateSessionPolicy.labelFor(engine)}")
     }
 
     fun dismissPrivateSearchEnginePicker() {

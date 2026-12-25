@@ -1256,6 +1256,7 @@ private fun LumaBrowserRoot(
                         privateSearchEngineLabel = com.example.core.PrivateSessionPolicy.labelFor(
                             privateSessionSearch.selectedEngine
                         ),
+                        privateSelectionNonce = privateSessionSearch.selectionRevealNonce,
                         onOpenPrivateSearchPicker = { viewModel.requestPrivateSearchEnginePicker() },
                         cacheOptimizeState = cacheOptimizeState,
                         onOptimiseBrowser = { viewModel.startCacheOptimise() },
@@ -2272,7 +2273,6 @@ private fun LumaBrowserRoot(
     if (privateSessionSearch.pickerVisible && activeTab?.isPrivate == true) {
         com.example.ui.dialogs.PrivateSearchEngineDialog(
             state = privateSessionSearch,
-            onToggleSaveAsDefault = { viewModel.togglePrivateSearchSaveAsDefault(it) },
             onSelectEngine = { viewModel.selectPrivateSearchEngine(it) },
             onDismiss = { viewModel.dismissPrivateSearchEnginePicker() }
         )

@@ -311,8 +311,8 @@ class Round17InAppPlayAndSearchTest {
         }
 
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(34, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.32", BuildConfig.VERSION_NAME)
+        assertEquals(35, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.33", BuildConfig.VERSION_NAME)
     }
 
     @Test

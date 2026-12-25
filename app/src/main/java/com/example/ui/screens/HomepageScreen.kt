@@ -45,6 +45,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
@@ -67,6 +70,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +119,7 @@ fun HomepageScreen(
     onOpenExistingTab: (String) -> Unit = {},
     onOpenWatchMovie: () -> Unit = {},
     privateSearchEngineLabel: String = "Brave (Recommended)",
+    privateSelectionNonce: Int = 0,
     onOpenPrivateSearchPicker: () -> Unit = {},
     cacheOptimizeState: CacheOptimizeUiState = CacheOptimizeUiState(),
     onOptimiseBrowser: () -> Unit = {},
@@ -266,82 +272,12 @@ fun HomepageScreen(
                         label = "privateHomeModeTransition"
                     ) { privateModeActive ->
                         if (privateModeActive) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 28.dp, bottom = LumaSpace.lg)
-                                    .testTag("private_mode_home_view"),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier
-                                        .size(84.dp)
-                                        .border(
-                                            1.5.dp,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                                            CircleShape
-                                        )
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Shield,
-                                            contentDescription = "Private browsing active",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(40.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(
-                                    text = "Private Session",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "Browsing history, cookies, and form data clear when you close all private tabs. Your normal shortcuts stay hidden here.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp)
-                                )
-                                Spacer(modifier = Modifier.height(18.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .border(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                            RoundedCornerShape(50)
-                                        )
-                                        .clip(RoundedCornerShape(50))
-                                        .clickable { onOpenPrivateSearchPicker() }
-                                        .testTag("private_search_engine_chip")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "Search: $privateSearchEngineLabel",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
+                            PrivateSessionHomeContent(
+                                privateSearchEngineLabel = privateSearchEngineLabel,
+                                privateSelectionNonce = privateSelectionNonce,
+                                reducedMotion = reducedMotion,
+                                onOpenPrivateSearchPicker = onOpenPrivateSearchPicker
+                            )
                         } else {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 if (CacheOptimizePolicy.shouldShowOptimiseCard(
@@ -748,3 +684,303 @@ private fun ShortcutTile(
         )
     }
 }
+
+@Composable
+private fun PrivateSessionHomeContent(
+    privateSearchEngineLabel: String,
+    privateSelectionNonce: Int,
+    reducedMotion: Boolean,
+    onOpenPrivateSearchPicker: () -> Unit
+) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    var reveal by remember(privateSelectionNonce, reducedMotion) {
+        mutableStateOf(reducedMotion)
+    }
+    LaunchedEffect(privateSelectionNonce, reducedMotion) {
+        if (reducedMotion) {
+            reveal = true
+        } else {
+            reveal = false
+            kotlinx.coroutines.delay(24L)
+            reveal = true
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp, bottom = LumaSpace.lg)
+            .testTag("private_mode_home_view"),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AnimatedVisibility(
+            visible = reveal,
+            enter = if (reducedMotion) {
+                fadeIn(LumaMotion.spec(true))
+            } else {
+                fadeIn(LumaMotion.spec(false, durationMillis = 260)) +
+                    scaleIn(initialScale = 0.88f, animationSpec = LumaMotion.spec(false, durationMillis = 280))
+            }
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(96.dp)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    primaryColor.copy(alpha = 0.30f),
+                                    primaryColor.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                )
+                            ),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .border(
+                                1.5.dp,
+                                primaryColor.copy(alpha = 0.65f),
+                                CircleShape
+                            )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = "Private browsing active",
+                                tint = primaryColor,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Private Session",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Isolated session active. Normal shortcuts stay hidden here.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        AnimatedVisibility(
+            visible = reveal,
+            enter = if (reducedMotion) {
+                fadeIn(LumaMotion.spec(true))
+            } else {
+                fadeIn(LumaMotion.spec(false, durationMillis = 250, delayMillis = 60)) +
+                    slideInVertically(
+                        initialOffsetY = { it / 4 },
+                        animationSpec = LumaMotion.spec(false, durationMillis = 260, delayMillis = 60)
+                    )
+            }
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .border(
+                        1.dp,
+                        primaryColor.copy(alpha = 0.5f),
+                        RoundedCornerShape(50)
+                    )
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onOpenPrivateSearchPicker() }
+                    .testTag("private_search_engine_chip")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = primaryColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Search: $privateSearchEngineLabel",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Change private search engine",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        AnimatedVisibility(
+            visible = reveal,
+            enter = if (reducedMotion) {
+                fadeIn(LumaMotion.spec(true))
+            } else {
+                fadeIn(LumaMotion.spec(false, durationMillis = 260, delayMillis = 110)) +
+                    slideInVertically(
+                        initialOffsetY = { it / 5 },
+                        animationSpec = LumaMotion.spec(false, durationMillis = 280, delayMillis = 110)
+                    )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("private_protections_info_group"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PrivateInfoSectionCard(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = "Cleared when all private tabs close",
+                    items = listOf(
+                        "Browsing history, cookies, and site data",
+                        "Temporary site permissions and private FTP logins",
+                        "Private search choice and private video buffer cache"
+                    )
+                )
+                PrivateInfoSectionCard(
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = "Not saved on this device",
+                    items = listOf(
+                        "Normal shortcuts stay hidden from private tabs",
+                        "Private tabs are never restored after restart",
+                        "Visits are not saved to address bar suggestions"
+                    )
+                )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .testTag("private_honest_limits_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(18.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Good to know",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Private tabs do not hide your IP address from websites or your network. Files you download stay on your device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivateInfoSectionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    items: List<String>
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                RoundedCornerShape(18.dp)
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                items.forEach { bullet ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 7.dp)
+                                .size(5.dp)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f), CircleShape)
+                        )
+                        Text(
+                            text = bullet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

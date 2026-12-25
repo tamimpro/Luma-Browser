@@ -149,7 +149,15 @@ class ExampleRobolectricTest {
         assertTrue(balanced.queryParameterStrippingEnabled)
         assertTrue(balanced.queryParameterStrippingPrivateBrowsingEnabled)
         assertEquals(
-            listOf("www.google.com", "accounts.google.com", "www.gstatic.com"),
+            listOf(
+                "www.google.com",
+                "accounts.google.com",
+                "www.gstatic.com",
+                "ssl.gstatic.com",
+                "fonts.gstatic.com",
+                "recaptcha.net",
+                "www.recaptcha.net"
+            ),
             balanced.queryParameterStrippingAllowList.toList()
         )
 

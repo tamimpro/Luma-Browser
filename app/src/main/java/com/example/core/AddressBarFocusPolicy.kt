@@ -110,15 +110,16 @@ object AddressBarFocusPolicy {
     }
 
     /**
-     * Tapping the explicit New Tab button for a blank homepage focuses the address bar.
+     * Opening a new blank tab shows the homepage calmly without autofocusing the URL bar
+     * or popping up the keyboard until the user taps the search/URL field.
      */
     fun onExplicitNewBlankTab(current: AddressBarState): AddressBarState {
         return current.copy(
-            isEditing = true,
+            isEditing = false,
             displayUrl = "",
             editingText = "",
             selectAllPending = false,
-            requestFocusAndKeyboard = true
+            requestFocusAndKeyboard = false
         )
     }
 }

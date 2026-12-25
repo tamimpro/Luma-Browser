@@ -2,8 +2,8 @@ package com.example.core
 
 /**
  * Defines search engine choices and isolated session state for Private tabs.
- * Private search engine selections never overwrite the user's normal default
- * unless the user explicitly checks the save-as-default checkbox.
+ * Every private session requires an explicit search engine choice.
+ * Private search engine selections never overwrite or bypass the normal default.
  */
 data class PrivateSearchEngineOption(
     val engine: SearchEngine,
@@ -16,19 +16,13 @@ data class PrivateSessionSearchState(
     val selectedEngine: SearchEngine = SearchEngine.BRAVE,
     val hasChosenForSession: Boolean = false,
     val pickerVisible: Boolean = false,
-    val saveAsDefaultChecked: Boolean = false
-)
-
-data class PrivateEngineSelectionResult(
-    val state: PrivateSessionSearchState,
-    val persistAsNormalDefault: Boolean
+    val selectionRevealNonce: Int = 0
 )
 
 object PrivateSessionPolicy {
 
     const val BRAVE_LABEL = "Brave (Recommended)"
     const val STARTPAGE_LABEL = "Startpage (Best in class)"
-    const val SAVE_DEFAULT_CHECKBOX_LABEL = "Also save as my normal default"
 
     val ENGINE_OPTIONS: List<PrivateSearchEngineOption> = listOf(
         PrivateSearchEngineOption(
@@ -71,12 +65,13 @@ object PrivateSessionPolicy {
         hadExistingPrivateTabs: Boolean,
         normalDefault: SearchEngine
     ): PrivateSessionSearchState {
+        // Never allow any saved normal default to bypass or skip the private picker.
         return if (!hadExistingPrivateTabs || !current.hasChosenForSession) {
             PrivateSessionSearchState(
                 selectedEngine = SearchEngine.BRAVE,
                 hasChosenForSession = false,
                 pickerVisible = true,
-                saveAsDefaultChecked = false
+                selectionRevealNonce = current.selectionRevealNonce
             )
         } else {
             current
@@ -84,40 +79,25 @@ object PrivateSessionPolicy {
     }
 
     fun onPickerRequested(current: PrivateSessionSearchState): PrivateSessionSearchState {
-        return current.copy(
-            pickerVisible = true,
-            saveAsDefaultChecked = false
-        )
-    }
-
-    fun onSaveAsDefaultToggled(
-        current: PrivateSessionSearchState,
-        checked: Boolean
-    ): PrivateSessionSearchState {
-        return current.copy(saveAsDefaultChecked = checked)
+        return current.copy(pickerVisible = true)
     }
 
     fun onEngineSelected(
         current: PrivateSessionSearchState,
         engine: SearchEngine
-    ): PrivateEngineSelectionResult {
-        val next = current.copy(
+    ): PrivateSessionSearchState {
+        return current.copy(
             selectedEngine = engine,
             hasChosenForSession = true,
             pickerVisible = false,
-            saveAsDefaultChecked = false
-        )
-        return PrivateEngineSelectionResult(
-            state = next,
-            persistAsNormalDefault = current.saveAsDefaultChecked
+            selectionRevealNonce = current.selectionRevealNonce + 1
         )
     }
 
     fun onPickerDismissed(current: PrivateSessionSearchState): PrivateSessionSearchState {
-        return current.copy(
-            pickerVisible = false,
-            saveAsDefaultChecked = false
-        )
+        // Selection is required when starting a new private session.
+        if (!current.hasChosenForSession) return current
+        return current.copy(pickerVisible = false)
     }
 
     fun onPrivateSessionEnded(normalDefault: SearchEngine): PrivateSessionSearchState {
@@ -125,7 +105,7 @@ object PrivateSessionPolicy {
             selectedEngine = SearchEngine.BRAVE,
             hasChosenForSession = false,
             pickerVisible = false,
-            saveAsDefaultChecked = false
+            selectionRevealNonce = 0
         )
     }
 

@@ -286,8 +286,8 @@ class Round25BugFixesTest {
     @Test
     fun versionIs1_1_23Code25AndZeroEmDashesInTouchedFiles() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(34, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.32", BuildConfig.VERSION_NAME)
+        assertEquals(35, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.33", BuildConfig.VERSION_NAME)
 
         val touchedFiles = listOf(
             "app/src/main/java/com/example/core/DarkWebsitePolicy.kt",

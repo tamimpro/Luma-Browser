@@ -26,13 +26,13 @@ class Round34FixesTest {
     }
 
     @Test
-    fun versionBumpedOnceTo1_1_32Code34AndAppIdUnchanged() {
-        assertEquals(34, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.32", BuildConfig.VERSION_NAME)
+    fun versionBumpedOnceTo1_1_33Code35AndAppIdUnchanged() {
+        assertEquals(35, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.33", BuildConfig.VERSION_NAME)
         val gradle = readProjectFile("app/build.gradle.kts")
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 34"))
-        assertTrue(gradle.contains("""versionName = "1.1.32""""))
+        assertTrue(gradle.contains("versionCode = 35"))
+        assertTrue(gradle.contains("""versionName = "1.1.33""""))
     }
 
     @Test
@@ -179,37 +179,32 @@ class Round34FixesTest {
         assertTrue(labels.contains("DuckDuckGo"))
         assertTrue(labels.contains("Wikipedia"))
 
-        // Fresh private session opens picker with unchecked save-as-default checkbox
+        // Fresh private session opens picker and requires an explicit selection
         val opened = PrivateSessionPolicy.onPrivateSessionStarted(
             current = PrivateSessionSearchState(),
             hadExistingPrivateTabs = false,
             normalDefault = SearchEngine.GOOGLE
         )
         assertTrue(opened.pickerVisible)
-        assertFalse(opened.saveAsDefaultChecked)
+        assertFalse(opened.hasChosenForSession)
 
-        // Selecting without checkbox does NOT overwrite normal default
+        // Cannot dismiss before selecting
+        val stillOpen = PrivateSessionPolicy.onPickerDismissed(opened)
+        assertTrue(stillOpen.pickerVisible)
+
+        // Selecting applies only to the active private session
         val selectedOnlySession = PrivateSessionPolicy.onEngineSelected(opened, SearchEngine.STARTPAGE)
-        assertFalse(selectedOnlySession.persistAsNormalDefault)
-        assertFalse(selectedOnlySession.state.pickerVisible)
-        assertEquals(SearchEngine.STARTPAGE, selectedOnlySession.state.selectedEngine)
+        assertFalse(selectedOnlySession.pickerVisible)
+        assertTrue(selectedOnlySession.hasChosenForSession)
+        assertEquals(SearchEngine.STARTPAGE, selectedOnlySession.selectedEngine)
         assertEquals(
             SearchEngine.STARTPAGE,
-            PrivateSessionPolicy.resolveEffectiveSearchEngine(true, SearchEngine.GOOGLE, selectedOnlySession.state)
+            PrivateSessionPolicy.resolveEffectiveSearchEngine(true, SearchEngine.GOOGLE, selectedOnlySession)
         )
         assertEquals(
             SearchEngine.GOOGLE,
-            PrivateSessionPolicy.resolveEffectiveSearchEngine(false, SearchEngine.GOOGLE, selectedOnlySession.state)
+            PrivateSessionPolicy.resolveEffectiveSearchEngine(false, SearchEngine.GOOGLE, selectedOnlySession)
         )
-
-        // Selecting WITH checkbox persists as normal default
-        val checked = PrivateSessionPolicy.onSaveAsDefaultToggled(
-            PrivateSessionPolicy.onPickerRequested(selectedOnlySession.state),
-            checked = true
-        )
-        val savedDefault = PrivateSessionPolicy.onEngineSelected(checked, SearchEngine.BRAVE)
-        assertTrue(savedDefault.persistAsNormalDefault)
-        assertEquals(SearchEngine.BRAVE, savedDefault.state.selectedEngine)
 
         // Ending private session resets choice for the next private session
         val ended = PrivateSessionPolicy.onPrivateSessionEnded(SearchEngine.GOOGLE)

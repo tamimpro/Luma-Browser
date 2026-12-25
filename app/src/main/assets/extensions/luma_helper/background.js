@@ -155,7 +155,8 @@ const PROTECTED_AUTH_PAY_CAPTCHA_DOMAINS = new Set([
   "paddle.com", "lemonsqueezy.com", "fastspring.com", "klarna.com", "affirm.com",
   "sslcommerz.com", "bkash.com", "nagad.com.bd", "bka.sh",
   "challenges.cloudflare.com", "hcaptcha.com", "js.hcaptcha.com", "newassets.hcaptcha.com",
-  "recaptcha.net", "www.recaptcha.net", "arkoselabs.com", "funcaptcha.com"
+  "recaptcha.net", "www.recaptcha.net", "ssl.gstatic.com", "fonts.gstatic.com",
+  "arkoselabs.com", "funcaptcha.com"
 ]);
 // Legally required cookie/privacy consent platforms must never be blocked at network level.
 const CONSENT_CMP_DOMAINS = new Set([
