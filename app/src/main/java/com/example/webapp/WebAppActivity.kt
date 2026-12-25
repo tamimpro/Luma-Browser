@@ -652,7 +652,9 @@ class WebAppActivity : ComponentActivity() {
                             artwork = activeBitmap,
                             isActive = true,
                             isPlaying = true,
-                            isStandaloneOwner = true
+                            isStandaloneOwner = true,
+                            ownerAppId = app.id,
+                            ownerStartUrl = currentUrl.ifBlank { app.startUrl }
                         )
                     )
                 }
@@ -660,7 +662,9 @@ class WebAppActivity : ComponentActivity() {
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("WebAppActivity") {
-                    if (MediaPlaybackBridge.mediaInfo.value.tabId == ownerId) {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == ownerId &&
+                        !MediaPlaybackBridge.isTransitioningTrack
+                    ) {
                         MediaPlaybackBridge.stopService(applicationContext)
                     }
                     if (activeMediaSession === mediaSession) activeMediaSession = null
@@ -702,7 +706,9 @@ class WebAppActivity : ComponentActivity() {
                             tabId = ownerId,
                             isPlaying = true,
                             isActive = true,
-                            isStandaloneOwner = true
+                            isStandaloneOwner = true,
+                            ownerAppId = app.id,
+                            ownerStartUrl = currentUrl.ifBlank { app.startUrl }
                         )
                     )
                 }
@@ -794,22 +800,23 @@ class WebAppActivity : ComponentActivity() {
             missingPermissionSummary.value = null
             return
         }
-        val notificationsOk = isNotificationsGranted()
-        val batteryOk = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)
-        missingPermissionSummary.value = BackgroundPlaybackPolicy.buildMissingPermissionSummary(
-            notificationsGranted = notificationsOk,
-            batteryUnrestricted = batteryOk
-        )
+        val snapshot = BatteryOptimizationHelper.readBackgroundPermissionSnapshot(this)
+        missingPermissionSummary.value = BackgroundPlaybackPolicy.buildDetailedPermissionSummary(snapshot)
     }
 
     private fun requestMissingBackgroundPermissions() {
-        if (!isNotificationsGranted() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val snapshot = BatteryOptimizationHelper.readBackgroundPermissionSnapshot(this)
+        if (!snapshot.runtimeNotificationGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             SafeUtils.safeRun("WebAppActivity") {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
             return
         }
-        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)) {
+        if (!snapshot.appNotificationsEnabled || !snapshot.channelEnabled || !snapshot.channelLockscreenVisible) {
+            BatteryOptimizationHelper.launchNotificationSettingsWithFallback(this)
+            return
+        }
+        if (!snapshot.batteryUnrestricted) {
             BatteryOptimizationHelper.launchBatteryExemptionWithFallback(this)
         }
     }

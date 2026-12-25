@@ -96,6 +96,11 @@ class LumaApplication : Application(), ImageLoaderFactory {
             dao = db.watchMovieDao(),
             preferences = WatchMoviePreferences(this)
         )
+        // Load cached/starter adblock rules asynchronously off the main thread (never blocks first paint).
+        com.example.data.FilterListManager.setOnSnapshotUpdatedListener { snapshot ->
+            com.example.engine.GeckoEngineManager.applyFilterSnapshot(snapshot)
+        }
+        com.example.data.FilterListManager.initializeAsync(this)
         // GeckoRuntime is NEVER created here at startup. It is initialized lazily on the main thread
         // only when the user opens a web page.
     }

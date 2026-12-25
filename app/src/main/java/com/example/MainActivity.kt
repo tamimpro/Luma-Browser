@@ -1052,24 +1052,16 @@ private fun LumaBrowserRoot(
     var bgPermPromptText by remember { mutableStateOf<String?>(null) }
     val bgNotifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        if (!com.example.media.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
+    ) { granted ->
+        // Do not surprise-chain battery settings if the user just declined notifications.
+        if (granted && !com.example.media.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
             com.example.media.BatteryOptimizationHelper.launchBatteryExemptionWithFallback(context)
         }
     }
     LaunchedEffect(mediaSnapshot.isPlaying, settings.backgroundPlayEnabled) {
         if (!mediaSnapshot.isPlaying || !settings.backgroundPlayEnabled || bgPermPromptDismissed) return@LaunchedEffect
-        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-        val batteryOk = com.example.media.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
-        val summary = com.example.core.BackgroundPlaybackPolicy.buildMissingPermissionSummary(
-            notificationsGranted = notifOk,
-            batteryUnrestricted = batteryOk
-        )
+        val snap = com.example.media.BatteryOptimizationHelper.readBackgroundPermissionSnapshot(context)
+        val summary = com.example.core.BackgroundPlaybackPolicy.buildDetailedPermissionSummary(snap)
         if (summary != null) {
             bgPermPromptText = summary
             showBgPermDialog = true
@@ -2310,23 +2302,21 @@ private fun LumaBrowserRoot(
                 showBgPermDialog = false
                 bgPermPromptDismissed = true
             },
-            title = { androidx.compose.material3.Text("Keep background playback active") },
+            title = { androidx.compose.material3.Text("Keep Luma background playback active") },
             text = { androidx.compose.material3.Text(bgPermPromptText ?: "") },
             confirmButton = {
                 androidx.compose.material3.TextButton(
                     onClick = {
                         showBgPermDialog = false
                         bgPermPromptDismissed = true
-                        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                                PackageManager.PERMISSION_GRANTED
-                        } else {
-                            true
-                        }
-                        if (!notifOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            bgNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else if (!com.example.media.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
-                            com.example.media.BatteryOptimizationHelper.launchBatteryExemptionWithFallback(context)
+                        val snap = com.example.media.BatteryOptimizationHelper.readBackgroundPermissionSnapshot(context)
+                        when {
+                            !snap.runtimeNotificationGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                                bgNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            !snap.appNotificationsEnabled || !snap.channelEnabled || !snap.channelLockscreenVisible ->
+                                com.example.media.BatteryOptimizationHelper.launchNotificationSettingsWithFallback(context)
+                            !snap.batteryUnrestricted ->
+                                com.example.media.BatteryOptimizationHelper.launchBatteryExemptionWithFallback(context)
                         }
                     },
                     modifier = Modifier

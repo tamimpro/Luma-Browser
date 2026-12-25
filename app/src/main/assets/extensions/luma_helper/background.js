@@ -195,6 +195,11 @@ let dynamicDarkBootScript = null;
 let bootScriptSeq = 0;
 let nativePort = null;
 const recentHeaderPostByHost = new Map();
+let filterDomainSet = new Set();
+let filterExceptionDomainSet = new Set();
+let cosmeticGlobalSelectors = [];
+let cosmeticByHost = {};
+let scriptletByHost = {};
 
 function syncDynamicDarkBootHint() {
   try {
@@ -353,8 +358,9 @@ function isBlockedAdRequestUrl(url) {
   ) {
     return false;
   }
+  if (hostMatchesSet(host, filterExceptionDomainSet)) return false;
   if (isYoutubeAdHost(host) || host.startsWith("adservice.google.")) return true;
-  if (hostMatchesSet(host, adDomainSet)) return true;
+  if (hostMatchesSet(host, adDomainSet) || hostMatchesSet(host, filterDomainSet)) return true;
   if (HOT_INDIA_HOST_RE.test(host) || ROTATING_PXL_HOST_RE.test(host) || FAPHOUSE_HOST_RE.test(host) || HTML_LOAD_HOST_RE.test(host) || DMSIK_HOST_RE.test(host) || AGL_AD_HOST_RE.test(host) || FYGONOTABOZYJU_HOST_RE.test(host)) return true;
   if (isBlockedVideoAdRequest(url, host)) return true;
   if (isYoutubeHost(host)) return false;
@@ -441,6 +447,29 @@ function applyPrivacyConfig(msg) {
     }
     if (Array.isArray(msg.disabledAdHosts)) {
       disabledSiteHosts = new Set(msg.disabledAdHosts.map((h) => canonicalHost(String(h))));
+    }
+    if (Array.isArray(msg.filterDomains)) {
+      filterDomainSet = new Set(msg.filterDomains.map((d) => String(d).toLowerCase()).filter(Boolean));
+    }
+    if (Array.isArray(msg.filterExceptionDomains)) {
+      filterExceptionDomainSet = new Set(msg.filterExceptionDomains.map((d) => String(d).toLowerCase()).filter(Boolean));
+    }
+    if (Array.isArray(msg.cosmeticGlobalSelectors)) {
+      cosmeticGlobalSelectors = msg.cosmeticGlobalSelectors.filter((s) => typeof s === "string" && s.length > 0 && s.length <= 180);
+    }
+    if (msg.cosmeticByHost && typeof msg.cosmeticByHost === "object") {
+      cosmeticByHost = msg.cosmeticByHost;
+    }
+    if (msg.scriptletByHost && typeof msg.scriptletByHost === "object") {
+      scriptletByHost = msg.scriptletByHost;
+    }
+    if (Array.isArray(msg.cosmeticGlobalSelectors) || msg.cosmeticByHost || msg.scriptletByHost) {
+      sendToAllTabs({
+        action: "apply_cosmetic_rules",
+        cosmeticGlobalSelectors: cosmeticGlobalSelectors,
+        cosmeticByHost: cosmeticByHost,
+        scriptletByHost: scriptletByHost
+      });
     }
     if (Array.isArray(msg.rememberedAdDomainsBySite)) {
       const nextMap = new Map();
@@ -648,7 +677,7 @@ try {
                 }
               }
             }
-            const knownAdHit = reqHost && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost) || FAPHOUSE_HOST_RE.test(reqHost) || HTML_LOAD_HOST_RE.test(reqHost) || DMSIK_HOST_RE.test(reqHost) || AGL_AD_HOST_RE.test(reqHost) || FYGONOTABOZYJU_HOST_RE.test(reqHost));
+            const knownAdHit = reqHost && !hostMatchesSet(reqHost, filterExceptionDomainSet) && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, filterDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost) || FAPHOUSE_HOST_RE.test(reqHost) || HTML_LOAD_HOST_RE.test(reqHost) || DMSIK_HOST_RE.test(reqHost) || AGL_AD_HOST_RE.test(reqHost) || FYGONOTABOZYJU_HOST_RE.test(reqHost));
             if (!hitPath && !knownAdHit) return {};
           }
 
@@ -805,12 +834,22 @@ try {
       }
       if (msg.type === "get_adblock_config") {
         const host = extractHost(msg.pageUrl || (sender && sender.url) || "");
+        const canon = canonicalHost(host);
+        const hostCosmetic = (host && Array.isArray(cosmeticByHost[host])) ? cosmeticByHost[host]
+          : (canon && Array.isArray(cosmeticByHost[canon]) ? cosmeticByHost[canon] : []);
+        const hostScriptlets = [].concat(
+          Array.isArray(scriptletByHost["*"]) ? scriptletByHost["*"] : [],
+          (host && Array.isArray(scriptletByHost[host])) ? scriptletByHost[host] : [],
+          (canon && Array.isArray(scriptletByHost[canon])) ? scriptletByHost[canon] : []
+        );
         sendResponse({
           enabled: !isAdBlockDisabledForPage(host),
           adDomains: Array.from(adDomainSet),
           videoAdDomains: Array.from(videoAdDomainSet),
           pathMarkers: pathMarkers,
-          rememberedAdDomains: getRememberedAdDomainsForSite(host)
+          rememberedAdDomains: getRememberedAdDomainsForSite(host),
+          cosmeticSelectors: cosmeticGlobalSelectors.concat(hostCosmetic),
+          scriptlets: Array.from(new Set(hostScriptlets))
         });
         return false;
       }

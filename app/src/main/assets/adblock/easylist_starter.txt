@@ -1,0 +1,50 @@
+[Adblock Plus 2.0]
+! Title: EasyList Starter
+! Expires: 1 days
+! Description: Compact offline EasyList rules; refreshed automatically in the background.
+||taboola.com^$third-party
+||outbrain.com^$third-party
+||revcontent.com^$third-party
+||mgid.com^$third-party
+||adskeeper.com^$third-party
+||mediavine.com^$third-party
+||adthrive.com^$third-party
+||ezoic.net^$third-party
+||ezojs.com^$third-party
+||ezodn.com^$third-party
+||amazon-adsystem.com^$third-party
+||media.net^$third-party
+||adsrvr.org^$third-party
+||smartadserver.com^$third-party
+||yieldmo.com^$third-party
+||sharethrough.com^$third-party
+||triplelift.com^$third-party
+||teads.tv^$third-party
+||infolinks.com^$third-party
+||gumgum.com^$third-party
+||seedtag.com^$third-party
+||kargo.com^$third-party
+||primis.tech^$third-party
+||anyclip.com^$third-party
+||vdo.ai^$third-party
+||adroll.com^$third-party
+||bidswitch.net^$third-party
+||indexww.com^$third-party
+||contextweb.com^$third-party
+||adblade.com^$third-party
+/adserver/$third-party
+/adframe.$subdocument
+/banner_ad$image
+/ad-slot$third-party
+##.taboola-widget
+##.outbrain_widget
+##.ob-widget
+##.trc_rbox_container
+##.OUTBRAIN
+##.ad-slot
+##.ad-unit
+##.advertisement
+##.advert-container
+##[data-ad-slot]
+##[data-google-query-id]
+##+js(noop-adsbygoogle)

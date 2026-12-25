@@ -23,6 +23,20 @@ data class BatteryGuidance(
     val settingsHint: String
 )
 
+data class BackgroundPermissionSnapshot(
+    val runtimeNotificationGranted: Boolean,
+    val appNotificationsEnabled: Boolean,
+    val channelEnabled: Boolean,
+    val channelLockscreenVisible: Boolean,
+    val batteryUnrestricted: Boolean
+) {
+    val notificationsFullyVisibleOnLockscreen: Boolean
+        get() = runtimeNotificationGranted &&
+            appNotificationsEnabled &&
+            channelEnabled &&
+            channelLockscreenVisible
+}
+
 object BackgroundPlaybackPolicy {
     const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
 
@@ -55,12 +69,22 @@ object BackgroundPlaybackPolicy {
         backgroundPlayEnabled: Boolean,
         isMediaActive: Boolean,
         isPlaying: Boolean,
-        userExplicitlyStopped: Boolean
+        userExplicitlyStopped: Boolean,
+        isTransitioningTrack: Boolean = false
     ): Boolean {
-        return backgroundPlayEnabled &&
-            !userExplicitlyStopped &&
-            isMediaActive &&
-            isPlaying
+        if (!backgroundPlayEnabled || userExplicitlyStopped) return false
+        return (isMediaActive && isPlaying) || isTransitioningTrack
+    }
+
+    fun shouldRenewWakeLockOnScreenOff(
+        backgroundPlayEnabled: Boolean,
+        isMediaActive: Boolean,
+        isPlaying: Boolean,
+        userExplicitlyStopped: Boolean,
+        isTransitioningTrack: Boolean = false
+    ): Boolean {
+        if (!backgroundPlayEnabled || userExplicitlyStopped) return false
+        return (isMediaActive && isPlaying) || isTransitioningTrack
     }
 
     fun shouldResumeAfterNetworkRestore(
@@ -132,11 +156,29 @@ object BackgroundPlaybackPolicy {
     ): String? {
         return when {
             !notificationsGranted && !batteryUnrestricted ->
-                "Allow notifications and unrestricted battery so background playback keeps playing."
+                "Allow Luma notifications and unrestricted battery so background playback keeps playing with lockscreen controls."
             !notificationsGranted ->
-                "Allow notifications to keep media controls visible during background playback."
+                "Allow Luma notifications to keep lockscreen media controls visible during background playback."
             !batteryUnrestricted ->
-                "Allow unrestricted battery so Android does not stop music after the screen turns off."
+                "Allow unrestricted battery for Luma so Android does not stop music after the screen turns off."
+            else -> null
+        }
+    }
+
+    fun buildDetailedPermissionSummary(snapshot: BackgroundPermissionSnapshot): String? {
+        val notifOk = snapshot.runtimeNotificationGranted && snapshot.appNotificationsEnabled && snapshot.channelEnabled
+        val lockHidden = notifOk && !snapshot.channelLockscreenVisible
+        return when {
+            !notifOk && !snapshot.batteryUnrestricted ->
+                "Allow Luma notifications and unrestricted battery so playback continues with lockscreen controls."
+            !snapshot.runtimeNotificationGranted || !snapshot.appNotificationsEnabled ->
+                "Allow Luma notifications so media controls stay visible on your lockscreen during background playback."
+            !snapshot.channelEnabled ->
+                "Luma's Media Playback notification channel is blocked. Re-enable it in Android notification settings."
+            lockHidden ->
+                "Luma's Media Playback notifications are hidden on the lockscreen. Set lockscreen visibility to Show in settings."
+            !snapshot.batteryUnrestricted ->
+                "Allow unrestricted battery for Luma so Android does not stop background audio when your screen is off."
             else -> null
         }
     }

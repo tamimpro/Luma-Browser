@@ -54,7 +54,9 @@ data class ActiveMediaInfo(
     val durationMs: Long = -1L,
     val playbackRate: Float = 1.0f,
     val canSeek: Boolean = false,
-    val isStandaloneOwner: Boolean = false
+    val isStandaloneOwner: Boolean = false,
+    val ownerAppId: String = "",
+    val ownerStartUrl: String = ""
 )
 
 /**
@@ -163,6 +165,8 @@ class MediaPlaybackService : Service() {
         private const val KEY_RATE = "rate"
         private const val KEY_CAN_SEEK = "can_seek"
         private const val KEY_STANDALONE = "standalone"
+        private const val KEY_OWNER_APP_ID = "owner_app_id"
+        private const val KEY_OWNER_START_URL = "owner_start_url"
         private const val KEY_WAS_PLAYING = "was_playing"
         private const val KEY_ACTIVE = "active"
         private const val KEY_SAVED_AT = "saved_at"
@@ -184,6 +188,8 @@ class MediaPlaybackService : Service() {
                     .putFloat(KEY_RATE, info.playbackRate)
                     .putBoolean(KEY_CAN_SEEK, info.canSeek)
                     .putBoolean(KEY_STANDALONE, info.isStandaloneOwner)
+                    .putString(KEY_OWNER_APP_ID, info.ownerAppId)
+                    .putString(KEY_OWNER_START_URL, info.ownerStartUrl)
                     .putBoolean(KEY_WAS_PLAYING, info.isPlaying)
                     .putBoolean(KEY_ACTIVE, info.isActive)
                     .putLong(KEY_SAVED_AT, System.currentTimeMillis())
@@ -208,7 +214,9 @@ class MediaPlaybackService : Service() {
                     durationMs = prefs.getLong(KEY_DUR_MS, -1L),
                     playbackRate = prefs.getFloat(KEY_RATE, 1.0f),
                     canSeek = prefs.getBoolean(KEY_CAN_SEEK, false),
-                    isStandaloneOwner = prefs.getBoolean(KEY_STANDALONE, false)
+                    isStandaloneOwner = prefs.getBoolean(KEY_STANDALONE, false),
+                    ownerAppId = prefs.getString(KEY_OWNER_APP_ID, "").orEmpty(),
+                    ownerStartUrl = prefs.getString(KEY_OWNER_START_URL, "").orEmpty()
                 )
             }
         }
@@ -296,11 +304,25 @@ class MediaPlaybackService : Service() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
+            val media = MediaPlaybackBridge.mediaInfo.value
+            if (action == Intent.ACTION_SCREEN_OFF) {
+                if (BackgroundPlaybackPolicy.shouldRenewWakeLockOnScreenOff(
+                        backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
+                        isMediaActive = media.isActive,
+                        isPlaying = media.isPlaying,
+                        userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped,
+                        isTransitioningTrack = MediaPlaybackBridge.isTransitioningTrack
+                    )
+                ) {
+                    syncWakeLock(media.copy(isPlaying = true))
+                    updateSessionAndNotification(media)
+                }
+                return
+            }
             if (action == Intent.ACTION_SCREEN_ON) {
                 SafeUtils.safeRun("MediaService") {
                     val km = getSystemService(KeyguardManager::class.java)
                     val pm = getSystemService(PowerManager::class.java)
-                    val media = MediaPlaybackBridge.mediaInfo.value
                     val isLocked = km?.isKeyguardLocked == true
                     val powerSave = pm?.isPowerSaveMode == true
                     val shouldShow = AodVisualPolicy.shouldShowLockScreenVfx(
@@ -374,7 +396,10 @@ class MediaPlaybackService : Service() {
         }
         if (!screenReceiverRegistered) {
             SafeUtils.safeRun("MediaService") {
-                val filter = IntentFilter(Intent.ACTION_SCREEN_ON)
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }
                 ContextCompat.registerReceiver(
                     this,
                     screenReceiver,
@@ -544,10 +569,12 @@ class MediaPlaybackService : Service() {
             backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
             isMediaActive = info.isActive,
             isPlaying = info.isPlaying,
-            userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped
+            userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped,
+            isTransitioningTrack = MediaPlaybackBridge.isTransitioningTrack
         )
         if (keepAlive) {
-            syncWakeLock(info)
+            saveCheckpoint(this, info)
+            syncWakeLock(info.copy(isPlaying = info.isPlaying || MediaPlaybackBridge.isTransitioningTrack))
             updateSessionAndNotification(info)
         }
         super.onTaskRemoved(rootIntent)
@@ -595,36 +622,39 @@ class MediaPlaybackService : Service() {
 
     private fun updateSessionAndNotification(info: ActiveMediaInfo) {
         SafeUtils.safeRun("MediaService") {
-            val session = mediaSession ?: return@safeRun
-            val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-            var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
-                PlaybackState.ACTION_STOP
-            if (info.canSeek) {
-                actions = actions or PlaybackState.ACTION_SEEK_TO
-            }
-            val speed = if (info.isPlaying) info.playbackRate.coerceIn(0.25f, 3.0f) else 0f
-            session.setPlaybackState(
-                PlaybackState.Builder()
-                    .setActions(actions)
-                    .setState(stateCode, info.positionMs, speed)
-                    .build()
-            )
-            val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
-            val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
-            session.setMetadata(
-                MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, safeArtist)
-                    .apply {
-                        if (info.durationMs > 0L) {
-                            putLong(MediaMetadata.METADATA_KEY_DURATION, info.durationMs)
+            val session = mediaSession
+            if (session != null) {
+                val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+                var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_STOP
+                if (info.canSeek) {
+                    actions = actions or PlaybackState.ACTION_SEEK_TO
+                }
+                val speed = if (info.isPlaying) info.playbackRate.coerceIn(0.25f, 3.0f) else 0f
+                session.setPlaybackState(
+                    PlaybackState.Builder()
+                        .setActions(actions)
+                        .setState(stateCode, info.positionMs, speed)
+                        .build()
+                )
+                val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
+                val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
+                session.setMetadata(
+                    MediaMetadata.Builder()
+                        .putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle)
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST, safeArtist)
+                        .apply {
+                            if (info.durationMs > 0L) {
+                                putLong(MediaMetadata.METADATA_KEY_DURATION, info.durationMs)
+                            }
+                            info.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ART, it) }
                         }
-                        info.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ART, it) }
-                    }
-                    .build()
-            )
+                        .build()
+                )
+            }
 
+            // Always post startForeground immediately even if MediaSession failed to allocate.
             val notification = buildNotification(info, session)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -639,13 +669,25 @@ class MediaPlaybackService : Service() {
         }
     }
 
-    private fun buildNotification(info: ActiveMediaInfo, session: MediaSession): Notification {
+    private fun buildNotification(info: ActiveMediaInfo, session: MediaSession?): Notification {
+        val launchIntent = if (info.isStandaloneOwner && info.ownerAppId.isNotBlank()) {
+            Intent(this, com.example.webapp.WebAppActivity::class.java).apply {
+                action = com.example.webapp.WebAppActivity.ACTION_LAUNCH_WEB_APP
+                putExtra(com.example.webapp.WebAppActivity.EXTRA_WEB_APP_ID, info.ownerAppId)
+                if (info.ownerStartUrl.isNotBlank()) {
+                    putExtra(com.example.webapp.WebAppActivity.EXTRA_START_URL, info.ownerStartUrl)
+                }
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            }
+        } else {
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        }
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
+            launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -693,25 +735,28 @@ class MediaPlaybackService : Service() {
 
         val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
         val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSubText(LumaBrandPolicy.APP_BRAND_NAME)
             .setContentTitle(safeTitle)
             .setContentText(safeArtist)
             .setSmallIcon(R.drawable.ic_stat_luma)
             .setLargeIcon(info.artwork)
             .setContentIntent(openIntent)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(info.isPlaying)
             .setOnlyAlertOnce(true)
             .addAction(playPauseAction)
             .addAction(nextAction)
             .addAction(stopAction)
-            .setStyle(
+        if (session != null) {
+            builder.setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
-            .build()
+        }
+        return builder.build()
     }
 
     private fun requestAudioFocus() {

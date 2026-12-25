@@ -70,6 +70,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.FilterListManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -129,13 +131,14 @@ internal fun PrivacySecuritySettingsPage(
     LaunchedEffect(highlightItemId) {
         val index = when (highlightItemId) {
             "privacy_level" -> 1
-            "https_only" -> 2
-            "secure_dns" -> 4
-            "webrtc" -> 5
-            "popups" -> 7
-            "site_permissions" -> 9
-            "site_controls" -> 10
-            "clear_data" -> 12
+            "filter_lists" -> 2
+            "https_only" -> 3
+            "secure_dns" -> 5
+            "webrtc" -> 6
+            "popups" -> 8
+            "site_permissions" -> 10
+            "site_controls" -> 11
+            "clear_data" -> 13
             else -> null
         }
         if (index != null) listState.animateScrollToItem(index)
@@ -152,6 +155,8 @@ internal fun PrivacySecuritySettingsPage(
             SitePermissionType.NOTIFICATIONS
         )
     }
+    val filterCtx = LocalContext.current
+    val filterUiState by FilterListManager.uiState.collectAsStateWithLifecycle()
     val displayedRules = remember(siteSettings) {
         if (siteSettings.any { it.host == "google.com" }) {
             siteSettings
@@ -239,6 +244,86 @@ internal fun PrivacySecuritySettingsPage(
                             modifier = Modifier.padding(start = 48.dp, end = 8.dp, bottom = 4.dp)
                         )
                     }
+                }
+            }
+        }
+        item(key = "filter_lists") {
+            SettingsCardContainer(
+                highlighted = highlightItemId == "filter_lists",
+                tag = "settings_item_filter_lists"
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SettingsIconBox(icon = Icons.Rounded.Block, boxSize = 36.dp, iconSize = 19.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Luma Ad & Tracker Shield",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = filterUiState.engineLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                        )
+                    }
+                    SettingsValueBadge("${filterUiState.totalNetworkRules} rules")
+                }
+                Text(
+                    text = "${filterUiState.statusMessage} (${filterUiState.totalCosmeticRules} cosmetic, ${filterUiState.totalScriptletRules} safe scriptlets). Uses cached lists so pages load fast.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f)
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                filterUiState.lists.forEach { src ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = src.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (src.usingBundledStarter) {
+                                    "${src.description} (starter rules)"
+                                } else {
+                                    "${src.description} (${src.ruleCount} rules)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = src.enabled,
+                            onCheckedChange = { enabled ->
+                                FilterListManager.setSourceEnabled(filterCtx, src.sourceId, enabled)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("filter_list_toggle_${src.sourceId}")
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { FilterListManager.refreshNow(filterCtx) },
+                    enabled = !filterUiState.isRefreshing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("filter_lists_refresh_button")
+                ) {
+                    Text(if (filterUiState.isRefreshing) "Refreshing filter lists..." else "Refresh filter lists")
                 }
             }
         }

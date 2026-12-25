@@ -35,13 +35,13 @@ class Round31FixesTest {
     @Test
     fun versionIs1129WithCode31AndApplicationIdUnchanged() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(35, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.33", BuildConfig.VERSION_NAME)
+        assertEquals(36, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.34", BuildConfig.VERSION_NAME)
 
         val gradle = readProjectFile("app/build.gradle.kts")
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 35"))
-        assertTrue(gradle.contains("""versionName = "1.1.33""""))
+        assertTrue(gradle.contains("versionCode = 36"))
+        assertTrue(gradle.contains("""versionName = "1.1.34""""))
     }
 
     // -------------------------------------------------------------------------

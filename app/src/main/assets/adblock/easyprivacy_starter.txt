@@ -1,0 +1,38 @@
+[Adblock Plus 2.0]
+! Title: EasyPrivacy Starter
+! Expires: 1 days
+! Description: Compact offline EasyPrivacy tracker rules; refreshed automatically in the background.
+||google-analytics.com^$third-party
+||googletagmanager.com^$third-party
+||doubleverify.com^$third-party
+||integralads.com^$third-party
+||moatads.com^$third-party
+||adsafeprotected.com^$third-party
+||c3metrics.com^$third-party
+||exactag.com^$third-party
+||weborama.com^$third-party
+||nielsen.com^$third-party
+||comscore.com^$third-party
+||kantar.com^$third-party
+||dynata.com^$third-party
+||quantserve.com^$third-party
+||rlcdn.com^$third-party
+||scorecardresearch.com^$third-party
+||chartbeat.net^$third-party
+||hotjar.com^$third-party
+||mixpanel.com^$third-party
+||segment.io^$third-party
+||amplitude.com^$third-party
+||fullstory.com^$third-party
+||mouseflow.com^$third-party
+||crazyegg.com^$third-party
+||branch.io^$third-party
+||appsflyer.com^$third-party
+||adjust.com^$third-party
+||bugsnag.com^$third-party
+||clarity.ms^$third-party
+/collect?v=2$third-party
+/tr?id=$third-party
+/pixel.gif$image,third-party
+/analytics.js$script,third-party
+/fbevents.js$script,third-party

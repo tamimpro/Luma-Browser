@@ -1,19 +1,25 @@
 package com.example.media
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.content.ContextCompat
+import com.example.core.BackgroundPermissionSnapshot
 import com.example.core.BackgroundPlaybackPolicy
 import com.example.core.ManufacturerFamily
 import com.example.core.SafeUtils
 
 /**
- * Checks Android battery optimization status and safely opens user-consented
- * exemption or manufacturer-specific background battery settings with clean fallbacks.
+ * Checks Android battery optimization, notification, and lockscreen channel status,
+ * and safely opens user-consented exemption or OEM battery settings with clean fallbacks.
  */
 object BatteryOptimizationHelper {
 
@@ -22,6 +28,65 @@ object BatteryOptimizationHelper {
             val pm = context.getSystemService(PowerManager::class.java) ?: return@safeCall false
             pm.isIgnoringBatteryOptimizations(context.packageName)
         }
+    }
+
+    fun readBackgroundPermissionSnapshot(
+        context: Context,
+        channelId: String = MediaPlaybackService.CHANNEL_ID
+    ): BackgroundPermissionSnapshot {
+        val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SafeUtils.safeCall("BatteryOpt", false) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        } else {
+            true
+        }
+        val nm = SafeUtils.safeCall("BatteryOpt", null) {
+            context.getSystemService(NotificationManager::class.java)
+        }
+        val appEnabled = SafeUtils.safeCall("BatteryOpt", true) {
+            nm?.areNotificationsEnabled() ?: true
+        }
+        val channel = SafeUtils.safeCall("BatteryOpt", null) {
+            nm?.getNotificationChannel(channelId)
+        }
+        val channelEnabled = channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
+        val lockscreenVisible = channel == null || channel.lockscreenVisibility != Notification.VISIBILITY_SECRET
+        return BackgroundPermissionSnapshot(
+            runtimeNotificationGranted = runtimeGranted,
+            appNotificationsEnabled = appEnabled,
+            channelEnabled = channelEnabled,
+            channelLockscreenVisible = lockscreenVisible,
+            batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+        )
+    }
+
+    fun createNotificationSettingsIntent(context: Context, channelId: String? = null): Intent {
+        return if (!channelId.isNullOrBlank()) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
+    fun launchNotificationSettingsWithFallback(
+        context: Context,
+        channelId: String? = MediaPlaybackService.CHANNEL_ID
+    ): Boolean {
+        val candidates = listOf(
+            createNotificationSettingsIntent(context, channelId),
+            createNotificationSettingsIntent(context, null),
+            createAppDetailsIntent(context)
+        )
+        return launchFirstResolvable(context, candidates)
     }
 
     fun createBatteryOptimizationRequestIntent(context: Context): Intent {

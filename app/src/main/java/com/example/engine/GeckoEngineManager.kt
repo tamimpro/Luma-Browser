@@ -18,6 +18,7 @@ import android.content.res.Configuration
 import com.example.core.SafeUtils
 import com.example.core.SiteDarkStatusReport
 import com.example.core.UserTapContext
+import com.example.core.CompiledFilterSnapshot
 import com.example.core.WebAppIconCandidate
 import com.example.core.WebAppManifestInfo
 import com.example.core.WebAppPolicy
@@ -1427,8 +1428,27 @@ object GeckoEngineManager {
         }
     }
 
+    @Volatile
+    private var latestFilterSnapshot: CompiledFilterSnapshot = CompiledFilterSnapshot()
+
+    fun applyFilterSnapshot(snapshot: CompiledFilterSnapshot) {
+        latestFilterSnapshot = snapshot
+        pushPrivacyToExtension(lastAppliedSettings)
+    }
+
     private fun pushPrivacyToExtension(settings: BrowserSettings) {
         SafeUtils.safeRun(TAG) {
+            val snap = latestFilterSnapshot
+            val cosmeticByHostJson = JSONObject().apply {
+                snap.exportCosmeticByHost().forEach { (host, selectors) ->
+                    put(host, JSONArray(selectors))
+                }
+            }
+            val scriptletByHostJson = JSONObject().apply {
+                snap.exportScriptletsByHost().forEach { (host, names) ->
+                    put(host, JSONArray(names))
+                }
+            }
             val msg = JSONObject()
                 .put("type", "apply_privacy")
                 .put("webRtcEnabled", settings.webRtcEnabled)
@@ -1438,6 +1458,11 @@ object GeckoEngineManager {
                 .put("pathMarkers", JSONArray(PopupBlockerPolicy.fakeDownloadOrPopunderPathMarkers))
                 .put("queryKeys", JSONArray(PopupBlockerPolicy.popupAdQueryKeys.toList()))
                 .put("disabledAdHosts", JSONArray(disabledAdHosts.toList()))
+                .put("filterDomains", JSONArray(snap.exportBlockedHostsForExtension()))
+                .put("filterExceptionDomains", JSONArray(snap.exportExceptionHostsForExtension()))
+                .put("cosmeticGlobalSelectors", JSONArray(snap.exportGlobalCosmeticSelectors()))
+                .put("cosmeticByHost", cosmeticByHostJson)
+                .put("scriptletByHost", scriptletByHostJson)
                 .put(
                     "rememberedAdDomainsBySite",
                     JSONArray(PopupBlockerPolicy.exportRememberedRedirectDomains().toList())
