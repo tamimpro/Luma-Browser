@@ -672,6 +672,34 @@ object GeckoEngineManager {
         return getOrCreateRuntime(context, settings)
     }
 
+    private val configWriteExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "luma-config-write").apply { isDaemon = true }
+    }
+    @Volatile
+    private var pendingConfigSettings: BrowserSettings? = null
+    private val configWriteScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun scheduleRuntimeConfigWrite(context: Context, settings: BrowserSettings) {
+        pendingConfigSettings = settings
+        if (configWriteScheduled.compareAndSet(false, true)) {
+            configWriteExecutor.execute {
+                try {
+                    while (true) {
+                        val next = pendingConfigSettings ?: break
+                        pendingConfigSettings = null
+                        writeRuntimeConfigYaml(context, next)
+                    }
+                } finally {
+                    configWriteScheduled.set(false)
+                    val remaining = pendingConfigSettings
+                    if (remaining != null) {
+                        scheduleRuntimeConfigWrite(context, remaining)
+                    }
+                }
+            }
+        }
+    }
+
     fun applySettingsLive(settings: BrowserSettings) {
         val prev = lastAppliedSettings
         val dohSelectionChanged = prev.dohProvider != settings.dohProvider ||
@@ -680,16 +708,9 @@ object GeckoEngineManager {
             activeDohOverride = null
         }
         lastAppliedSettings = settings
-        // Write config YAML asynchronously off the UI thread so live theme/setting toggles never stutter.
+        // Coalesce YAML writes onto one daemon thread so rapid toggles never spawn redundant threads.
         appContextRef?.let { ctx ->
-            val snapshot = settings
-            Thread {
-                writeRuntimeConfigYaml(ctx, snapshot)
-            }.apply {
-                name = "luma-config-write"
-                isDaemon = true
-                start()
-            }
+            scheduleRuntimeConfigWrite(ctx, settings)
         }
         val rt = runtime ?: return
         val prevLive = lastLiveAppliedSettings
@@ -765,7 +786,7 @@ object GeckoEngineManager {
         SafeUtils.safeRun(TAG) {
             rt.settings.setPreferredColorScheme(resolveColorScheme(settings.themeMode))
             applyDarkModePrefs(settings)
-            pushPrivacyToExtension(settings)
+            pushDarkModeToExtension(settings)
         }
     }
 
@@ -1430,25 +1451,69 @@ object GeckoEngineManager {
 
     @Volatile
     private var latestFilterSnapshot: CompiledFilterSnapshot = CompiledFilterSnapshot()
+    @Volatile
+    private var cachedFilterJsonSnapshotRef: CompiledFilterSnapshot? = null
+    private var cachedFilterDomainsJson: JSONArray = JSONArray()
+    private var cachedFilterExceptionsJson: JSONArray = JSONArray()
+    private var cachedCosmeticGlobalJson: JSONArray = JSONArray()
+    private var cachedCosmeticByHostJson: JSONObject = JSONObject()
+    private var cachedScriptletByHostJson: JSONObject = JSONObject()
+    private val filterJsonLock = Any()
 
     fun applyFilterSnapshot(snapshot: CompiledFilterSnapshot) {
         latestFilterSnapshot = snapshot
         pushPrivacyToExtension(lastAppliedSettings)
     }
 
-    private fun pushPrivacyToExtension(settings: BrowserSettings) {
+    private fun pushDarkModeToExtension(settings: BrowserSettings) {
         SafeUtils.safeRun(TAG) {
-            val snap = latestFilterSnapshot
-            val cosmeticByHostJson = JSONObject().apply {
+            val port = helperPort ?: return@safeRun
+            val msg = JSONObject()
+                .put("type", "apply_privacy")
+                .put("darkModeEnabled", isDarkWebsiteThemeActive(settings))
+                .put("forceDarkDisabledHosts", JSONArray(settings.forceDarkDisabledHosts.toList()))
+                .put("learnedDarkFallbackHosts", JSONArray(settings.learnedDarkFallbackHosts.toList()))
+                .put(
+                    "siteDarkModes",
+                    JSONObject().apply {
+                        settings.siteDarkModes.forEach { (host, mode) ->
+                            put(host, mode.id)
+                        }
+                    }
+                )
+                .put("backgroundPlayEnabled", settings.backgroundPlayEnabled)
+                .put("crossfadeEnabled", settings.backgroundCrossfadeEnabled)
+                .put("crossfadeSeconds", settings.backgroundCrossfadeSeconds)
+            port.postMessage(msg)
+        }
+    }
+
+    private fun ensureCachedFilterJson(snap: CompiledFilterSnapshot) {
+        if (cachedFilterJsonSnapshotRef === snap) return
+        synchronized(filterJsonLock) {
+            if (cachedFilterJsonSnapshotRef === snap) return
+            cachedFilterDomainsJson = JSONArray(snap.exportBlockedHostsForExtension())
+            cachedFilterExceptionsJson = JSONArray(snap.exportExceptionHostsForExtension())
+            cachedCosmeticGlobalJson = JSONArray(snap.exportGlobalCosmeticSelectors())
+            cachedCosmeticByHostJson = JSONObject().apply {
                 snap.exportCosmeticByHost().forEach { (host, selectors) ->
                     put(host, JSONArray(selectors))
                 }
             }
-            val scriptletByHostJson = JSONObject().apply {
+            cachedScriptletByHostJson = JSONObject().apply {
                 snap.exportScriptletsByHost().forEach { (host, names) ->
                     put(host, JSONArray(names))
                 }
             }
+            cachedFilterJsonSnapshotRef = snap
+        }
+    }
+
+    private fun pushPrivacyToExtension(settings: BrowserSettings) {
+        SafeUtils.safeRun(TAG) {
+            val port = helperPort ?: return@safeRun
+            val snap = latestFilterSnapshot
+            ensureCachedFilterJson(snap)
             val msg = JSONObject()
                 .put("type", "apply_privacy")
                 .put("webRtcEnabled", settings.webRtcEnabled)
@@ -1458,11 +1523,11 @@ object GeckoEngineManager {
                 .put("pathMarkers", JSONArray(PopupBlockerPolicy.fakeDownloadOrPopunderPathMarkers))
                 .put("queryKeys", JSONArray(PopupBlockerPolicy.popupAdQueryKeys.toList()))
                 .put("disabledAdHosts", JSONArray(disabledAdHosts.toList()))
-                .put("filterDomains", JSONArray(snap.exportBlockedHostsForExtension()))
-                .put("filterExceptionDomains", JSONArray(snap.exportExceptionHostsForExtension()))
-                .put("cosmeticGlobalSelectors", JSONArray(snap.exportGlobalCosmeticSelectors()))
-                .put("cosmeticByHost", cosmeticByHostJson)
-                .put("scriptletByHost", scriptletByHostJson)
+                .put("filterDomains", cachedFilterDomainsJson)
+                .put("filterExceptionDomains", cachedFilterExceptionsJson)
+                .put("cosmeticGlobalSelectors", cachedCosmeticGlobalJson)
+                .put("cosmeticByHost", cachedCosmeticByHostJson)
+                .put("scriptletByHost", cachedScriptletByHostJson)
                 .put(
                     "rememberedAdDomainsBySite",
                     JSONArray(PopupBlockerPolicy.exportRememberedRedirectDomains().toList())
@@ -1481,7 +1546,7 @@ object GeckoEngineManager {
                 .put("backgroundPlayEnabled", settings.backgroundPlayEnabled)
                 .put("crossfadeEnabled", settings.backgroundCrossfadeEnabled)
                 .put("crossfadeSeconds", settings.backgroundCrossfadeSeconds)
-            helperPort?.postMessage(msg)
+            port.postMessage(msg)
         }
     }
 
@@ -1553,11 +1618,12 @@ object GeckoEngineManager {
         val trrPref = resolveTrrPrefInt(settings)
         val dohUri = activeDohUri(settings)
         val bootstrap = activeBootstrapAddress(settings)
+        val defaultProfile = MediaRenderHealthPolicy.BALANCED_PROFILE
         return buildString {
             appendLine("prefs:")
             appendLine("  media.peerconnection.enabled: ${settings.webRtcEnabled}")
             appendLine("  media.hardware-video-decoding.enabled: true")
-            appendLine("  media.hardware-video-decoding.force-enabled: true")
+            appendLine("  media.hardware-video-decoding.force-enabled: ${defaultProfile.forceHardwareDecode}")
             appendLine("  media.av1.enabled: true")
             appendLine("  media.av1.use-dav1d: true")
             appendLine("  media.mediasource.enabled: true")
@@ -1572,7 +1638,6 @@ object GeckoEngineManager {
             appendLine("  media.hls.enabled: true")
             appendLine("  media.cubeb.output_voice_routing: false")
             appendLine("  media.audio.max_channels: 8")
-            val defaultProfile = MediaRenderHealthPolicy.BALANCED_PROFILE
             appendLine("  media.mediasource.eviction_threshold.audio: ${defaultProfile.audioEvictionThresholdBytes}")
             appendLine("  media.mediasource.eviction_threshold.video: ${defaultProfile.videoEvictionThresholdBytes}")
             appendLine("  media.cache_size: ${defaultProfile.mediaCacheSizeKb}")
@@ -1584,6 +1649,7 @@ object GeckoEngineManager {
             appendLine("  nglayout.initialpaint.delay_in_oopif: 0")
             appendLine("  gfx.color_management.mode: 2")
             appendLine("  gfx.color_management.enablev4: true")
+            appendLine("  gfx.canvas.accelerated: true")
             appendLine("  layout.frame_rate: -1")
             appendLine("  gfx.webrender.all: true")
             appendLine("  layers.acceleration.force-enabled: ${defaultProfile.forceLayerAcceleration}")

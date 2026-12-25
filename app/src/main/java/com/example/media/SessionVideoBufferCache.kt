@@ -280,8 +280,11 @@ class SessionVideoBufferCache(
                 entry.activePlaybackByte = activePlaybackByte
             }
             entry.segments.removeAll { it.startByte == startByte && it.endByteInclusive == endByte }
+            val needsSort = entry.segments.isNotEmpty() && entry.segments.last().startByte > seg.startByte
             entry.segments.add(seg)
-            entry.segments.sortBy { it.startByte }
+            if (needsSort) {
+                entry.segments.sortBy { it.startByte }
+            }
             entry.lastAccessMs = clockMs()
             evictIfNeeded(protectedStorageKey = key.storageKey)
             return true

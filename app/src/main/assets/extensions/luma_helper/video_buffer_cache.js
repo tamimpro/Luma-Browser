@@ -218,12 +218,12 @@
     vids.forEach((v) => reportState(v, "fullscreen_change", true));
   }, { passive: true });
 
-  function scheduleScanVideos() {
+  function scheduleScanVideos(delayMs) {
     if (cleanedUp || scanTimer !== null) return;
     scanTimer = setTimeout(() => {
       scanTimer = null;
       if (!cleanedUp) scanVideos();
-    }, 400);
+    }, delayMs);
   }
 
   function cleanupBufferHelper() {
@@ -247,13 +247,30 @@
     lastBannerText = "";
   }
 
+  function mutationMayContainVideo(mutation) {
+    const added = mutation && mutation.addedNodes;
+    if (!added || added.length === 0) return false;
+    for (let j = 0; j < added.length; j++) {
+      const node = added[j];
+      if (!node || node.nodeType !== 1) continue;
+      if (node.tagName === "VIDEO") return true;
+      if (node.childElementCount > 0 && typeof node.querySelector === "function") {
+        // Avoid deep querySelector scans on huge containers during active online playback.
+        if (navigator.onLine === false || node.childElementCount <= 32) {
+          if (node.querySelector("video")) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   scanVideos();
   try {
     rootObserver = new MutationObserver((mutations) => {
       if (cleanedUp) return;
       for (let i = 0; i < mutations.length; i++) {
-        if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
-          scheduleScanVideos();
+        if (mutationMayContainVideo(mutations[i])) {
+          scheduleScanVideos(navigator.onLine === false ? 250 : 900);
           return;
         }
       }

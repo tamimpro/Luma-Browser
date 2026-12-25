@@ -42,7 +42,8 @@
   let gateCheckedForLoad = false;
   let smartObserver = null;
   let observerActive = false;
-  let pendingNodes = [];
+  const MAX_PENDING_NODES = 400;
+  let pendingNodes = new Set();
   let scanTimer = null;
   let chunkTimer = null;
   let spaHooksInstalled = false;
@@ -975,7 +976,7 @@
       scanTimer = null;
     }
     stopChunkScan();
-    pendingNodes = [];
+    pendingNodes.clear();
     if (smartObserver && observerActive) {
       try {
         smartObserver.disconnect();
@@ -993,7 +994,7 @@
       darkScrollTimer = setTimeout(() => {
         darkScrollTimer = null;
         isDarkScrollActive = false;
-        if (pendingNodes.length > 0 && scanTimer === null && activeEffectiveMode === "smart") {
+        if (pendingNodes.size > 0 && scanTimer === null && activeEffectiveMode === "smart") {
           scanTimer = setTimeout(flushPendingNodes, 60);
         }
       }, 250);
@@ -1002,15 +1003,22 @@
 
   function flushPendingNodes() {
     scanTimer = null;
-    if (activeEffectiveMode !== "smart" || pendingNodes.length === 0) {
-      pendingNodes = [];
+    if (activeEffectiveMode !== "smart" || pendingNodes.size === 0) {
+      pendingNodes.clear();
       return;
     }
     if (isDarkScrollActive) {
       scanTimer = setTimeout(flushPendingNodes, 250);
       return;
     }
-    const batch = pendingNodes.splice(0, 60);
+    const batch = [];
+    const iter = pendingNodes.values();
+    while (batch.length < 60) {
+      const next = iter.next();
+      if (next.done) break;
+      batch.push(next.value);
+      pendingNodes.delete(next.value);
+    }
     for (let i = 0; i < batch.length; i++) {
       const node = batch[i];
       if (!node || !node.isConnected) continue;
@@ -1023,7 +1031,7 @@
         }
       }
     }
-    if (pendingNodes.length > 0 && scanTimer === null) {
+    if (pendingNodes.size > 0 && scanTimer === null) {
       scanTimer = setTimeout(flushPendingNodes, 120);
     }
   }
@@ -1039,11 +1047,13 @@
           for (let j = 0; j < added.length; j++) {
             const n = added[j];
             if (n && n.nodeType === 1 && !SKIP_TAGS.has(n.tagName)) {
-              pendingNodes.push(n);
+              if (pendingNodes.size < MAX_PENDING_NODES) {
+                pendingNodes.add(n);
+              }
             }
           }
         }
-        if (pendingNodes.length > 0 && scanTimer === null) {
+        if (pendingNodes.size > 0 && scanTimer === null) {
           scanTimer = setTimeout(flushPendingNodes, 140);
         }
       });
@@ -1214,7 +1224,11 @@
   function installSpaHooks() {
     if (spaHooksInstalled) return;
     spaHooksInstalled = true;
+    let lastSpaRouteKey = (location.hostname || "") + (location.pathname || "");
     const triggerReapply = () => {
+      const routeKey = (location.hostname || "") + (location.pathname || "");
+      if (routeKey === lastSpaRouteKey) return;
+      lastSpaRouteKey = routeKey;
       gateCheckedForLoad = false;
       setTimeout(() => {
         applyCurrentPolicy(false);

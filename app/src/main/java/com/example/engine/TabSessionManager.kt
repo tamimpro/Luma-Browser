@@ -402,10 +402,9 @@ class TabSessionManager(
         MediaPlaybackBridge.onNextCommand = {
             val activeId = MediaPlaybackBridge.mediaInfo.value.tabId
             if (activeId.isNotBlank()) {
-                MediaPlaybackBridge.isTransitioningTrack = true
+                MediaPlaybackBridge.beginTrackTransition()
                 mainHandler.post {
                     mediaNextTrack(activeId)
-                    mainHandler.postDelayed({ MediaPlaybackBridge.isTransitioningTrack = false }, 1_800L)
                 }
             }
         }
@@ -413,10 +412,7 @@ class TabSessionManager(
             val targetSec = positionSec.coerceAtLeast(0.0)
             mainHandler.post {
                 SafeUtils.safeRun("TabSessionManager") {
-                    val sent = GeckoEngineManager.sendVideoCommand("seek_to", targetSec)
-                    if (!sent) {
-                        mediaSession.seekTo(targetSec, false)
-                    }
+                    mediaSession.seekTo(targetSec, false)
                 }
             }
         }
@@ -2092,8 +2088,11 @@ class TabSessionManager(
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("TabSessionManager") {
+                    if (mediaSessions[tabId] !== mediaSession) return@safeRun
                     mediaSessions.remove(tabId)
-                    if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId) {
+                    if (MediaPlaybackBridge.mediaInfo.value.tabId == tabId &&
+                        !MediaPlaybackBridge.isTransitioningTrack
+                    ) {
                         MediaPlaybackBridge.stopService(context)
                     }
                     callbacks.onMediaPlaybackUpdated(tabId = tabId, isPlaying = false, deactivated = true)

@@ -295,3 +295,78 @@ object BackgroundPlaybackPolicy {
         }
     }
 }
+
+/**
+ * Pure Kotlin throttling and deduplication policy for MediaPlaybackService IPC updates
+ * and checkpoint disk writes so high-frequency onPositionState ticks never stall playback.
+ */
+object MediaServiceUpdatePolicy {
+    const val POSITION_SYNC_INTERVAL_MS = 5_000L
+    const val SEEK_JUMP_THRESHOLD_MS = 2_000L
+    const val CHECKPOINT_INTERVAL_MS = 15_000L
+
+    data class MediaUpdateSnapshot(
+        val tabId: String,
+        val title: String,
+        val artist: String,
+        val isPlaying: Boolean,
+        val isActive: Boolean,
+        val hasArtwork: Boolean,
+        val artworkHash: Int,
+        val positionMs: Long,
+        val durationMs: Long,
+        val playbackRate: Float,
+        val canSeek: Boolean,
+        val isStandaloneOwner: Boolean,
+        val ownerAppId: String,
+        val ownerStartUrl: String
+    )
+
+    fun hasMeaningfulChange(prev: MediaUpdateSnapshot?, next: MediaUpdateSnapshot): Boolean {
+        if (prev == null) return true
+        return prev.tabId != next.tabId ||
+            prev.title != next.title ||
+            prev.artist != next.artist ||
+            prev.isPlaying != next.isPlaying ||
+            prev.isActive != next.isActive ||
+            prev.hasArtwork != next.hasArtwork ||
+            prev.artworkHash != next.artworkHash ||
+            prev.durationMs != next.durationMs ||
+            prev.playbackRate != next.playbackRate ||
+            prev.canSeek != next.canSeek ||
+            prev.isStandaloneOwner != next.isStandaloneOwner ||
+            prev.ownerAppId != next.ownerAppId ||
+            prev.ownerStartUrl != next.ownerStartUrl
+    }
+
+    fun shouldDispatchServiceUpdate(
+        prev: MediaUpdateSnapshot?,
+        next: MediaUpdateSnapshot,
+        serviceRunning: Boolean,
+        nowMs: Long,
+        lastDispatchMs: Long
+    ): Boolean {
+        if (!serviceRunning) return true
+        if (hasMeaningfulChange(prev, next)) return true
+        if (prev != null && prev.positionMs >= 0L && next.positionMs >= 0L) {
+            val delta = kotlin.math.abs(next.positionMs - prev.positionMs)
+            if (delta >= SEEK_JUMP_THRESHOLD_MS) return true
+        }
+        return lastDispatchMs <= 0L || (nowMs - lastDispatchMs) >= POSITION_SYNC_INTERVAL_MS
+    }
+
+    fun shouldPersistCheckpoint(
+        prev: MediaUpdateSnapshot?,
+        next: MediaUpdateSnapshot,
+        nowMs: Long,
+        lastCheckpointMs: Long
+    ): Boolean {
+        if (!next.isActive) return true
+        if (hasMeaningfulChange(prev, next)) return true
+        if (prev != null && prev.positionMs >= 0L && next.positionMs >= 0L) {
+            if (kotlin.math.abs(next.positionMs - prev.positionMs) >= SEEK_JUMP_THRESHOLD_MS * 2) return true
+        }
+        return lastCheckpointMs <= 0L || (nowMs - lastCheckpointMs) >= CHECKPOINT_INTERVAL_MS
+    }
+}
+

@@ -149,9 +149,17 @@ object FilterListManager {
         }
     }
 
+    private data class DownloadResult(
+        val body: String? = null,
+        val notModified: Boolean = false,
+        val etag: String? = null,
+        val lastModified: String? = null
+    )
+
     private fun refreshInternal(context: Context, userInitiated: Boolean) {
         val dir = storageDir(context)
         val meta = readMetaJson(dir)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         publishUiState(
             context,
             activeSnapshot,
@@ -160,27 +168,40 @@ object FilterListManager {
             statusMessage = if (userInitiated) "Refreshing filter lists..." else "Updating filter lists in background..."
         )
         var updatedCount = 0
+        var unchangedCount = 0
         var errorCount = 0
         val now = System.currentTimeMillis()
 
         LumaFilterEngine.DEFAULT_SOURCES.forEach { src ->
-            if (!isSourceEnabled(context, src)) return@forEach
-            val downloaded = downloadList(src.remoteUrl)
+            if (!prefs.getBoolean(KEY_ENABLED_PREFIX + src.id, src.enabledByDefault)) return@forEach
             val entry = meta.optJSONObject(src.id) ?: JSONObject()
-            if (downloaded != null && FilterRefreshPolicy.isValidFilterListPayload(downloaded)) {
-                writeAtomic(File(dir, "${src.id}.txt"), downloaded)
-                val lineCount = downloaded.lineSequence().count {
-                    val t = it.trim()
-                    t.isNotEmpty() && !t.startsWith("!") && !t.startsWith("[")
+            val prevEtag = entry.optString("etag").takeIf { it.isNotBlank() }
+            val prevLastModified = entry.optString("lastModified").takeIf { it.isNotBlank() }
+            val result = downloadList(src.remoteUrl, prevEtag, prevLastModified)
+            when {
+                result.notModified -> {
+                    entry.put("updatedAt", now)
+                    entry.remove("error")
+                    unchangedCount++
                 }
-                entry.put("updatedAt", now)
-                entry.put("ruleCount", lineCount)
-                entry.put("starter", false)
-                entry.remove("error")
-                updatedCount++
-            } else {
-                entry.put("error", "Could not refresh ${src.displayName}")
-                errorCount++
+                result.body != null && FilterRefreshPolicy.isValidFilterListPayload(result.body) -> {
+                    writeAtomic(File(dir, "${src.id}.txt"), result.body)
+                    val lineCount = result.body.lineSequence().count {
+                        val t = it.trim()
+                        t.isNotEmpty() && !t.startsWith("!") && !t.startsWith("[")
+                    }
+                    entry.put("updatedAt", now)
+                    entry.put("ruleCount", lineCount)
+                    entry.put("starter", false)
+                    result.etag?.let { entry.put("etag", it) }
+                    result.lastModified?.let { entry.put("lastModified", it) }
+                    entry.remove("error")
+                    updatedCount++
+                }
+                else -> {
+                    entry.put("error", "Could not refresh ${src.displayName}")
+                    errorCount++
+                }
             }
             meta.put(src.id, entry)
         }
@@ -189,22 +210,37 @@ object FilterListManager {
         val msg = when {
             updatedCount > 0 && errorCount == 0 -> "Filter lists updated"
             updatedCount > 0 -> "Updated $updatedCount list(s); kept cached copy for others"
+            unchangedCount > 0 && errorCount == 0 -> "Filter lists already up to date"
             userInitiated -> "Refresh unavailable; keeping cached rules"
             else -> "Using cached filter rules"
         }
-        recompileFromLocalTexts(context, statusMessage = msg)
+        if (updatedCount > 0 || (activeSnapshot.networkBlockCount == 0 && activeSnapshot.cosmeticRuleCount == 0)) {
+            recompileFromLocalTexts(context, statusMessage = msg)
+        } else {
+            publishUiState(context, activeSnapshot, meta, isRefreshing = false, statusMessage = msg)
+        }
     }
 
-    private fun downloadList(remoteUrl: String): String? {
-        return SafeUtils.safeCall(TAG, null) {
+    private fun downloadList(
+        remoteUrl: String,
+        etag: String? = null,
+        lastModified: String? = null
+    ): DownloadResult {
+        return SafeUtils.safeCall(TAG, DownloadResult()) {
             val conn = (URL(remoteUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "LumaBrowser/1.1.34")
+                setRequestProperty("User-Agent", "LumaBrowser/1.1.35")
+                if (!etag.isNullOrBlank()) setRequestProperty("If-None-Match", etag)
+                if (!lastModified.isNullOrBlank()) setRequestProperty("If-Modified-Since", lastModified)
             }
             try {
-                if (conn.responseCode !in 200..299) return@safeCall null
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                    return@safeCall DownloadResult(notModified = true, etag = etag, lastModified = lastModified)
+                }
+                if (code !in 200..299) return@safeCall DownloadResult()
                 val bytes = conn.inputStream.use { input ->
                     val buffer = ByteArray(8192)
                     val out = java.io.ByteArrayOutputStream()
@@ -213,12 +249,16 @@ object FilterListManager {
                         val read = input.read(buffer)
                         if (read <= 0) break
                         total += read
-                        if (total > FilterRefreshPolicy.MAX_LIST_BYTES) return@safeCall null
+                        if (total > FilterRefreshPolicy.MAX_LIST_BYTES) return@safeCall DownloadResult()
                         out.write(buffer, 0, read)
                     }
                     out.toByteArray()
                 }
-                String(bytes, Charsets.UTF_8)
+                DownloadResult(
+                    body = String(bytes, Charsets.UTF_8),
+                    etag = conn.getHeaderField("ETag")?.takeIf { it.isNotBlank() },
+                    lastModified = conn.getHeaderField("Last-Modified")?.takeIf { it.isNotBlank() }
+                )
             } finally {
                 conn.disconnect()
             }
@@ -258,13 +298,14 @@ object FilterListManager {
         isRefreshing: Boolean,
         statusMessage: String
     ) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val statuses = LumaFilterEngine.DEFAULT_SOURCES.map { src ->
             val obj = meta.optJSONObject(src.id)
             FilterListStatus(
                 sourceId = src.id,
                 displayName = src.displayName,
                 description = src.description,
-                enabled = isSourceEnabled(context, src),
+                enabled = prefs.getBoolean(KEY_ENABLED_PREFIX + src.id, src.enabledByDefault),
                 ruleCount = obj?.optInt("ruleCount", 0) ?: 0,
                 lastUpdatedMs = obj?.optLong("updatedAt", 0L) ?: 0L,
                 usingBundledStarter = obj?.optBoolean("starter", true) ?: true,

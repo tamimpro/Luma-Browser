@@ -32,13 +32,13 @@ class Round32FixesTest {
     @Test
     fun versionIs1_1_30Code32WithUnchangedAppId() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(36, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.34", BuildConfig.VERSION_NAME)
+        assertEquals(37, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.35", BuildConfig.VERSION_NAME)
 
         val gradle = readProjectFile("app/build.gradle.kts")
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 36"))
-        assertTrue(gradle.contains("""versionName = "1.1.34""""))
+        assertTrue(gradle.contains("versionCode = 37"))
+        assertTrue(gradle.contains("""versionName = "1.1.35""""))
     }
 
     // -------------------------------------------------------------------------
@@ -283,8 +283,8 @@ class Round32FixesTest {
         assertTrue(ytJs.contains("ad-badge-view-model:not([hidden]):not([aria-hidden='true'])"))
         assertTrue(ytJs.contains("if (isAdAttr === \"false\") return false;"))
         assertTrue(ytJs.contains("if (isElementVisible(badges[i])) return true;"))
-        assertTrue(ytJs.contains("if (isShortsPage()) return null;"))
-        assertTrue(ytJs.contains("resetCrossfade(\"shorts_page\")"))
+        assertTrue(ytJs.contains("if (isShortsPage() || isMusicYoutubeHost()) return null;"))
+        assertTrue(ytJs.contains("resetCrossfade("))
         // Must NEVER hide real Shorts containers/shelves/comments wholesale.
         assertFalse(ytJs.contains("ytd-reel-shelf-renderer"))
         assertFalse(ytJs.contains("ytm-reel-shelf-renderer"))

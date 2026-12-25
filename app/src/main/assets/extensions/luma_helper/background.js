@@ -348,8 +348,13 @@ function isBlockedVideoAdRequest(url, host) {
   return false;
 }
 
-function isBlockedAdRequestUrl(url) {
-  const host = extractHost(url);
+let rememberedAdDomainSetsBySite = new Map();
+let lastCosmeticBroadcastSig = "";
+let darkConfigVersion = 0;
+let lastDarkVersionByTab = new Map();
+
+function isBlockedAdRequestUrl(url, preHost, preLower) {
+  const host = preHost !== undefined ? preHost : extractHost(url);
   if (!host) return false;
   if (
     GOOGLE_ALLOWLIST.has(host) ||
@@ -365,7 +370,7 @@ function isBlockedAdRequestUrl(url) {
   if (isBlockedVideoAdRequest(url, host)) return true;
   if (isYoutubeHost(host)) return false;
 
-  const lower = url.toLowerCase();
+  const lower = preLower !== undefined ? preLower : url.toLowerCase();
   if (ROTATING_CLICK_PATH_RE.test(lower)) return true;
   for (let i = 0; i < pathMarkers.length; i++) {
     if (lower.indexOf(pathMarkers[i]) !== -1) return true;
@@ -391,9 +396,11 @@ function isBlockedAdRequestUrl(url) {
   return false;
 }
 
-function getRememberedAdDomainsForSite(pageHost) {
-  if (!pageHost || rememberedAdDomainsBySite.size === 0) return [];
+function getRememberedAdDomainSetForSite(pageHost) {
+  if (!pageHost || rememberedAdDomainsBySite.size === 0) return null;
   const canon = canonicalHost(pageHost);
+  const cached = rememberedAdDomainSetsBySite.get(canon);
+  if (cached) return cached;
   const collected = new Set();
   const direct = rememberedAdDomainsBySite.get(canon);
   if (direct) direct.forEach((d) => collected.add(d));
@@ -404,14 +411,22 @@ function getRememberedAdDomainsForSite(pageHost) {
     if (parentSet) parentSet.forEach((d) => collected.add(d));
     idx = canon.indexOf(".", idx + 1);
   }
-  return Array.from(collected);
+  if (rememberedAdDomainSetsBySite.size > 128) {
+    rememberedAdDomainSetsBySite.clear();
+  }
+  rememberedAdDomainSetsBySite.set(canon, collected);
+  return collected;
+}
+
+function getRememberedAdDomainsForSite(pageHost) {
+  const set = getRememberedAdDomainSetForSite(pageHost);
+  return set && set.size > 0 ? Array.from(set) : [];
 }
 
 function isRememberedAdHostForSite(pageHost, reqHost) {
   if (!pageHost || !reqHost || rememberedAdDomainsBySite.size === 0) return false;
-  const remembered = getRememberedAdDomainsForSite(pageHost);
-  if (remembered.length === 0) return false;
-  const rememberedSet = new Set(remembered);
+  const rememberedSet = getRememberedAdDomainSetForSite(pageHost);
+  if (!rememberedSet || rememberedSet.size === 0) return false;
   return hostMatchesSet(canonicalHost(reqHost), rememberedSet) || hostMatchesSet(reqHost, rememberedSet);
 }
 
@@ -464,12 +479,20 @@ function applyPrivacyConfig(msg) {
       scriptletByHost = msg.scriptletByHost;
     }
     if (Array.isArray(msg.cosmeticGlobalSelectors) || msg.cosmeticByHost || msg.scriptletByHost) {
-      sendToAllTabs({
-        action: "apply_cosmetic_rules",
-        cosmeticGlobalSelectors: cosmeticGlobalSelectors,
-        cosmeticByHost: cosmeticByHost,
-        scriptletByHost: scriptletByHost
-      });
+      const sig = String(cosmeticGlobalSelectors.length) + ":" +
+        String(Object.keys(cosmeticByHost).length) + ":" +
+        String(Object.keys(scriptletByHost).length) + ":" +
+        (cosmeticGlobalSelectors[0] || "") + ":" +
+        (cosmeticGlobalSelectors[cosmeticGlobalSelectors.length - 1] || "");
+      if (sig !== lastCosmeticBroadcastSig) {
+        lastCosmeticBroadcastSig = sig;
+        sendToAllTabs({
+          action: "apply_cosmetic_rules",
+          cosmeticGlobalSelectors: cosmeticGlobalSelectors,
+          cosmeticByHost: cosmeticByHost,
+          scriptletByHost: scriptletByHost
+        });
+      }
     }
     if (Array.isArray(msg.rememberedAdDomainsBySite)) {
       const nextMap = new Map();
@@ -489,6 +512,7 @@ function applyPrivacyConfig(msg) {
         set.add(adHost);
       }
       rememberedAdDomainsBySite = nextMap;
+      rememberedAdDomainSetsBySite.clear();
       sendToAllTabs({
         action: "update_remembered_ad_domains",
         entries: msg.rememberedAdDomainsBySite
@@ -499,6 +523,10 @@ function applyPrivacyConfig(msg) {
       Array.isArray(msg.forceDarkDisabledHosts) ||
       Array.isArray(msg.learnedDarkFallbackHosts) ||
       (msg.siteDarkModes && typeof msg.siteDarkModes === "object");
+    if (darkChanged) {
+      darkConfigVersion++;
+      lastDarkVersionByTab.clear();
+    }
     if (typeof msg.darkModeEnabled === "boolean") {
       darkModeEnabled = msg.darkModeEnabled;
     }
@@ -681,7 +709,7 @@ try {
             if (!hitPath && !knownAdHit) return {};
           }
 
-          if (isBlockedAdRequestUrl(details.url) || (!sameSite && isRememberedAdHostForSite(pageHost, reqHost))) {
+          if (isBlockedAdRequestUrl(details.url, reqHost, lowerUrl) || (!sameSite && isRememberedAdHostForSite(pageHost, reqHost))) {
             if (nativePort) {
               try {
                 nativePort.postMessage({
@@ -870,9 +898,12 @@ try {
     return false;
   });
   if (browser.tabs && browser.tabs.onUpdated) {
-    browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       if (typeof tabId !== "number") return;
-      if (changeInfo.status === "loading" || changeInfo.status === "complete" || changeInfo.url) {
+      const tabUrl = (changeInfo && changeInfo.url) || (tab && tab.url) || "";
+      if (tabUrl && !tabUrl.startsWith("http://") && !tabUrl.startsWith("https://")) return;
+      if (changeInfo.status === "loading" || changeInfo.url) {
+        lastDarkVersionByTab.set(tabId, darkConfigVersion);
         browser.tabs.sendMessage(tabId, {
           action: "apply_dark_mode",
           darkEnabled: darkModeEnabled,
@@ -886,6 +917,8 @@ try {
   if (browser.tabs && browser.tabs.onActivated) {
     browser.tabs.onActivated.addListener((activeInfo) => {
       if (!activeInfo || typeof activeInfo.tabId !== "number") return;
+      if (lastDarkVersionByTab.get(activeInfo.tabId) === darkConfigVersion) return;
+      lastDarkVersionByTab.set(activeInfo.tabId, darkConfigVersion);
       browser.tabs.sendMessage(activeInfo.tabId, {
         action: "apply_dark_mode",
         darkEnabled: darkModeEnabled,
@@ -893,6 +926,11 @@ try {
         learnedFallbackHosts: Array.from(learnedDarkFallbackHosts),
         siteDarkModes: siteDarkModes
       }).catch(() => {});
+    });
+  }
+  if (browser.tabs && browser.tabs.onRemoved) {
+    browser.tabs.onRemoved.addListener((tabId) => {
+      lastDarkVersionByTab.delete(tabId);
     });
   }
   syncDynamicDarkBootHint();

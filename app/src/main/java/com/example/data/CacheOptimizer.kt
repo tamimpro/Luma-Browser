@@ -39,7 +39,9 @@ object CacheOptimizer {
                 clearSiteData = false,
                 onDone = {}
             )
-            GeckoEngineManager.sessionVideoBufferCache.clearSession()
+            if (!com.example.media.MediaPlaybackBridge.mediaInfo.value.isPlaying) {
+                GeckoEngineManager.sessionVideoBufferCache.clearSession()
+            }
             val targets = collectSafeCacheRoots(context)
             targets.forEach { root ->
                 clearChildrenSafely(root)

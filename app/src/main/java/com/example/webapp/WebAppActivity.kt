@@ -361,10 +361,16 @@ class WebAppActivity : ComponentActivity() {
         super.onTrimMemory(level)
         val pm = getSystemService(PowerManager::class.java)
         val am = getSystemService(ActivityManager::class.java)
+        val thermalSevere = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_SEVERE
+        } else {
+            false
+        }
         GeckoEngineManager.onTrimMemory(
             level = level,
             isLowRamDevice = am?.isLowRamDevice == true,
-            isPowerSaveMode = pm?.isPowerSaveMode == true
+            isPowerSaveMode = pm?.isPowerSaveMode == true,
+            thermalStatusSevereOrHigher = thermalSevere
         )
     }
 
@@ -429,6 +435,7 @@ class WebAppActivity : ComponentActivity() {
             activeApp?.let { GeckoEngineManager.notifyStandaloneAppMode(false, it.startUrl) }
             val appId = activeApp?.id
             if (appId != null && MediaPlaybackBridge.mediaInfo.value.tabId == appId) {
+                MediaPlaybackBridge.clearTrackTransition()
                 MediaPlaybackBridge.stopService(applicationContext)
             }
             activeMediaSession = null
@@ -608,9 +615,12 @@ class WebAppActivity : ComponentActivity() {
         MediaPlaybackBridge.onPlayCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.play() } }
         MediaPlaybackBridge.onPauseCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.pause() } }
         MediaPlaybackBridge.onStopCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.stop() } }
-        MediaPlaybackBridge.onNextCommand = { SafeUtils.safeRun("WebAppActivity") { mediaSession.nextTrack() } }
+        MediaPlaybackBridge.onNextCommand = {
+            MediaPlaybackBridge.beginTrackTransition()
+            SafeUtils.safeRun("WebAppActivity") { mediaSession.nextTrack() }
+        }
         MediaPlaybackBridge.onSeekToCommand = { posSec ->
-            SafeUtils.safeRun("WebAppActivity") { mediaSession.seekTo(posSec.coerceAtLeast(0.0), true) }
+            SafeUtils.safeRun("WebAppActivity") { mediaSession.seekTo(posSec.coerceAtLeast(0.0), false) }
         }
         MediaPlaybackBridge.onDuckCommand = { factor ->
             SafeUtils.safeRun("WebAppActivity") {
@@ -643,12 +653,14 @@ class WebAppActivity : ComponentActivity() {
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("WebAppActivity") {
                     bindStandaloneMediaCommands(mediaSession)
+                    val cur = MediaPlaybackBridge.mediaInfo.value
+                    val keepMeta = cur.tabId == ownerId && cur.title.isNotBlank() && cur.title != app.name
                     MediaPlaybackBridge.startOrUpdateService(
                         applicationContext,
-                        MediaPlaybackBridge.mediaInfo.value.copy(
+                        cur.copy(
                             tabId = ownerId,
-                            title = app.name,
-                            artist = app.name,
+                            title = if (keepMeta) cur.title else app.name,
+                            artist = if (keepMeta && cur.artist.isNotBlank()) cur.artist else app.name,
                             artwork = activeBitmap,
                             isActive = true,
                             isPlaying = true,
@@ -662,12 +674,14 @@ class WebAppActivity : ComponentActivity() {
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 SafeUtils.safeRun("WebAppActivity") {
-                    if (MediaPlaybackBridge.mediaInfo.value.tabId == ownerId &&
-                        !MediaPlaybackBridge.isTransitioningTrack
-                    ) {
-                        MediaPlaybackBridge.stopService(applicationContext)
+                    if (activeMediaSession === mediaSession) {
+                        activeMediaSession = null
+                        if (MediaPlaybackBridge.mediaInfo.value.tabId == ownerId &&
+                            !MediaPlaybackBridge.isTransitioningTrack
+                        ) {
+                            MediaPlaybackBridge.stopService(applicationContext)
+                        }
                     }
-                    if (activeMediaSession === mediaSession) activeMediaSession = null
                 }
             }
 
@@ -690,7 +704,9 @@ class WebAppActivity : ComponentActivity() {
                             artist = artist,
                             artwork = activeBitmap,
                             isActive = true,
-                            isStandaloneOwner = true
+                            isStandaloneOwner = true,
+                            ownerAppId = app.id,
+                            ownerStartUrl = currentUrl.ifBlank { app.startUrl }
                         )
                     )
                 }

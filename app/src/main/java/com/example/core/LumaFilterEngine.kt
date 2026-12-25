@@ -198,12 +198,26 @@ data class CompiledFilterSnapshot(
         return collected.toList()
     }
 
-    fun exportBlockedHostsForExtension(maxHosts: Int = MAX_EXTENSION_HOST_EXPORT): List<String> {
+    private val cachedBlockedHostsDefault: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildBlockedHostsForExtension(MAX_EXTENSION_HOST_EXPORT)
+    }
+    private val cachedExceptionHostsDefault: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        allowByHost.keys.take(500)
+    }
+    private val cachedGlobalCosmeticDefault: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        globalCosmeticSelectors.take(MAX_EXTENSION_GLOBAL_COSMETIC_EXPORT)
+    }
+    private val cachedCosmeticByHostDefault: Map<String, List<String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildCosmeticByHost(250)
+    }
+    private val cachedScriptletsByHostDefault: Map<String, List<String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildScriptletsByHost(120)
+    }
+
+    private fun buildBlockedHostsForExtension(maxHosts: Int): List<String> {
         val out = LinkedHashSet<String>()
         for ((host, rules) in blockByHost) {
-            if (rules.any { !it.thirdPartyOnly && it.pathContains.isNullOrEmpty() && it.includeDomains.isEmpty() && it.excludeDomains.isEmpty() }) {
-                out.add(host)
-            } else if (rules.isNotEmpty()) {
+            if (rules.isNotEmpty()) {
                 out.add(host)
             }
             if (out.size >= maxHosts) break
@@ -211,15 +225,7 @@ data class CompiledFilterSnapshot(
         return out.toList()
     }
 
-    fun exportExceptionHostsForExtension(maxHosts: Int = 500): List<String> {
-        return allowByHost.keys.take(maxHosts)
-    }
-
-    fun exportGlobalCosmeticSelectors(maxSelectors: Int = MAX_EXTENSION_GLOBAL_COSMETIC_EXPORT): List<String> {
-        return globalCosmeticSelectors.take(maxSelectors)
-    }
-
-    fun exportCosmeticByHost(maxHosts: Int = 250): Map<String, List<String>> {
+    private fun buildCosmeticByHost(maxHosts: Int): Map<String, List<String>> {
         val out = LinkedHashMap<String, List<String>>()
         for ((host, selectors) in cosmeticByHost) {
             if (selectors.isNotEmpty()) {
@@ -230,7 +236,7 @@ data class CompiledFilterSnapshot(
         return out
     }
 
-    fun exportScriptletsByHost(maxEntries: Int = 120): Map<String, List<String>> {
+    private fun buildScriptletsByHost(maxEntries: Int): Map<String, List<String>> {
         val out = LinkedHashMap<String, MutableList<String>>()
         var count = 0
         for (rule in scriptlets) {
@@ -243,6 +249,31 @@ data class CompiledFilterSnapshot(
             if (count >= maxEntries) break
         }
         return out
+    }
+
+    fun exportBlockedHostsForExtension(maxHosts: Int = MAX_EXTENSION_HOST_EXPORT): List<String> {
+        return if (maxHosts == MAX_EXTENSION_HOST_EXPORT) cachedBlockedHostsDefault
+        else buildBlockedHostsForExtension(maxHosts)
+    }
+
+    fun exportExceptionHostsForExtension(maxHosts: Int = 500): List<String> {
+        return if (maxHosts == 500) cachedExceptionHostsDefault
+        else allowByHost.keys.take(maxHosts)
+    }
+
+    fun exportGlobalCosmeticSelectors(maxSelectors: Int = MAX_EXTENSION_GLOBAL_COSMETIC_EXPORT): List<String> {
+        return if (maxSelectors == MAX_EXTENSION_GLOBAL_COSMETIC_EXPORT) cachedGlobalCosmeticDefault
+        else globalCosmeticSelectors.take(maxSelectors)
+    }
+
+    fun exportCosmeticByHost(maxHosts: Int = 250): Map<String, List<String>> {
+        return if (maxHosts == 250) cachedCosmeticByHostDefault
+        else buildCosmeticByHost(maxHosts)
+    }
+
+    fun exportScriptletsByHost(maxEntries: Int = 120): Map<String, List<String>> {
+        return if (maxEntries == 120) cachedScriptletsByHostDefault
+        else buildScriptletsByHost(maxEntries)
     }
 
     fun toJsonString(): String {
@@ -735,9 +766,20 @@ object LumaFilterEngine {
 
     internal fun isSameSite(a: String, b: String): Boolean {
         if (a == b) return true
-        val rootA = a.split(".").takeLast(2).joinToString(".")
-        val rootB = b.split(".").takeLast(2).joinToString(".")
-        return rootA == rootB && rootA.contains(".")
+        val startA = registrableStartIndex(a)
+        val startB = registrableStartIndex(b)
+        if (startA < 0 || startB < 0) return false
+        val lenA = a.length - startA
+        val lenB = b.length - startB
+        if (lenA != lenB) return false
+        return a.regionMatches(startA, b, startB, lenA, ignoreCase = false)
+    }
+
+    private fun registrableStartIndex(host: String): Int {
+        val lastDot = host.lastIndexOf('.')
+        if (lastDot <= 0 || lastDot == host.lastIndex) return -1
+        val prevDot = host.lastIndexOf('.', lastDot - 1)
+        return if (prevDot >= 0) prevDot + 1 else 0
     }
 
     internal inline fun forEachHostSuffix(host: String, block: (String) -> Unit) {

@@ -2599,8 +2599,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onMemoryPressure(trimLevel: Int) {
-        com.example.engine.GeckoEngineManager.onTrimMemory(level = trimLevel)
+    fun onMemoryPressure(trimLevel: Int, thermalStatusSevereOrHigher: Boolean = false) {
+        val am = app.getSystemService(android.app.ActivityManager::class.java)
+        val pm = app.getSystemService(android.os.PowerManager::class.java)
+        com.example.engine.GeckoEngineManager.onTrimMemory(
+            level = trimLevel,
+            isLowRamDevice = am?.isLowRamDevice == true,
+            isPowerSaveMode = pm?.isPowerSaveMode == true,
+            thermalStatusSevereOrHigher = thermalStatusSevereOrHigher
+        )
         if (!VideoRecoveryPolicy.isHeavyMemoryPressure(trimLevel)) return
         hadMemoryPressure = true
         val cluster = _clusterState.value

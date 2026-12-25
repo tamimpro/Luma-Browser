@@ -455,7 +455,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        viewModel.onMemoryPressure(level)
+        val thermalSevere = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            (pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_SEVERE
+        } else {
+            false
+        }
+        viewModel.onMemoryPressure(level, thermalStatusSevereOrHigher = thermalSevere)
     }
 
     override fun onStop() {
