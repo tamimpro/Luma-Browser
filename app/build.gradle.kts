@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.lumabrowser.k7m2vx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 42
-    versionName = "1.2.39"
+    versionCode = 43
+    versionName = "1.2.40"
     buildConfigField("long", "BUILD_TIME_MILLIS", "${System.currentTimeMillis()}L")
 
     ndk {
@@ -132,6 +132,7 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   implementation(libs.mozilla.geckoview)
+  implementation(libs.guardianproject.tor.android)
   implementation(libs.mlkit.barcode.scanning)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.androidx.media3.exoplayer)

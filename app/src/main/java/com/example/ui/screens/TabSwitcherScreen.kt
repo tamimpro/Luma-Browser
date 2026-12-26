@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -98,6 +99,9 @@ import com.example.core.BrowserTab
 import com.example.core.SafeUtils
 import com.example.core.TabClusterState
 import com.example.core.TabGroup
+import com.example.darkweb.DarkWebTabRecord
+import com.example.darkweb.TabType
+import com.example.darkweb.TorPhase
 import com.example.ui.components.AstronomyEmptyState
 import com.example.ui.components.EmptyIllustrationKind
 import com.example.ui.components.LumaMotion
@@ -155,9 +159,16 @@ internal object ThumbnailMemoryCache {
 fun TabSwitcherScreen(
     cluster: TabClusterState,
     initialPrivate: Boolean,
+    initialDarkWeb: Boolean = false,
+    darkWebTabs: List<DarkWebTabRecord> = emptyList(),
+    torPhase: TorPhase = TorPhase.DISCONNECTED,
+    torPercent: Int = 0,
     focusGroupId: String? = null,
     onSelectTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
+    onNewDarkWebTab: () -> Unit = {},
+    onSelectDarkWebTab: (String) -> Unit = {},
+    onCloseDarkWebTab: (String) -> Unit = {},
     onCloseTab: (String) -> Unit,
     onCloseOthers: (String) -> Unit,
     onDuplicateTab: (String) -> Unit,
@@ -170,12 +181,16 @@ fun TabSwitcherScreen(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
-    var showPrivateSection by remember(initialPrivate, focusGroupId) {
+    var activeSection by remember(initialPrivate, initialDarkWeb, focusGroupId) {
         mutableStateOf(
-            if (focusGroupId != null) {
-                cluster.groups.firstOrNull { it.id == focusGroupId }?.isPrivate ?: initialPrivate
-            } else {
-                initialPrivate
+            when {
+                initialDarkWeb -> TabType.DARK_WEB
+                focusGroupId != null -> {
+                    val isPriv = cluster.groups.firstOrNull { it.id == focusGroupId }?.isPrivate ?: initialPrivate
+                    if (isPriv) TabType.PRIVATE else TabType.NORMAL
+                }
+                initialPrivate -> TabType.PRIVATE
+                else -> TabType.NORMAL
             }
         )
     }
@@ -201,35 +216,45 @@ fun TabSwitcherScreen(
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f, fill = false)) {
                         val normalCount = com.example.core.TabSessionPoolPolicy.countNormalTabs(cluster.tabs)
                         val privateCount = com.example.core.TabSessionPoolPolicy.countPrivateTabs(cluster.tabs)
+                        val darkWebCount = darkWebTabs.size
                         SegmentedButton(
-                            selected = !showPrivateSection,
-                            onClick = { showPrivateSection = false },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2)
+                            selected = activeSection == TabType.NORMAL,
+                            onClick = { activeSection = TabType.NORMAL },
+                            shape = SegmentedButtonDefaults.itemShape(0, 3),
+                            modifier = Modifier.testTag("tab_segment_normal")
                         ) {
                             Text(
                                 text = "Tabs ($normalCount)",
+                                style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         SegmentedButton(
-                            selected = showPrivateSection,
-                            onClick = { showPrivateSection = true },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2)
+                            selected = activeSection == TabType.PRIVATE,
+                            onClick = { activeSection = TabType.PRIVATE },
+                            shape = SegmentedButtonDefaults.itemShape(1, 3),
+                            modifier = Modifier.testTag("tab_segment_private")
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.VisibilityOff,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "Private ($privateCount)",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = "Priv ($privateCount)",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        SegmentedButton(
+                            selected = activeSection == TabType.DARK_WEB,
+                            onClick = { activeSection = TabType.DARK_WEB },
+                            shape = SegmentedButtonDefaults.itemShape(2, 3),
+                            modifier = Modifier.testTag("tab_segment_darkweb")
+                        ) {
+                            Text(
+                                text = "DW ($darkWebCount)",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -260,9 +285,9 @@ fun TabSwitcherScreen(
                 }
 
                 AnimatedContent(
-                    targetState = showPrivateSection,
+                    targetState = activeSection,
                     transitionSpec = {
-                        val dir = if (targetState) 1 else -1
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                         (slideInHorizontally(LumaMotion.spec(reducedMotion, 220)) { it * dir / 4 } +
                             fadeIn(LumaMotion.spec(reducedMotion, 200))) togetherWith
                             (slideOutHorizontally(LumaMotion.spec(reducedMotion, 180)) { -it * dir / 4 } +
@@ -270,7 +295,18 @@ fun TabSwitcherScreen(
                     },
                     label = "tabSectionTransition",
                     modifier = Modifier.weight(1f)
-                ) { isPrivateTab ->
+                ) { section ->
+                    if (section == TabType.DARK_WEB) {
+                        DarkWebTabSection(
+                            tabs = darkWebTabs,
+                            torPhase = torPhase,
+                            torPercent = torPercent,
+                            onNewDarkWebTab = onNewDarkWebTab,
+                            onSelectDarkWebTab = onSelectDarkWebTab,
+                            onCloseDarkWebTab = onCloseDarkWebTab
+                        )
+                    } else {
+                    val isPrivateTab = section == TabType.PRIVATE
                     val modeTabs = cluster.tabs.filter { it.isPrivate == isPrivateTab }
                     val modeGroups = cluster.groups.filter { it.isPrivate == isPrivateTab }.associateBy { it.id }
 
@@ -379,22 +415,213 @@ fun TabSwitcherScreen(
                             }
                         }
                     }
+                    }
                 }
             }
 
             val fabInteraction = remember { MutableInteractionSource() }
             FloatingActionButton(
-                onClick = { onNewTab(showPrivateSection) },
+                onClick = {
+                    when (activeSection) {
+                        TabType.NORMAL -> onNewTab(false)
+                        TabType.PRIVATE -> onNewTab(true)
+                        TabType.DARK_WEB -> onNewDarkWebTab()
+                    }
+                },
                 interactionSource = fabInteraction,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+                containerColor = if (activeSection == TabType.DARK_WEB) Color(0xFF00F5A0) else MaterialTheme.colorScheme.primary,
+                contentColor = if (activeSection == TabType.DARK_WEB) Color(0xFF05080D) else MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(LumaSpace.xl)
                     .pressScale(fabInteraction, pressedScale = 0.93f)
                     .testTag("new_tab_fab")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "New tab")
+                Icon(
+                    Icons.Rounded.Add,
+                    contentDescription = when (activeSection) {
+                        TabType.DARK_WEB -> "New DarkWeb tab"
+                        TabType.PRIVATE -> "New private tab"
+                        TabType.NORMAL -> "New tab"
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkWebTabSection(
+    tabs: List<DarkWebTabRecord>,
+    torPhase: TorPhase,
+    torPercent: Int,
+    onNewDarkWebTab: () -> Unit,
+    onSelectDarkWebTab: (String) -> Unit,
+    onCloseDarkWebTab: (String) -> Unit
+) {
+    val accent = if (torPhase == TorPhase.CONNECTED) Color(0xFF00F5A0) else Color(0xFF00D9F5)
+    if (tabs.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Security,
+                contentDescription = "DarkWeb Tor mode",
+                tint = Color(0xFF00F5A0),
+                modifier = Modifier.size(48.dp)
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "No DarkWeb tabs open",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "DarkWeb tabs run in an isolated process routed strictly through embedded Tor with remote DNS and zero normal history.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
+                onClick = onNewDarkWebTab,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("new_darkweb_tab_button")
+            ) {
+                Icon(Icons.Rounded.Security, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("New DarkWeb Tab")
+            }
+        }
+    } else {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                color = Color(0xFF0A1019),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = LumaSpace.lg, vertical = LumaSpace.xs)
+                    .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (torPhase == TorPhase.CONNECTED) {
+                            "Tor Connected (100%)"
+                        } else {
+                            "Tor: ${torPhase.label} ($torPercent%)"
+                        },
+                        color = accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "ISOLATED :darkweb",
+                        color = Color(0xFF8EA8A0),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(
+                    start = LumaSpace.lg,
+                    end = LumaSpace.lg,
+                    top = LumaSpace.sm,
+                    bottom = 96.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(LumaSpace.md),
+                verticalArrangement = Arrangement.spacedBy(LumaSpace.md),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(tabs.size, key = { tabs[it].id }) { index ->
+                    val rec = tabs[index]
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0A1019)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(156.dp)
+                            .border(
+                                1.2.dp,
+                                if (rec.isOnion) Color(0xFF00F5A0).copy(alpha = 0.7f) else Color(0xFF00D9F5).copy(alpha = 0.45f),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSelectDarkWebTab(rec.id) }
+                            .testTag("darkweb_tab_card_${rec.id}")
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF101927))
+                                    .padding(start = 10.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Security,
+                                    contentDescription = null,
+                                    tint = if (rec.isOnion) Color(0xFF00F5A0) else Color(0xFF00D9F5),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (rec.isOnion) "ONION" else "TOR",
+                                    color = if (rec.isOnion) Color(0xFF00F5A0) else Color(0xFF00D9F5),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onCloseDarkWebTab(rec.id) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("darkweb_tab_close_${rec.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Close DarkWeb tab",
+                                        tint = Color(0xFF8EA8A0),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = rec.title.ifBlank { "DarkWeb Tab" },
+                                    color = Color(0xFFEAF7F2),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = rec.displayHost.ifBlank { "Ready via Tor" },
+                                    color = Color(0xFF8EA8A0),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

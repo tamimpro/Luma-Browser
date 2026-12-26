@@ -95,6 +95,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -203,6 +204,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
     private var isInPipMode by mutableStateOf(false)
+    private var openTabSwitcherOnDarkWeb by mutableStateOf(false)
     private var powerSaveReceiverRegistered = false
     private var screenOffReceiverRegistered = false
     private var thermalStatusListener: Any? = null
@@ -353,6 +355,8 @@ class MainActivity : ComponentActivity() {
                     LumaBrowserRoot(
                         viewModel = viewModel,
                         isInPipMode = isInPipMode,
+                        initialDarkWebSwitcher = openTabSwitcherOnDarkWeb,
+                        onDarkWebSwitcherConsumed = { openTabSwitcherOnDarkWeb = false },
                         onPinToHomeScreen = { title, url -> pinSiteToAndroidHomeScreen(title, url) },
                         onQueryLocation = { fetchLastKnownLocationAndUpdateAstronomy() },
                         onExitApp = {
@@ -566,6 +570,14 @@ class MainActivity : ComponentActivity() {
                 viewModel.markOpeningFinished()
                 viewModel.markHomepageEntrancePlayed()
                 viewModel.openDownloadsAt(focusId)
+                return@safeRun
+            }
+            if (intent.getBooleanExtra("open_tab_switcher_darkweb", false)) {
+                intent.removeExtra("open_tab_switcher_darkweb")
+                viewModel.markOpeningFinished()
+                viewModel.markHomepageEntrancePlayed()
+                openTabSwitcherOnDarkWeb = true
+                viewModel.setActivePanel(ActivePanel.TabSwitcher())
                 return@safeRun
             }
             if (intent.action == Intent.ACTION_VIEW) {
@@ -871,6 +883,8 @@ class MainActivity : ComponentActivity() {
 private fun LumaBrowserRoot(
     viewModel: BrowserViewModel,
     isInPipMode: Boolean,
+    initialDarkWebSwitcher: Boolean = false,
+    onDarkWebSwitcherConsumed: () -> Unit = {},
     onPinToHomeScreen: (String, String) -> Unit,
     onQueryLocation: () -> Unit,
     onExitApp: () -> Unit
@@ -878,6 +892,31 @@ private fun LumaBrowserRoot(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    var darkWebTabs by remember {
+        mutableStateOf(com.example.darkweb.DarkWebStore.loadTabs(context))
+    }
+    var darkWebTorSnapshot by remember {
+        mutableStateOf(com.example.darkweb.DarkWebStore.loadTorStatusSnapshot(context))
+    }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                darkWebTabs = com.example.darkweb.DarkWebStore.loadTabs(context)
+                darkWebTorSnapshot = com.example.darkweb.DarkWebStore.loadTorStatusSnapshot(context)
+            }
+        }
+        SafeUtils.safeRun("DarkWebSync") {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(com.example.darkweb.DarkWebStore.ACTION_DARKWEB_STATE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+        onDispose {
+            SafeUtils.safeRun("DarkWebSync") { context.unregisterReceiver(receiver) }
+        }
+    }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val settingsLoaded by viewModel.settingsLoaded.collectAsStateWithLifecycle()
@@ -1885,12 +1924,75 @@ private fun LumaBrowserRoot(
                 when (panel) {
                     ActivePanel.None -> Unit
                     is ActivePanel.TabSwitcher -> {
+                        LaunchedEffect(Unit) {
+                            darkWebTabs = com.example.darkweb.DarkWebStore.loadTabs(context)
+                            darkWebTorSnapshot = com.example.darkweb.DarkWebStore.loadTorStatusSnapshot(context)
+                        }
                         TabSwitcherScreen(
                             cluster = cluster,
                             initialPrivate = activeTab?.isPrivate == true,
+                            initialDarkWeb = initialDarkWebSwitcher,
+                            darkWebTabs = darkWebTabs,
+                            torPhase = darkWebTorSnapshot.first,
+                            torPercent = darkWebTorSnapshot.second,
                             focusGroupId = panel.focusGroupId,
-                            onSelectTab = { viewModel.switchToTab(it) },
-                            onNewTab = { priv -> viewModel.openExplicitNewBlankTab(priv) },
+                            onSelectTab = {
+                                onDarkWebSwitcherConsumed()
+                                viewModel.switchToTab(it)
+                            },
+                            onNewTab = { priv ->
+                                onDarkWebSwitcherConsumed()
+                                viewModel.openExplicitNewBlankTab(priv)
+                            },
+                            onNewDarkWebTab = {
+                                onDarkWebSwitcherConsumed()
+                                viewModel.setActivePanel(ActivePanel.None)
+                                SafeUtils.safeRun("DarkWebLaunch") {
+                                    context.startActivity(
+                                        com.example.darkweb.DarkWebActivity.createLaunchIntent(
+                                            context = context,
+                                            openNewTab = true
+                                        )
+                                    )
+                                }
+                            },
+                            onSelectDarkWebTab = { dwId ->
+                                onDarkWebSwitcherConsumed()
+                                viewModel.setActivePanel(ActivePanel.None)
+                                SafeUtils.safeRun("DarkWebLaunch") {
+                                    context.startActivity(
+                                        com.example.darkweb.DarkWebActivity.createLaunchIntent(
+                                            context = context,
+                                            openNewTab = false,
+                                            tabId = dwId
+                                        )
+                                    )
+                                }
+                            },
+                            onCloseDarkWebTab = { dwId ->
+                                val remaining = darkWebTabs.filterNot { it.id == dwId }
+                                darkWebTabs = remaining
+                                if (remaining.isEmpty()) {
+                                    com.example.darkweb.DarkWebStore.clearAllDarkWebSessionData(context)
+                                    darkWebTorSnapshot = com.example.darkweb.TorPhase.DISCONNECTED to 0
+                                    SafeUtils.safeRun("DarkWebClose") {
+                                        context.startService(
+                                            Intent(context, com.example.darkweb.tor.LumaTorForegroundService::class.java).apply {
+                                                action = com.example.darkweb.DarkWebStore.ACTION_DISCONNECT_TOR
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    com.example.darkweb.DarkWebStore.saveTabs(context, remaining, remaining.first().id)
+                                    SafeUtils.safeRun("DarkWebClose") {
+                                        context.sendBroadcast(
+                                            Intent(com.example.darkweb.DarkWebStore.ACTION_DARKWEB_STATE_CHANGED).apply {
+                                                setPackage(context.packageName)
+                                            }
+                                        )
+                                    }
+                                }
+                            },
                             onCloseTab = { viewModel.closeTab(it) },
                             onCloseOthers = { viewModel.closeOtherTabs(it) },
                             onDuplicateTab = { viewModel.duplicateTab(it) },
@@ -1898,8 +2000,14 @@ private fun LumaBrowserRoot(
                             onMoveTabToGroup = { tid -> movingTabId = tid },
                             onToggleGroupCollapse = { viewModel.toggleGroupCollapsed(it) },
                             onEditGroup = { editingGroup = it },
-                            onOpenSettings = { viewModel.setActivePanel(ActivePanel.Settings) },
-                            onDismiss = { viewModel.setActivePanel(ActivePanel.None) }
+                            onOpenSettings = {
+                                onDarkWebSwitcherConsumed()
+                                viewModel.setActivePanel(ActivePanel.Settings)
+                            },
+                            onDismiss = {
+                                onDarkWebSwitcherConsumed()
+                                viewModel.setActivePanel(ActivePanel.None)
+                            }
                         )
                     }
                     ActivePanel.Bookmarks -> {
@@ -2238,6 +2346,16 @@ private fun LumaBrowserRoot(
             onReloadOrStop = { viewModel.reloadOrStop() },
             onNewTab = { viewModel.openExplicitNewBlankTab(false) },
             onNewPrivateTab = { viewModel.openExplicitNewBlankTab(true) },
+            onNewDarkWebTab = {
+                SafeUtils.safeRun("DarkWebLaunch") {
+                    context.startActivity(
+                        com.example.darkweb.DarkWebActivity.createLaunchIntent(
+                            context = context,
+                            openNewTab = true
+                        )
+                    )
+                }
+            },
             onGoHome = { viewModel.openHomepageInActiveTab() },
             onToggleBookmark = { viewModel.toggleBookmarkForCurrent() },
             onOpenBookmarks = { viewModel.setActivePanel(ActivePanel.Bookmarks) },

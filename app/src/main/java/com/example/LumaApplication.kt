@@ -89,6 +89,11 @@ class LumaApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         CrashHandler.install(this)
         LumaBrandAssets.preload(this)
+        if (isDarkWebProcess()) {
+            // Isolated :darkweb OS process must never open normal LumaDatabase or perform
+            // direct clearnet background requests (such as FilterListManager downloads).
+            return
+        }
         settingsStore = SettingsStore(this)
         val db = LumaDatabase.getInstance(this)
         repository = BrowserRepository(db, settingsStore)
@@ -103,6 +108,17 @@ class LumaApplication : Application(), ImageLoaderFactory {
         com.example.data.FilterListManager.initializeAsync(this)
         // GeckoRuntime is NEVER created here at startup. It is initialized lazily on the main thread
         // only when the user opens a web page.
+    }
+
+    private fun isDarkWebProcess(): Boolean {
+        val name = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            android.app.Application.getProcessName()
+        } else {
+            val pid = android.os.Process.myPid()
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            am?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName.orEmpty()
+        }
+        return name.endsWith(":darkweb")
     }
 
     override fun newImageLoader(): ImageLoader {

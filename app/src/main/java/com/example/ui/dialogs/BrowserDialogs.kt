@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -148,6 +149,7 @@ fun BrowserMenuSheet(
     onReloadOrStop: () -> Unit,
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
+    onNewDarkWebTab: () -> Unit = {},
     onGoHome: () -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenBookmarks: () -> Unit,
@@ -341,13 +343,21 @@ fun BrowserMenuSheet(
                 }
                 AnimatedMenuEntry(visible = revealed, index = 2, reducedMotion = reducedMotion) {
                     MenuRow(
+                        icon = Icons.Rounded.Security,
+                        label = "New DarkWeb tab",
+                        tag = "menu_new_darkweb_tab",
+                        onClick = { onDismiss(); onNewDarkWebTab() }
+                    )
+                }
+                AnimatedMenuEntry(visible = revealed, index = 3, reducedMotion = reducedMotion) {
+                    MenuRow(
                         icon = Icons.Rounded.Bookmark,
                         label = "Bookmarks",
                         tag = "menu_bookmarks",
                         onClick = { onDismiss(); onOpenBookmarks() }
                     )
                 }
-                AnimatedMenuEntry(visible = revealed, index = 3, reducedMotion = reducedMotion) {
+                AnimatedMenuEntry(visible = revealed, index = 4, reducedMotion = reducedMotion) {
                     MenuRow(
                         icon = Icons.Rounded.History,
                         label = "History",
@@ -355,7 +365,7 @@ fun BrowserMenuSheet(
                         onClick = { onDismiss(); onOpenHistory() }
                     )
                 }
-                AnimatedMenuEntry(visible = revealed, index = 4, reducedMotion = reducedMotion) {
+                AnimatedMenuEntry(visible = revealed, index = 5, reducedMotion = reducedMotion) {
                     MenuRow(
                         icon = Icons.Rounded.Download,
                         label = "Downloads",

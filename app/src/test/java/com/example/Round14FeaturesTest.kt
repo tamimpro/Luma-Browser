@@ -344,7 +344,7 @@ class Round14FeaturesTest {
     @Test
     fun versionIs1_1_22Code24WithSameApplicationId() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(42, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.39", BuildConfig.VERSION_NAME)
+        assertEquals(43, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.40", BuildConfig.VERSION_NAME)
     }
 }

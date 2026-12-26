@@ -44,6 +44,7 @@ geckoview = "162.0.20261218144139"
 mlkitBarcode = "17.3.0"
 kotlinxSerializationJson = "1.8.0"
 media3 = "1.11.1"
+torAndroid = "0.4.9.17"
 
 
 [libraries]
@@ -106,6 +107,7 @@ androidx-media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exop
 androidx-media3-exoplayer-dash = { group = "androidx.media3", name = "media3-exoplayer-dash", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
+guardianproject-tor-android = { group = "info.guardianproject", name = "tor-android", version.ref = "torAndroid" }
 
 
 [plugins]
