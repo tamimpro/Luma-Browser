@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.lumabrowser.k7m2vx"
     minSdk = 26
     targetSdk = 36
-    versionCode = 37
-    versionName = "1.1.35"
+    versionCode = 38
+    versionName = "1.1.36"
     buildConfigField("long", "BUILD_TIME_MILLIS", "${System.currentTimeMillis()}L")
 
     ndk {

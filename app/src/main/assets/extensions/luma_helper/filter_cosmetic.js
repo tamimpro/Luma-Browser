@@ -3,6 +3,8 @@
 // Zero eval(), zero dynamic code execution, skipped on YouTube and Google auth/search.
 (function () {
   if (typeof window === "undefined" || !window.document) return;
+  const initHost = (location.hostname || "").toLowerCase().replace(/\.$/, "");
+  if (initHost === "music.youtube.com") return;
   const STYLE_ID = "luma-filter-cosmetic";
   const SAFE_SCRIPTLETS = new Set(["nobab", "noop-adsbygoogle", "nowoif"]);
   let lastEnabled = true;

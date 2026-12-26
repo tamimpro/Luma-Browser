@@ -112,8 +112,8 @@ class Round20MultiPageSettingsTest {
         }
 
         val gradleText = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradleText.contains("versionCode = 37"))
-        assertTrue(gradleText.contains("versionName = \"1.1.35\""))
+        assertTrue(gradleText.contains("versionCode = 38"))
+        assertTrue(gradleText.contains("versionName = \"1.1.36\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
     }
 }

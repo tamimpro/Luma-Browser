@@ -241,11 +241,16 @@ class TabSessionManager(
                 siteRule = siteRule
             )
             val desktop = GoogleDomainPolicy.effectiveDesktopMode(tab.desktopMode, siteRule)
+            val useDesktopUa = com.example.core.YouTubeMusicPolicy.shouldUseDesktopModeForYouTubeMusic(
+                urlOrHost = tab.url,
+                tabDesktopMode = desktop,
+                siteRuleDesktopOverride = siteRule?.desktopMode
+            )
             val sessionSettings = GeckoSessionSettings.Builder()
                 .usePrivateMode(tab.isPrivate)
                 .useTrackingProtection(useTp)
                 .userAgentMode(
-                    if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                    if (useDesktopUa) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                     else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
                 )
                 .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
@@ -826,8 +831,13 @@ class TabSessionManager(
             val siteRule = callbacks.siteRuleForUrl(url)
             val tab = callbacks.currentTab(tabId)
             val desktop = tabDesktopOverride ?: GoogleDomainPolicy.effectiveDesktopMode(tab?.desktopMode == true, siteRule)
+            val useDesktopUa = com.example.core.YouTubeMusicPolicy.shouldUseDesktopModeForYouTubeMusic(
+                urlOrHost = url,
+                tabDesktopMode = desktop,
+                siteRuleDesktopOverride = siteRule?.desktopMode
+            )
             val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(url, settings.privacyLevel, siteRule)
-            val targetUaMode = if (desktop) {
+            val targetUaMode = if (useDesktopUa) {
                 GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
             } else {
                 GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -1309,12 +1319,17 @@ class TabSessionManager(
 
                     val siteRule = callbacks.siteRuleForUrl(uri)
                     val desktop = GoogleDomainPolicy.effectiveDesktopMode(parentTab?.desktopMode == true, siteRule)
+                    val useDesktopUa = com.example.core.YouTubeMusicPolicy.shouldUseDesktopModeForYouTubeMusic(
+                        urlOrHost = uri,
+                        tabDesktopMode = desktop,
+                        siteRuleDesktopOverride = siteRule?.desktopMode
+                    )
                     val useTp = GoogleDomainPolicy.shouldEnableTrackingProtection(uri, settings.privacyLevel, siteRule)
                     val newSettings = GeckoSessionSettings.Builder()
                         .usePrivateMode(isPrivate)
                         .useTrackingProtection(useTp)
                         .userAgentMode(
-                            if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                            if (useDesktopUa) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                             else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
                         )
                         .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)

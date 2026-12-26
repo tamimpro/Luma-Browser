@@ -145,6 +145,7 @@ const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googl
 const YOUTUBE_AD_HOST_RE = /(?:^|\.)(?:ads|ad)\.youtube\.com$/i;
 const YOUTUBE_AD_PATH_RE = /(\/pagead\/|\/api\/stats\/ads|\/youtubei\/v1\/player\/ad_break|\/ptracking|\/pcs\/activeview|\/get_midroll_info|[?&](?:adformat|oad|ad_type|ad_break)=)/i;
 const YOUTUBE_SHORTS_CONTENT_PATH_RE = /^\/(?:shorts(?:\/|$)|youtubei\/v1\/reel\/|youtubei\/v1\/comment\/)/i;
+const YOUTUBE_MUSIC_PLAYER_API_RE = /^(?:\/youtubei\/v1\/(?:next|browse|player|guide)(?:$|[/?#])|\/youtubei\/v1\/(?:music|comment)\/)/i;
 const GOOGLE_ALLOWLIST = new Set(["www.google.com", "accounts.google.com", "www.gstatic.com"]);
 const PROTECTED_AUTH_PAY_CAPTCHA_DOMAINS = new Set([
   "accounts.google.com", "myaccount.google.com", "login.microsoftonline.com", "login.live.com",
@@ -687,6 +688,12 @@ try {
               !VIDEO_AD_TAG_RE.test(details.url)) {
               return {};
             }
+            if (reqHost === "music.youtube.com" &&
+              YOUTUBE_MUSIC_PLAYER_API_RE.test(pathname) &&
+              !YOUTUBE_AD_PATH_RE.test(details.url) &&
+              !VIDEO_AD_TAG_RE.test(details.url)) {
+              return {};
+            }
           }
 
           if (sameOrigin || (sameSite && isCompatType)) {
@@ -841,6 +848,8 @@ try {
         msg.type === "crossfade_state" ||
         msg.type === "fullscreen_overlay_state" ||
         msg.type === "fullscreen_exit_intent" ||
+        msg.type === "ytm_av_switch" ||
+        msg.type === "ytm_ad_state" ||
         msg.type === "dark_mode_status" ||
         msg.type === "pwa_manifest_detected" ||
         msg.type === "video_buffer_state"

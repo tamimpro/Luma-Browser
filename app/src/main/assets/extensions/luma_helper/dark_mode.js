@@ -464,6 +464,9 @@
 
   function detectNativeDarkSupport() {
     try {
+      if (pageHost === "music.youtube.com") {
+        return true;
+      }
       const root = document.documentElement;
       const body = document.body;
 

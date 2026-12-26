@@ -264,19 +264,29 @@
     return false;
   }
 
-  scanVideos();
-  try {
-    rootObserver = new MutationObserver((mutations) => {
-      if (cleanedUp) return;
-      for (let i = 0; i < mutations.length; i++) {
-        if (mutationMayContainVideo(mutations[i])) {
-          scheduleScanVideos(navigator.onLine === false ? 250 : 900);
-          return;
+  const isYtMusicHost = /(?:^|\.)music\.youtube\.com$/i.test(String(location.hostname || ""));
+
+  function ensureObserver() {
+    if (cleanedUp || rootObserver) return;
+    if (isYtMusicHost && navigator.onLine !== false) return;
+    try {
+      rootObserver = new MutationObserver((mutations) => {
+        if (cleanedUp) return;
+        for (let i = 0; i < mutations.length; i++) {
+          if (mutationMayContainVideo(mutations[i])) {
+            scheduleScanVideos(navigator.onLine === false ? 250 : 900);
+            return;
+          }
         }
-      }
-    });
-    rootObserver.observe(document.documentElement || document, { childList: true, subtree: true });
-  } catch (_) {}
+      });
+      rootObserver.observe(document.documentElement || document, { childList: true, subtree: true });
+    } catch (_) {}
+  }
+
+  scanVideos();
+  ensureObserver();
+  window.addEventListener("yt-navigate-finish", scanVideos, { passive: true });
+  window.addEventListener("offline", ensureObserver, { passive: true });
 
   window.addEventListener("pagehide", cleanupBufferHelper, { passive: true });
   window.addEventListener("beforeunload", cleanupBufferHelper, { passive: true });

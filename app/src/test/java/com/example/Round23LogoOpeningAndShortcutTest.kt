@@ -140,7 +140,7 @@ class Round23LogoOpeningAndShortcutTest {
 
         // Exact version 1.1.31 / versionCode 33
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(37, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.35", BuildConfig.VERSION_NAME)
+        assertEquals(38, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.36", BuildConfig.VERSION_NAME)
     }
 }

@@ -475,10 +475,17 @@ class WebAppActivity : ComponentActivity() {
             settings.privacyLevel,
             null
         )
+        val initialDesktopUa = com.example.core.YouTubeMusicPolicy.shouldUseDesktopModeForYouTubeMusic(
+            urlOrHost = app.startUrl,
+            tabDesktopMode = false
+        )
         val sessionSettings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
             .useTrackingProtection(initialUseTp)
-            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .userAgentMode(
+                if (initialDesktopUa) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
             .build()
         val session = GeckoSession(sessionSettings)
 
@@ -496,6 +503,16 @@ class WebAppActivity : ComponentActivity() {
                     )
                     if (session.settings.useTrackingProtection != useTp) {
                         session.settings.useTrackingProtection = useTp
+                    }
+                    val targetUaMode = if (
+                        com.example.core.YouTubeMusicPolicy.shouldUseDesktopModeForYouTubeMusic(url, false)
+                    ) {
+                        GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                    } else {
+                        GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                    }
+                    if (session.settings.userAgentMode != targetUaMode) {
+                        session.settings.userAgentMode = targetUaMode
                     }
                     if (activityResumed) {
                         GeckoEngineManager.notifyStandaloneAppMode(true, url)
@@ -1294,14 +1311,17 @@ private fun WebAppStandaloneContent(
         }
 
         // Dismissible shortcut banner asking for missing background-play permissions when needed.
+        // On YouTube Music, dock at top so bottom player tabs (Up next, Lyrics, Comments, Related) stay unobstructed.
         if (!isFullscreen && !isInPip && !showSplash && permissionBannerText != null) {
+            val isYtmPage = com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(currentUrl)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
                 tonalElevation = 4.dp,
                 shadowElevation = 6.dp,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(if (isYtmPage) Alignment.TopCenter else Alignment.BottomCenter)
+                    .then(if (isYtmPage) Modifier.statusBarsPadding() else Modifier)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 12.dp)
                     .testTag("webapp_bg_permission_banner")

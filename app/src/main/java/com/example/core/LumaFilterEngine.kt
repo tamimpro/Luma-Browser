@@ -795,6 +795,7 @@ object LumaFilterEngine {
     internal fun isProtectedMediaOrDownload(lowerUrl: String, reqHost: String): Boolean {
         if (GoogleDomainPolicy.isKnownAdOrTrackerHost(reqHost)) return false
         if (youtubeAdPathRegex.containsMatchIn(lowerUrl)) return false
+        if (YouTubeMusicPolicy.isProtectedYouTubeMusicApiPath(lowerUrl)) return true
         if (lowerUrl.contains("/videoplayback") || mediaExtRegex.containsMatchIn(lowerUrl)) return true
         if (downloadExtRegex.containsMatchIn(lowerUrl)) return true
         return false

@@ -1270,6 +1270,20 @@ object GeckoEngineManager {
                                                         "video_probe_result" -> {
                                                             onVideoProbeListener?.invoke(obj)
                                                         }
+                                                        "ytm_av_switch" -> {
+                                                            if (obj.optString("phase") == "start") {
+                                                                com.example.media.MediaPlaybackBridge.beginTrackTransition(
+                                                                    com.example.core.YouTubeMusicPolicy.AV_SWITCH_TRANSITION_MS
+                                                                )
+                                                            }
+                                                        }
+                                                        "ytm_ad_state" -> {
+                                                            if (obj.optString("phase") == "start") {
+                                                                com.example.media.MediaPlaybackBridge.beginTrackTransition(
+                                                                    com.example.core.YouTubeMusicPolicy.AV_SWITCH_TRANSITION_MS
+                                                                )
+                                                            }
+                                                        }
                                                         "video_command_ack" -> {
                                                             onVideoCommandAckListener?.invoke(
                                                                 obj.optString("command", ""),
