@@ -17,14 +17,14 @@ class Round40FixesTest {
 
     @Test
     fun versionBumpedOnceTo1_1_38_vc40_andAppIdUnchanged() {
-        assertEquals(40, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.38", BuildConfig.VERSION_NAME)
+        assertEquals(41, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.39", BuildConfig.VERSION_NAME)
         val gradle = readProjectFile("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 40"))
-        assertTrue(gradle.contains("""versionName = "1.1.38""""))
+        assertTrue(gradle.contains("versionCode = 41"))
+        assertTrue(gradle.contains("""versionName = "1.1.39""""))
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
         val flm = readProjectFile("app/src/main/java/com/example/data/FilterListManager.kt")
-        assertTrue(flm.contains("LumaBrowser/1.1.38"))
+        assertTrue(flm.contains("LumaBrowser/1.1.39"))
     }
 
     @Test
@@ -33,14 +33,16 @@ class Round40FixesTest {
         // Respects [hidden] and deduplicated control marker.
         assertTrue(ytClean.contains("ytmusic-player-bar[hidden], ytmusic-player-bar [hidden]"))
         assertTrue(ytClean.contains("ytmusic-player-bar [data-luma-dup-control='1']"))
-        // Single-row mini player layout with fixed 64px height and no wrapping.
+        // Single-row mini player layout with fixed 68px height (64-72dp range) and no wrapping.
         assertTrue(ytClean.contains("html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([hidden]):not([player-page-open_])"))
         assertTrue(ytClean.contains("flex-wrap: nowrap !important"))
-        assertTrue(ytClean.contains("height: 64px !important"))
-        assertTrue(ytClean.contains("max-height: 64px !important"))
+        assertTrue(ytClean.contains("var YTM_MINI_HEIGHT_PX = 68;"))
+        assertTrue(ytClean.contains("height: \" + YTM_MINI_HEIGHT_PX + \"px !important"))
+        assertTrue(ytClean.contains("max-height: \" + YTM_MINI_HEIGHT_PX + \"px !important"))
         // Album art thumbnail is isolated from title/artist text so it cannot overlap.
         assertTrue(ytClean.contains("ytmusic-player-bar .middle-controls .thumbnail-image-wrapper"))
-        assertTrue(ytClean.contains("flex: 0 0 44px !important"))
+        assertTrue(ytClean.contains("var YTM_MINI_THUMB_PX = 48;"))
+        assertTrue(ytClean.contains("flex: 0 0 \" + YTM_MINI_THUMB_PX + \"px !important"))
         assertTrue(ytClean.contains("ytmusic-player-bar .middle-controls .content-info-wrapper"))
         assertTrue(ytClean.contains("text-overflow: ellipsis !important"))
         // Secondary duplicate playback controls are hidden in middle-controls and right-controls.

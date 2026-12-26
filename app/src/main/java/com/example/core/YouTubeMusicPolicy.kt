@@ -202,4 +202,55 @@ object YouTubeMusicPolicy {
         if (hasVisibleNonUpsellDialog) return false
         return backdropOpened || hasSuppressedUpsellDialog
     }
+
+    // Single-source-of-truth YouTube Music mini player row geometry (matches youtube_clean.js).
+    const val MINI_PLAYER_HEIGHT_DP = 68
+    const val MINI_PLAYER_THUMB_SIZE_DP = 48
+    const val MINI_PLAYER_INFO_MARGIN_LEFT_DP = 12
+    const val MINI_PLAYER_INFO_MARGIN_RIGHT_DP = 6
+    const val MINI_PLAYER_PADDING_LEFT_DP = 8
+    const val MINI_PLAYER_PADDING_RIGHT_DP = 4
+    const val MINI_PLAYER_PREV_BUTTON_DP = 32
+    const val MINI_PLAYER_PLAY_PAUSE_BUTTON_DP = 36
+    const val MINI_PLAYER_NEXT_BUTTON_DP = 32
+    const val MINI_PLAYER_EXPAND_BUTTON_DP = 32
+    const val MINI_PLAYER_CONTENT_BOTTOM_PAD_DP = 84
+
+    data class MiniPlayerLayoutSpec(
+        val viewportWidthDp: Int,
+        val barHeightDp: Int,
+        val thumbStartDp: Int,
+        val thumbEndDp: Int,
+        val infoStartDp: Int,
+        val infoEndDp: Int,
+        val infoWidthDp: Int,
+        val controlsTotalDp: Int,
+        val contentBottomPaddingDp: Int,
+        val hasOverlap: Boolean
+    )
+
+    fun computeMiniPlayerLayout(viewportWidthDp: Int): MiniPlayerLayoutSpec {
+        val controlsTotal = MINI_PLAYER_PREV_BUTTON_DP +
+            MINI_PLAYER_PLAY_PAUSE_BUTTON_DP +
+            MINI_PLAYER_NEXT_BUTTON_DP +
+            MINI_PLAYER_EXPAND_BUTTON_DP
+        val thumbStart = MINI_PLAYER_PADDING_LEFT_DP
+        val thumbEnd = thumbStart + MINI_PLAYER_THUMB_SIZE_DP
+        val infoStart = thumbEnd + MINI_PLAYER_INFO_MARGIN_LEFT_DP
+        val controlsStart = viewportWidthDp - MINI_PLAYER_PADDING_RIGHT_DP - controlsTotal
+        val infoEnd = (controlsStart - MINI_PLAYER_INFO_MARGIN_RIGHT_DP).coerceAtLeast(infoStart)
+        val infoWidth = (infoEnd - infoStart).coerceAtLeast(0)
+        return MiniPlayerLayoutSpec(
+            viewportWidthDp = viewportWidthDp,
+            barHeightDp = MINI_PLAYER_HEIGHT_DP,
+            thumbStartDp = thumbStart,
+            thumbEndDp = thumbEnd,
+            infoStartDp = infoStart,
+            infoEndDp = infoEnd,
+            infoWidthDp = infoWidth,
+            controlsTotalDp = controlsTotal,
+            contentBottomPaddingDp = MINI_PLAYER_CONTENT_BOTTOM_PAD_DP,
+            hasOverlap = infoStart < thumbEnd || infoEnd > controlsStart
+        )
+    }
 }
