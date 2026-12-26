@@ -33,6 +33,7 @@
     var standaloneAppMode = false;
     var openAppSweepRafPending = false;
     var overlayReportRafPending = false;
+    var ytmBarSyncRafPending = false;
     var pendingAvSwitch = null;
     var YTM_AV_SWITCH_WINDOW_MS = 10000;
     var YTM_AV_SWITCH_MIN_SAVED_SEC = 3.0;
@@ -241,6 +242,10 @@
         "ytmusic-player-page ytmusic-lyrics-shelf-renderer, " +
         "ytmusic-player-page ytmusic-section-list-renderer " +
         "{ -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }" +
+        // Always respect YouTube Music's own [hidden] state and deduplicated control markers.
+        "ytmusic-player-bar[hidden], ytmusic-player-bar [hidden], " +
+        "ytmusic-player-bar [data-luma-dup-control='1'] " +
+        "{ display: none !important; pointer-events: none !important; }" +
         // Keep desktop-class YouTube Music player layout and ALL player-bar buttons crisp on phone-width screens.
         "@media (max-width: 720px) { " +
         "ytmusic-player-page .content.ytmusic-player-page { " +
@@ -271,44 +276,154 @@
         "ytmusic-player-page ytmusic-section-list-renderer { " +
         "max-width: 100% !important; overflow-x: hidden !important; " +
         "} " +
-        "ytmusic-player-bar { " +
+        // Never allow duplicate transport buttons inside middle-controls or right-controls in either mode.
+        "ytmusic-player-bar .middle-controls .play-pause-button, " +
+        "ytmusic-player-bar .middle-controls .next-button, " +
+        "ytmusic-player-bar .middle-controls .previous-button, " +
+        "ytmusic-player-bar .right-controls .play-pause-button, " +
+        "ytmusic-player-bar .right-controls .next-button, " +
+        "ytmusic-player-bar .right-controls .previous-button { " +
+        "display: none !important; pointer-events: none !important; " +
+        "} " +
+        // Shared clean thumbnail and text layout inside middle-controls so album art never overlaps title/artist.
+        "ytmusic-player-bar .middle-controls .thumbnail-image-wrapper { " +
+        "position: relative !important; inset: auto !important; transform: none !important; " +
+        "flex: 0 0 44px !important; width: 44px !important; height: 44px !important; " +
+        "min-width: 44px !important; min-height: 44px !important; max-width: 44px !important; max-height: 44px !important; " +
+        "margin: 0 10px 0 0 !important; padding: 0 !important; border-radius: 4px !important; " +
+        "overflow: hidden !important; z-index: 1 !important; " +
+        "} " +
+        "ytmusic-player-bar .middle-controls .thumbnail-image-wrapper img, " +
+        "ytmusic-player-bar .middle-controls img.image { " +
+        "position: static !important; transform: none !important; " +
+        "width: 44px !important; height: 44px !important; min-width: 44px !important; min-height: 44px !important; " +
+        "max-width: 44px !important; max-height: 44px !important; " +
+        "object-fit: cover !important; display: block !important; margin: 0 !important; padding: 0 !important; " +
+        "} " +
+        "ytmusic-player-bar .middle-controls .content-info-wrapper { " +
+        "position: relative !important; inset: auto !important; transform: none !important; " +
+        "flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; max-width: 100% !important; " +
+        "margin: 0 !important; padding: 0 !important; " +
+        "display: flex !important; flex-direction: column !important; justify-content: center !important; " +
+        "overflow: hidden !important; z-index: 2 !important; " +
+        "} " +
+        "ytmusic-player-bar .middle-controls .title, " +
+        "ytmusic-player-bar .middle-controls .byline-wrapper, " +
+        "ytmusic-player-bar .middle-controls .subtitle { " +
+        "display: block !important; width: 100% !important; max-width: 100% !important; " +
+        "white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; " +
+        "margin: 0 !important; padding: 0 !important; line-height: 1.25 !important; " +
+        "} " +
+        "ytmusic-player-bar .volume-slider, ytmusic-player-bar .expand-volume-slider { " +
+        "display: none !important; " +
+        "} " +
+        // MINI PLAYER MODE: strictly ONE clean 64px row: [Thumbnail] [Title + Artist] [Prev] [Play/Pause] [Next] [Expand].
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([hidden]):not([player-page-open_]) { " +
+        "display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; " +
+        "align-items: center !important; justify-content: flex-start !important; " +
+        "height: 64px !important; min-height: 64px !important; max-height: 64px !important; " +
+        "width: 100% !important; max-width: 100vw !important; " +
+        "padding: 2px 4px 0 8px !important; margin: 0 !important; gap: 2px !important; " +
+        "box-sizing: border-box !important; overflow: hidden !important; " +
+        "grid-template-areas: none !important; grid-template-columns: none !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) #progress-bar { " +
+        "position: absolute !important; top: -11px !important; left: 0 !important; right: 0 !important; " +
+        "width: 100% !important; height: 24px !important; min-height: 24px !important; " +
+        "margin: 0 !important; pointer-events: none !important; z-index: 5 !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .middle-controls { " +
+        "order: 1 !important; flex: 1 1 0 !important; width: auto !important; max-width: none !important; " +
+        "min-width: 0 !important; height: 56px !important; margin: 0 !important; padding: 0 !important; " +
+        "display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; " +
+        "align-items: center !important; justify-content: flex-start !important; overflow: hidden !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .middle-controls-buttons { " +
+        "display: none !important; pointer-events: none !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .left-controls { " +
+        "order: 2 !important; flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; " +
+        "height: 56px !important; margin: 0 !important; padding: 0 !important; " +
+        "display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; " +
+        "align-items: center !important; gap: 0 !important; overflow: hidden !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .left-controls-buttons:not([hidden]) { " +
+        "display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; " +
+        "align-items: center !important; gap: 0 !important; margin: 0 !important; padding: 0 !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .left-controls-buttons .previous-button, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .left-controls-buttons .next-button { " +
+        "width: 32px !important; height: 40px !important; min-width: 32px !important; padding: 4px !important; margin: 0 !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .left-controls-buttons .play-pause-button { " +
+        "width: 36px !important; height: 40px !important; min-width: 36px !important; padding: 4px !important; margin: 0 !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .time-info, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .spinner { " +
+        "display: none !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls { " +
+        "order: 3 !important; flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; " +
+        "height: 56px !important; margin: 0 !important; padding: 0 !important; " +
+        "display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; " +
+        "align-items: center !important; justify-content: flex-end !important; overflow: hidden !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls .volume, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls .repeat, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls .shuffle, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls .expand-repeat, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls .expand-shuffle, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls ytmusic-cast-button, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls ytmusic-like-button-renderer, " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .right-controls ytmusic-menu-renderer { " +
+        "display: none !important; " +
+        "} " +
+        "html:not([data-luma-ytm-player-open='1']) ytmusic-player-bar:not([player-page-open_]) .toggle-player-page-button { " +
+        "width: 32px !important; height: 40px !important; min-width: 32px !important; padding: 4px !important; margin: 0 !important; flex-shrink: 0 !important; " +
+        "} " +
+        // FULL PLAYER MODE: clean non-overlapping transport bar preserving ALL required controls.
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar:not([hidden]), " +
+        "ytmusic-player-bar[player-page-open_]:not([hidden]) { " +
         "display: flex !important; flex-wrap: wrap !important; align-items: center !important; " +
         "justify-content: space-between !important; height: auto !important; min-height: 76px !important; " +
         "max-width: 100vw !important; padding: 10px 8px 8px 8px !important; box-sizing: border-box !important; " +
         "overflow: visible !important; " +
         "} " +
-        "ytmusic-player-bar #progress-bar { " +
-        "min-height: 22px !important; top: -10px !important; touch-action: none !important; " +
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar #progress-bar, " +
+        "ytmusic-player-bar[player-page-open_] #progress-bar { " +
+        "min-height: 22px !important; top: -10px !important; touch-action: none !important; pointer-events: auto !important; " +
         "} " +
-        "ytmusic-player-bar .left-controls, " +
-        "ytmusic-player-bar .right-controls { " +
-        "flex: 0 1 auto !important; width: auto !important; min-width: 0 !important; " +
-        "display: flex !important; align-items: center !important; gap: 2px !important; " +
-        "overflow: visible !important; " +
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar .middle-controls, " +
+        "ytmusic-player-bar[player-page-open_] .middle-controls { " +
+        "order: 1 !important; width: 100% !important; max-width: 100% !important; " +
+        "min-width: 0 !important; margin: 0 0 4px 0 !important; padding: 0 !important; " +
+        "display: flex !important; flex-wrap: nowrap !important; align-items: center !important; " +
+        "justify-content: space-between !important; overflow: hidden !important; " +
         "} " +
-        "ytmusic-player-bar .left-controls-buttons, " +
-        "ytmusic-player-bar .right-controls-buttons { " +
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar .middle-controls-buttons:not([hidden]), " +
+        "ytmusic-player-bar[player-page-open_] .middle-controls-buttons:not([hidden]) { " +
+        "display: flex !important; align-items: center !important; flex-shrink: 0 !important; " +
+        "overflow: visible !important; margin-left: 6px !important; " +
+        "} " +
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar .left-controls, " +
+        "ytmusic-player-bar[player-page-open_] .left-controls { " +
+        "order: 2 !important; flex: 0 1 auto !important; width: auto !important; min-width: 0 !important; " +
+        "display: flex !important; align-items: center !important; gap: 2px !important; overflow: visible !important; " +
+        "} " +
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar .right-controls, " +
+        "ytmusic-player-bar[player-page-open_] .right-controls { " +
+        "order: 3 !important; flex: 0 1 auto !important; width: auto !important; min-width: 0 !important; " +
+        "display: flex !important; align-items: center !important; gap: 2px !important; overflow: visible !important; " +
+        "} " +
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar .left-controls-buttons:not([hidden]), " +
+        "html[data-luma-ytm-player-open='1'] ytmusic-player-bar .right-controls-buttons:not([hidden]), " +
+        "ytmusic-player-bar[player-page-open_] .left-controls-buttons:not([hidden]), " +
+        "ytmusic-player-bar[player-page-open_] .right-controls-buttons:not([hidden]) { " +
         "display: flex !important; align-items: center !important; gap: 0 !important; " +
         "overflow: visible !important; flex-wrap: nowrap !important; " +
         "} " +
         "ytmusic-player-bar .time-info { " +
         "font-size: 11px !important; white-space: nowrap !important; margin: 0 4px !important; " +
-        "} " +
-        "ytmusic-player-bar .middle-controls { " +
-        "order: 3 !important; width: 100% !important; max-width: 100% !important; " +
-        "min-width: 0 !important; margin: 4px 0 0 0 !important; padding: 0 !important; " +
-        "display: flex !important; align-items: center !important; justify-content: space-between !important; " +
-        "overflow: visible !important; " +
-        "} " +
-        "ytmusic-player-bar .content-info-wrapper { " +
-        "min-width: 0 !important; flex: 1 1 auto !important; overflow: hidden !important; " +
-        "} " +
-        "ytmusic-player-bar .middle-controls-buttons { " +
-        "display: flex !important; align-items: center !important; flex-shrink: 0 !important; " +
-        "overflow: visible !important; margin-left: 4px !important; " +
-        "} " +
-        "ytmusic-player-bar .volume-slider, ytmusic-player-bar .expand-volume-slider { " +
-        "display: none !important; " +
         "} " +
         "ytmusic-player-bar .shuffle, ytmusic-player-bar .repeat, " +
         "ytmusic-player-bar .toggle-player-page-button, ytmusic-player-bar ytmusic-cast-button, " +
@@ -452,6 +567,7 @@
             }
           }
         }
+        scheduleYtMusicPlayerBarSync();
       } catch (_) {}
     }
 
@@ -520,8 +636,84 @@
       }
     }
 
+    function dedupeYtMusicPlayerBarControls(bar) {
+      if (!bar || !bar.querySelectorAll) return;
+      var selectors = [".previous-button", ".play-pause-button", ".next-button", ".toggle-player-page-button"];
+      for (var s = 0; s < selectors.length; s++) {
+        var sel = selectors[s];
+        var nodes = bar.querySelectorAll(sel);
+        if (!nodes || nodes.length <= 1) {
+          if (nodes && nodes.length === 1 && nodes[0].removeAttribute) {
+            nodes[0].removeAttribute("data-luma-dup-control");
+          }
+          continue;
+        }
+        var primary = null;
+        for (var i = 0; i < nodes.length; i++) {
+          var cand = nodes[i];
+          if (!cand || (cand.hasAttribute && cand.hasAttribute("hidden"))) continue;
+          if (sel !== ".toggle-player-page-button" && cand.closest && cand.closest(".left-controls-buttons")) {
+            primary = cand;
+            break;
+          }
+        }
+        if (!primary) {
+          for (var j = 0; j < nodes.length; j++) {
+            var fallback = nodes[j];
+            if (fallback && (!fallback.hasAttribute || !fallback.hasAttribute("hidden"))) {
+              primary = fallback;
+              break;
+            }
+          }
+        }
+        for (var k = 0; k < nodes.length; k++) {
+          var el = nodes[k];
+          if (!el) continue;
+          if (el === primary) {
+            if (el.removeAttribute) el.removeAttribute("data-luma-dup-control");
+          } else {
+            if (el.setAttribute) el.setAttribute("data-luma-dup-control", "1");
+          }
+        }
+      }
+    }
+
+    function syncYtMusicPlayerBarState() {
+      if (!isMusicYoutubeHost()) return;
+      try {
+        var root = document.documentElement;
+        if (!root) return;
+        var pageOpen = !!(document.querySelector && document.querySelector(
+          "ytmusic-player-page[player-page-open_], ytmusic-app-layout[player-page-open_], ytmusic-app[player-ui-state='PLAYER_PAGE_OPEN']"
+        ));
+        var nextVal = pageOpen ? "1" : "0";
+        if (root.getAttribute("data-luma-ytm-player-open") !== nextVal) {
+          root.setAttribute("data-luma-ytm-player-open", nextVal);
+        }
+        var bars = document.querySelectorAll("ytmusic-player-bar");
+        for (var b = 0; b < bars.length; b++) {
+          dedupeYtMusicPlayerBarControls(bars[b]);
+        }
+      } catch (_) {}
+    }
+
+    function scheduleYtMusicPlayerBarSync() {
+      if (!isMusicYoutubeHost() || ytmBarSyncRafPending) return;
+      ytmBarSyncRafPending = true;
+      var run = function () {
+        ytmBarSyncRafPending = false;
+        syncYtMusicPlayerBarState();
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(run);
+      } else {
+        run();
+      }
+    }
+
     function initListeners() {
       injectStyle();
+      syncYtMusicPlayerBarState();
       clearStuckYtMusicOverlays();
       bindActiveVideoListeners();
       emitScrollMetrics(true);
@@ -564,7 +756,11 @@
       if (standaloneAppMode) scheduleOpenAppSweep();
     }, { passive: true });
     window.addEventListener("scroll", scheduleScrollMetrics, { passive: true, capture: true });
-    window.addEventListener("resize", scheduleScrollMetrics, { passive: true });
+    window.addEventListener("resize", function () {
+      scheduleScrollMetrics();
+      scheduleYtMusicPlayerBarSync();
+    }, { passive: true });
+    window.addEventListener("visibilitychange", scheduleYtMusicPlayerBarSync, { passive: true });
 
     // Export getters into the page compartment via Gecko's exportFunction so YouTube's
     // bootstrap JS never throws Xray "Permission denied" when reading document.hidden
@@ -890,6 +1086,7 @@
 
     doc.addEventListener("click", function (e) {
       captureAvSwitchIntentIfApplicable(e.target);
+      scheduleYtMusicPlayerBarSync();
       if (isFullscreenToggleClick(e.target)) {
         // Explicit user tap on YouTube's fullscreen button: clear stale overlay flag and signal exit intent.
         safeSend({
@@ -1443,6 +1640,7 @@
       if (e.type === "loadedmetadata" || e.type === "canplay" || e.type === "playing") {
         maybeRestoreAfterAvSwitch(target);
         clearStuckYtMusicOverlays();
+        scheduleYtMusicPlayerBarSync();
       }
       handlePotentialAdVideo(target);
     }

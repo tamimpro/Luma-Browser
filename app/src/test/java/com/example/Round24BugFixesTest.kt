@@ -225,8 +225,8 @@ class Round24BugFixesTest {
     @Test
     fun versionIs1_1_22Code24AndLogoRoundAssetsAndZeroEmDashesPreserved() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(39, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.37", BuildConfig.VERSION_NAME)
+        assertEquals(40, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.38", BuildConfig.VERSION_NAME)
 
         assertTrue(File(root, "app/src/main/res/drawable-nodpi/ic_luma_logo.png").exists())
         assertTrue(File(root, "app/src/main/res/drawable-nodpi/ic_luma_monochrome_mark.png").exists())
