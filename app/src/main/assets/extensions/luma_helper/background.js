@@ -850,6 +850,7 @@ try {
         msg.type === "fullscreen_exit_intent" ||
         msg.type === "ytm_av_switch" ||
         msg.type === "ytm_ad_state" ||
+        msg.type === "ytm_crossfade_handoff" ||
         msg.type === "dark_mode_status" ||
         msg.type === "pwa_manifest_detected" ||
         msg.type === "video_buffer_state"

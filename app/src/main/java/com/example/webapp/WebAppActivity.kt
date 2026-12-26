@@ -1213,6 +1213,7 @@ private fun WebAppStandaloneContent(
                     val startY = down.position.y
                     var trackingPull = false
                     var latestOffset = 0f
+                    var peakDeltaY = 0f
                     while (true) {
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                         val activePointers = event.changes.count { it.pressed }
@@ -1221,11 +1222,13 @@ private fun WebAppStandaloneContent(
                                 onReload()
                             }
                             pullOffsetPx = 0f
+                            peakDeltaY = 0f
                             break
                         }
                         if (activePointers != 1) {
                             trackingPull = false
                             pullOffsetPx = 0f
+                            peakDeltaY = 0f
                             continue
                         }
                         val change = event.changes.firstOrNull { it.id == down.id } ?: continue
@@ -1245,14 +1248,19 @@ private fun WebAppStandaloneContent(
                             )
                             if (allowed && PullToRefreshPolicy.isVerticalDownwardGesture(dx, dy)) {
                                 trackingPull = true
+                                peakDeltaY = dy
                             }
                         }
                         if (trackingPull) {
-                            latestOffset = PullToRefreshPolicy.computePullOffset(dy)
-                            pullOffsetPx = latestOffset
-                            if (dy <= 0f) {
+                            if (dy > peakDeltaY) peakDeltaY = dy
+                            if (PullToRefreshPolicy.shouldCancelPull(dy, peakDeltaY)) {
                                 trackingPull = false
+                                latestOffset = 0f
+                                peakDeltaY = 0f
                                 pullOffsetPx = 0f
+                            } else {
+                                latestOffset = PullToRefreshPolicy.computePullOffset(dy)
+                                pullOffsetPx = latestOffset
                             }
                         }
                     }

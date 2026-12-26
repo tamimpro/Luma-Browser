@@ -1284,6 +1284,11 @@ object GeckoEngineManager {
                                                                 )
                                                             }
                                                         }
+                                                        "ytm_crossfade_handoff" -> {
+                                                            com.example.media.MediaPlaybackBridge.beginTrackTransition(
+                                                                com.example.core.YouTubeMusicPolicy.AV_SWITCH_TRANSITION_MS
+                                                            )
+                                                        }
                                                         "video_command_ack" -> {
                                                             onVideoCommandAckListener?.invoke(
                                                                 obj.optString("command", ""),

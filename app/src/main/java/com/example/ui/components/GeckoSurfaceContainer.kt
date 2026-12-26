@@ -305,7 +305,12 @@ fun GeckoSurfaceContainer(
                 update = { host ->
                     val gv = host.getChildAt(0) as? GeckoView
                     SafeUtils.safeRun("GeckoSurface") {
-                        host.canPullToRefresh = isScrollAtTop && !isFullscreen && !activeTab.isLoading
+                        val allowPull = isScrollAtTop &&
+                            !isFullscreen &&
+                            !activeTab.isLoading &&
+                            !com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(activeTab.url) &&
+                            !com.example.core.PullToRefreshPolicy.isShortsUrl(activeTab.url)
+                        host.canPullToRefresh = allowPull
                         host.canEdgeBack = !isFullscreen && activeTab.canGoBack
                         host.canEdgeForward = !isFullscreen && activeTab.canGoForward
                         host.watchForBarReveal = !isFullscreen && !addressBarVisible
@@ -370,7 +375,8 @@ fun GeckoSurfaceContainer(
             }
 
             // Custom orbital pull-to-refresh indicator
-            if (pullProgress > 0.05f || (activeTab.isLoading && isScrollAtTop && !isFullscreen)) {
+            val isYtmTab = com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(activeTab.url)
+            if (!isYtmTab && (pullProgress > 0.05f || (activeTab.isLoading && isScrollAtTop && !isFullscreen))) {
                 val displayPull = if (activeTab.isLoading && pullProgress == 0f) 0.85f else pullProgress
                 val offsetDp = if (activeTab.isLoading && pullProgress == 0f) 0f else (displayPull * 54f)
                 if (pullProgress > 0.05f) {
@@ -734,11 +740,13 @@ private class LumaGeckoTouchHost(context: Context) : FrameLayout(context) {
     private val density = context.resources.displayMetrics.density
     private val edgeZonePx = 18f * density
     private val bottomRevealZonePx = 36f * density
-    private val pullThresholdPx = 76f * density
+    private val pullThresholdPx = 128f * density
+    private val pullStartSlopPx = (touchSlop * 2.5f).coerceAtLeast(28f * density)
     private val edgeThresholdPx = 64f * density
 
     private var downX = 0f
     private var downY = 0f
+    private var peakPullDy = 0f
     private var revealTriggeredForGesture = false
     private var mode = MODE_NONE
 
@@ -795,7 +803,8 @@ private class LumaGeckoTouchHost(context: Context) : FrameLayout(context) {
                     mode = MODE_EDGE_FORWARD
                     return true
                 }
-                if (canPullToRefresh && dy > touchSlop && dy > abs(dx) * 1.5f) {
+                if (canPullToRefresh && dy > pullStartSlopPx && dy > abs(dx) * 1.9f) {
+                    peakPullDy = dy
                     mode = MODE_PULL
                     return true
                 }
@@ -812,7 +821,15 @@ private class LumaGeckoTouchHost(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_MOVE -> {
                 when (mode) {
                     MODE_PULL -> {
-                        val p = ((ev.y - downY) / pullThresholdPx).coerceIn(0f, 1.4f)
+                        val dy = ev.y - downY
+                        if (dy > peakPullDy) peakPullDy = dy
+                        if (com.example.core.PullToRefreshPolicy.shouldCancelPull(dy, peakPullDy, touchSlop)) {
+                            onPullProgress(0f)
+                            peakPullDy = 0f
+                            mode = MODE_NONE
+                            return false
+                        }
+                        val p = (dy / pullThresholdPx).coerceIn(0f, 1.4f)
                         onPullProgress(p)
                         return true
                     }
@@ -831,9 +848,13 @@ private class LumaGeckoTouchHost(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_UP -> {
                 when (mode) {
                     MODE_PULL -> {
-                        val p = (ev.y - downY) / pullThresholdPx
+                        val dy = ev.y - downY
+                        val p = dy / pullThresholdPx
                         onPullProgress(0f)
-                        if (p >= 1f) onTriggerRefresh()
+                        if (p >= 1f && !com.example.core.PullToRefreshPolicy.shouldCancelPull(dy, peakPullDy, touchSlop)) {
+                            onTriggerRefresh()
+                        }
+                        peakPullDy = 0f
                     }
                     MODE_EDGE_BACK -> {
                         val p = (ev.x - downX) / edgeThresholdPx

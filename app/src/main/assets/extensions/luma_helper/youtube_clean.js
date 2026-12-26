@@ -189,6 +189,13 @@
         "ytmusic-mobile-topbar-renderer a[href='/'] svg { " +
         "opacity: 0 !important; pointer-events: none !important; " +
         "}" +
+        // Invisible mid-song ad visuals: hide ad video frames during confirmed YouTube Music ad breaks
+        // so there is zero ad flash on screen; cleared immediately when main song resumes.
+        "html[data-luma-ytm-ad='1'] .html5-video-player.ad-showing video, " +
+        "html[data-luma-ytm-ad='1'] .html5-video-player.ad-interrupting video, " +
+        "html[data-luma-ytm-ad='1'] .ad-showing .html5-video-container, " +
+        "html[data-luma-ytm-ad='1'] .ad-interrupting .html5-video-container " +
+        "{ opacity: 0 !important; visibility: hidden !important; }" +
         // Suppressed upsell dialogs and orphaned backdrops must never remain as invisible touch blockers.
         "tp-yt-iron-overlay-backdrop[data-luma-dismissed-backdrop='1'], " +
         "tp-yt-paper-dialog[data-luma-dismissed-upsell='1'] " +
@@ -212,15 +219,33 @@
         "ytmusic-av-toggle:not([hidden]), " +
         "ytmusic-av-toggle .song-button:not([hidden]), " +
         "ytmusic-av-toggle .video-button:not([hidden]), " +
-        "ytmusic-player-bar:not([hidden]) " +
+        "ytmusic-player-bar:not([hidden]), " +
+        "ytmusic-player-bar .left-controls:not([hidden]), " +
+        "ytmusic-player-bar .middle-controls:not([hidden]), " +
+        "ytmusic-player-bar .right-controls:not([hidden]), " +
+        "ytmusic-player-bar ytmusic-like-button-renderer:not([hidden]), " +
+        "ytmusic-player-bar ytmusic-menu-renderer:not([hidden]), " +
+        "ytmusic-responsive-list-item-renderer ytmusic-menu-renderer:not([hidden]) " +
         "{ pointer-events: auto; }" +
         "ytmusic-av-toggle[disabled], ytmusic-av-toggle .song-button[disabled], ytmusic-av-toggle .video-button[disabled], " +
         "ytmusic-av-toggle [aria-disabled='true'] { pointer-events: none; }" +
-        // Keep desktop-class YouTube Music player layout crisp and readable on phone-width screens.
+        // Premium-feel touch responsiveness and smooth contained scrolling on YouTube Music.
+        "ytmusic-player-bar button, ytmusic-player-bar tp-yt-paper-icon-button, " +
+        "ytmusic-player-page tp-yt-paper-tab, ytmusic-av-toggle button, " +
+        "ytmusic-responsive-list-item-renderer, ytmusic-player-queue-item, " +
+        "ytmusic-menu-renderer tp-yt-paper-icon-button " +
+        "{ touch-action: manipulation; transition: transform 120ms ease, opacity 120ms ease; }" +
+        "ytmusic-player-page .content.ytmusic-player-page, " +
+        "ytmusic-player-page ytmusic-player-queue, " +
+        "ytmusic-player-page ytmusic-description-shelf-renderer, " +
+        "ytmusic-player-page ytmusic-lyrics-shelf-renderer, " +
+        "ytmusic-player-page ytmusic-section-list-renderer " +
+        "{ -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }" +
+        // Keep desktop-class YouTube Music player layout and ALL player-bar buttons crisp on phone-width screens.
         "@media (max-width: 720px) { " +
         "ytmusic-player-page .content.ytmusic-player-page { " +
         "display: flex !important; flex-direction: column !important; " +
-        "padding: 12px 12px 96px 12px !important; box-sizing: border-box !important; overflow-y: auto !important; " +
+        "padding: 12px 12px 136px 12px !important; box-sizing: border-box !important; overflow-y: auto !important; " +
         "} " +
         "ytmusic-player-page .main-panel.ytmusic-player-page { " +
         "width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; " +
@@ -245,6 +270,57 @@
         "ytmusic-player-page ytmusic-player-queue, " +
         "ytmusic-player-page ytmusic-section-list-renderer { " +
         "max-width: 100% !important; overflow-x: hidden !important; " +
+        "} " +
+        "ytmusic-player-bar { " +
+        "display: flex !important; flex-wrap: wrap !important; align-items: center !important; " +
+        "justify-content: space-between !important; height: auto !important; min-height: 76px !important; " +
+        "max-width: 100vw !important; padding: 10px 8px 8px 8px !important; box-sizing: border-box !important; " +
+        "overflow: visible !important; " +
+        "} " +
+        "ytmusic-player-bar #progress-bar { " +
+        "min-height: 22px !important; top: -10px !important; touch-action: none !important; " +
+        "} " +
+        "ytmusic-player-bar .left-controls, " +
+        "ytmusic-player-bar .right-controls { " +
+        "flex: 0 1 auto !important; width: auto !important; min-width: 0 !important; " +
+        "display: flex !important; align-items: center !important; gap: 2px !important; " +
+        "overflow: visible !important; " +
+        "} " +
+        "ytmusic-player-bar .left-controls-buttons, " +
+        "ytmusic-player-bar .right-controls-buttons { " +
+        "display: flex !important; align-items: center !important; gap: 0 !important; " +
+        "overflow: visible !important; flex-wrap: nowrap !important; " +
+        "} " +
+        "ytmusic-player-bar .time-info { " +
+        "font-size: 11px !important; white-space: nowrap !important; margin: 0 4px !important; " +
+        "} " +
+        "ytmusic-player-bar .middle-controls { " +
+        "order: 3 !important; width: 100% !important; max-width: 100% !important; " +
+        "min-width: 0 !important; margin: 4px 0 0 0 !important; padding: 0 !important; " +
+        "display: flex !important; align-items: center !important; justify-content: space-between !important; " +
+        "overflow: visible !important; " +
+        "} " +
+        "ytmusic-player-bar .content-info-wrapper { " +
+        "min-width: 0 !important; flex: 1 1 auto !important; overflow: hidden !important; " +
+        "} " +
+        "ytmusic-player-bar .middle-controls-buttons { " +
+        "display: flex !important; align-items: center !important; flex-shrink: 0 !important; " +
+        "overflow: visible !important; margin-left: 4px !important; " +
+        "} " +
+        "ytmusic-player-bar .volume-slider, ytmusic-player-bar .expand-volume-slider { " +
+        "display: none !important; " +
+        "} " +
+        "ytmusic-player-bar .shuffle, ytmusic-player-bar .repeat, " +
+        "ytmusic-player-bar .toggle-player-page-button, ytmusic-player-bar ytmusic-cast-button, " +
+        "ytmusic-player-bar ytmusic-like-button-renderer, ytmusic-player-bar ytmusic-menu-renderer { " +
+        "flex-shrink: 0 !important; overflow: visible !important; " +
+        "} " +
+        "ytmusic-responsive-list-item-renderer { " +
+        "max-width: 100% !important; box-sizing: border-box !important; " +
+        "} " +
+        "ytmusic-responsive-list-item-renderer ytmusic-menu-renderer, " +
+        "ytmusic-responsive-list-item-renderer .menu { " +
+        "flex-shrink: 0 !important; overflow: visible !important; " +
         "} " +
         "}"
       );
@@ -282,7 +358,9 @@
         if (isMusicYoutubeHost()) {
           sel += ", ytmusic-player-page, ytmusic-tab-renderer, ytmusic-player-queue, " +
             "ytmusic-description-shelf-renderer, ytmusic-lyrics-shelf-renderer, " +
-            "ytmusic-av-toggle, tp-yt-paper-tabs, ytmusic-player-bar";
+            "ytmusic-section-list-renderer, ytmusic-av-toggle, tp-yt-paper-tabs, " +
+            "ytmusic-player-bar, ytmusic-menu-renderer, ytmusic-like-button-renderer, " +
+            "ytmusic-responsive-list-item-renderer, ytmusic-player-queue-item";
         }
         return !!target.closest(sel);
       } catch (_) {
@@ -409,15 +487,20 @@
         );
         var viewportHeight = window.innerHeight || (docEl ? docEl.clientHeight : 0) || 0;
         var roundedY = Math.round(Math.max(0, scrollY));
+        var onYtm = isMusicYoutubeHost();
+        var ytmPlayerOpen = false;
+        if (onYtm) {
+          ytmPlayerOpen = !!(doc.querySelector && doc.querySelector("ytmusic-player-page[player-page-open_]"));
+        }
         safeSend({
           type: "page_scroll_metrics",
           pageUrl: window.location.href || "",
           scrollHeight: Math.round(scrollHeight),
           viewportHeight: Math.round(viewportHeight),
           scrollY: roundedY,
-          atTop: roundedY <= 2,
+          atTop: onYtm ? false : (roundedY <= 2),
           isShorts: isShortsPage(),
-          isDraggingMedia: isDraggingMediaTarget
+          isDraggingMedia: isDraggingMediaTarget || ytmPlayerOpen
         });
       } catch (_) {}
     }
@@ -569,7 +652,7 @@
     }
 
     var OPEN_APP_TEXT_RE = /^(?:open\s+app|use\s+app|get\s+app)$/i;
-    var PROTECTED_TOPBAR_RE = /\b(sign\s*in|log\s*in|account|profile|avatar|search|menu|more|settings|home|back|cast|notification|notifications|create|upload|lyrics|related|up\s*next|comments|song|video)\b/i;
+    var PROTECTED_TOPBAR_RE = /\b(sign\s*in|log\s*in|account|profile|avatar|search|menu|more|settings|home|back|cast|notification|notifications|create|upload|lyrics|related|up\s*next|comments|song|video|shuffle|repeat|like|dislike|playlist|save|share|minimize|expand|queue|player)\b/i;
 
     function isProtectedTopbarControl(el) {
       if (!el) return true;
@@ -973,10 +1056,152 @@
       return Math.sin(p * (Math.PI / 2));
     }
 
+    function isYtMusicRepeatOneActive() {
+      try {
+        var bar = doc.querySelector("ytmusic-player-bar");
+        if (bar && bar.getAttribute && bar.getAttribute("repeat-mode_") === "ONE") return true;
+        var repeatBtn = doc.querySelector("ytmusic-player-bar .repeat, ytmusic-player-bar button[aria-label*='repeat one' i]");
+        if (repeatBtn && repeatBtn.getAttribute) {
+          var lbl = String(repeatBtn.getAttribute("aria-label") || "").toLowerCase();
+          if (lbl.indexOf("repeat one") !== -1 && lbl.indexOf("enable") === -1) return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function findYtMusicNextButton() {
+      try {
+        var btn = doc.querySelector("ytmusic-player-bar .next-button, ytmusic-player-bar tp-yt-paper-icon-button.next-button, ytmusic-player-bar button[aria-label*='Next' i]");
+        if (!btn) return null;
+        if (btn.disabled === true) return null;
+        if (btn.hasAttribute && (btn.hasAttribute("disabled") || btn.getAttribute("aria-disabled") === "true")) return null;
+        return btn;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function prewarmYtMusicNextTrack() {
+      try {
+        var activeItem = doc.querySelector("ytmusic-player-queue-item[selected], ytmusic-player-queue-item[play-button-state='playing']");
+        var nextItem = activeItem && activeItem.nextElementSibling ? activeItem.nextElementSibling : null;
+        if (!nextItem) return;
+        var link = nextItem.querySelector ? nextItem.querySelector("a[href*='/watch']") : null;
+        if (link && link.href && crossfadePrefetchedUrl !== String(link.href)) {
+          crossfadePrefetchedUrl = String(link.href);
+          var head = doc.head || doc.documentElement;
+          if (!head) return;
+          var existing = doc.getElementById("luma-ytm-preconnect");
+          if (!existing) {
+            var pc = doc.createElement("link");
+            pc.id = "luma-ytm-preconnect";
+            pc.rel = "preconnect";
+            pc.href = "https://music.youtube.com";
+            pc.crossOrigin = "anonymous";
+            head.appendChild(pc);
+          }
+        }
+      } catch (_) {}
+    }
+
+    function handleMusicCrossfadeTick(video) {
+      if (!video || video.seeking) return;
+      if (isProvableAdPlaying(video)) {
+        return;
+      }
+      if (!backgroundPlayEnabled || !crossfadeEnabled) {
+        resetCrossfade("disabled");
+        return;
+      }
+      var duration = Number(video.duration);
+      var currentTime = Number(video.currentTime);
+      if (!Number.isFinite(duration) || duration < 20 || !Number.isFinite(currentTime)) {
+        restoreVolume(video);
+        return;
+      }
+      var lead = Math.max(1, Math.min(12, Number(crossfadeSeconds) || 4));
+      var curSrc = String(video.currentSrc || video.src || "") + "|" + String(Math.round(duration));
+
+      if (crossfadeNavTriggeredForUrl && curSrc !== crossfadeNavTriggeredForUrl && currentTime < lead + 2) {
+        crossfadeFadeInActive = true;
+        crossfadeNavTriggeredForUrl = "";
+      }
+
+      if (crossfadeFadeInActive) {
+        var inProg = Math.max(0, Math.min(1, currentTime / lead));
+        try {
+          if (!isDucked) video.volume = inProg >= 1 ? 1 : fadeInGain(inProg);
+        } catch (_) {}
+        if (inProg >= 1) {
+          crossfadeFadeInActive = false;
+          crossfadePhase = "IDLE";
+          restoreVolume(video);
+          postCrossfadeState("IDLE", "", "");
+        }
+        return;
+      }
+
+      if (video.paused || video.ended) return;
+      if (isYtMusicRepeatOneActive()) {
+        restoreVolume(video);
+        return;
+      }
+
+      var remaining = Math.max(0, duration - currentTime);
+      if (remaining > lead + 10) {
+        restoreVolume(video);
+        return;
+      }
+
+      if (remaining <= lead + 10 && remaining > lead) {
+        prewarmYtMusicNextTrack();
+        if (crossfadePhase !== "PRELOADING") {
+          crossfadePhase = "PRELOADING";
+          postCrossfadeState("PRELOADING", "", "");
+        }
+        restoreVolume(video);
+        return;
+      }
+
+      if (remaining <= lead && remaining > 0.35) {
+        var outProg = Math.max(0, Math.min(1, 1 - (remaining / lead)));
+        try {
+          if (!isDucked) video.volume = fadeOutGain(outProg);
+        } catch (_) {}
+        if (crossfadePhase !== "FADING_OUT") {
+          crossfadePhase = "FADING_OUT";
+          postCrossfadeState("FADING_OUT", "", "");
+        }
+        return;
+      }
+
+      if (remaining <= 0.35 && crossfadeNavTriggeredForUrl !== curSrc) {
+        var nextBtn = findYtMusicNextButton();
+        if (nextBtn && typeof nextBtn.click === "function") {
+          crossfadeNavTriggeredForUrl = curSrc;
+          crossfadeFadeInActive = true;
+          crossfadePhase = "HANDOFF";
+          postCrossfadeState("HANDOFF", "", "");
+          safeSend({ type: "ytm_crossfade_handoff", pageUrl: window.location.href || "" });
+          try {
+            if (!isDucked) video.volume = 0;
+            nextBtn.click();
+          } catch (_) {
+            restoreVolume(video);
+            resetCrossfade("ytm_handoff_error");
+          }
+        }
+      }
+    }
+
     function handleCrossfadeTick(video) {
       if (!video) return;
-      if (isShortsPage() || isMusicYoutubeHost()) {
+      if (isShortsPage()) {
         restoreVolume(video);
+        return;
+      }
+      if (isMusicYoutubeHost()) {
+        handleMusicCrossfadeTick(video);
         return;
       }
       if (video.seeking) {
@@ -1118,6 +1343,11 @@
     }
 
     function restoreAdSavedState(video) {
+      try {
+        if (doc.documentElement && doc.documentElement.hasAttribute("data-luma-ytm-ad")) {
+          doc.documentElement.removeAttribute("data-luma-ytm-ad");
+        }
+      } catch (_) {}
       if (ytmAdSessionActive && isMusicYoutubeHost()) {
         ytmAdSessionActive = false;
         safeSend({ type: "ytm_ad_state", phase: "end", pageUrl: window.location.href || "" });
@@ -1144,9 +1374,12 @@
       }
       try {
         var onYtMusic = isMusicYoutubeHost();
-        if (onYtMusic && !ytmAdSessionActive) {
-          ytmAdSessionActive = true;
-          safeSend({ type: "ytm_ad_state", phase: "start", pageUrl: window.location.href || "" });
+        if (onYtMusic) {
+          if (doc.documentElement) doc.documentElement.setAttribute("data-luma-ytm-ad", "1");
+          if (!ytmAdSessionActive) {
+            ytmAdSessionActive = true;
+            safeSend({ type: "ytm_ad_state", phase: "start", pageUrl: window.location.href || "" });
+          }
         }
         var playerRoot = video.closest(".html5-video-player, ytm-reel-video-renderer, ytd-reel-video-renderer");
         var skipSel = onYtMusic ? YTM_SKIP_BUTTON_SEL : SKIP_BUTTON_SEL;
@@ -1192,7 +1425,9 @@
           pendingAvSwitch.sawLoadStart = true;
         }
         restoreAdSavedState(target);
-        restoreVolume(target);
+        if (!crossfadeFadeInActive) {
+          restoreVolume(target);
+        }
         clearStuckYtMusicOverlays();
         return;
       }
