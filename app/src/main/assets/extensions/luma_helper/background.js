@@ -851,6 +851,8 @@ try {
         msg.type === "ytm_av_switch" ||
         msg.type === "ytm_ad_state" ||
         msg.type === "ytm_crossfade_handoff" ||
+        msg.type === "ytm_player_ui_state" ||
+        msg.type === "ytm_save_offline_request" ||
         msg.type === "dark_mode_status" ||
         msg.type === "pwa_manifest_detected" ||
         msg.type === "video_buffer_state"

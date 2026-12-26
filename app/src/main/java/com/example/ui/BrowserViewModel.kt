@@ -147,6 +147,7 @@ sealed interface ActivePanel {
     data object About : ActivePanel
     data object Tips : ActivePanel
     data object WatchMovie : ActivePanel
+    data object OfflineLibrary : ActivePanel
 }
 
 data class SettingsDeepLink(
@@ -276,6 +277,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _updateDialogMinimized = MutableStateFlow(false)
+    val updateDialogMinimized: StateFlow<Boolean> = _updateDialogMinimized.asStateFlow()
+
+    private val _whatsNewExpanded = MutableStateFlow(false)
+    val whatsNewExpanded: StateFlow<Boolean> = _whatsNewExpanded.asStateFlow()
 
     private val _entryUpdatePromptRelease = MutableStateFlow<ReleaseAssetInfo?>(null)
     val entryUpdatePromptRelease: StateFlow<ReleaseAssetInfo?> = _entryUpdatePromptRelease.asStateFlow()
@@ -535,6 +542,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        GeckoEngineManager.onYtmSaveOfflineRequestListener = { obj ->
+            com.example.media.OfflineMediaRepository.requestSave(
+                context = app,
+                title = obj.optString("title", ""),
+                artist = obj.optString("artist", ""),
+                pageUrl = obj.optString("pageUrl", ""),
+                artworkUrl = obj.optString("artworkUrl", ""),
+                durationMs = obj.optLong("durationMs", -1L),
+                directAudioUrl = obj.optString("directAudioUrl", ""),
+                isDrm = obj.optBoolean("isDrm", false)
+            )
+            setActivePanel(ActivePanel.OfflineLibrary)
+        }
+        com.example.media.OfflineMediaRepository.ensureInitialized(app)
         DownloadManagerEngine.recoverInterruptedDownloads(repository)
         viewModelScope.launch(Dispatchers.IO) {
             PopupBlockerPolicy.loadRememberedRedirectDomains(settingsStore.getRememberedRedirectAdDomains())
@@ -2291,6 +2312,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // GitHub APK Updater & Installer
     fun openUpdateDialog() {
+        _updateDialogMinimized.value = false
         _showUpdateDialog.value = true
         when (_updateState.value) {
             is AppUpdateState.Idle,
@@ -2302,22 +2324,45 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissUpdateDialog() {
         _showUpdateDialog.value = false
+        val busy = _updateState.value is AppUpdateState.Downloading ||
+            _updateState.value is AppUpdateState.Verifying ||
+            _updateState.value is AppUpdateState.ReadyToInstall
+        if (!busy) {
+            _updateDialogMinimized.value = false
+        }
+    }
+
+    fun minimizeUpdateDialog() {
+        _showUpdateDialog.value = false
+        _updateDialogMinimized.value = true
+    }
+
+    fun reopenMinimizedUpdateDialog() {
+        _updateDialogMinimized.value = false
+        _showUpdateDialog.value = true
+    }
+
+    fun toggleWhatsNewExpanded() {
+        _whatsNewExpanded.value = !_whatsNewExpanded.value
     }
 
     private fun isUpdateFlowBusy(): Boolean = when (_updateState.value) {
         is AppUpdateState.Checking,
         is AppUpdateState.Downloading,
+        is AppUpdateState.Verifying,
         is AppUpdateState.ReadyToInstall -> true
         else -> _showUpdateDialog.value
     }
 
     fun checkForUpdates(userInitiated: Boolean) {
         if (userInitiated) {
+            _updateDialogMinimized.value = false
             _showUpdateDialog.value = true
         }
         when (_updateState.value) {
             is AppUpdateState.Checking,
             is AppUpdateState.Downloading,
+            is AppUpdateState.Verifying,
             is AppUpdateState.ReadyToInstall -> return
             else -> Unit
         }
@@ -2444,6 +2489,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 bytesDownloaded = bytes,
                                 totalBytes = total
                             )
+                        }
+                    },
+                    onVerifying = {
+                        if (!cancelFlag.get()) {
+                            _updateState.value = AppUpdateState.Verifying(release)
                         }
                     }
                 )
@@ -3389,6 +3439,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         GeckoEngineManager.onCrossfadeStateListener = null
         GeckoEngineManager.onFullscreenOverlayStateListener = null
         GeckoEngineManager.onFullscreenExitIntentListener = null
+        GeckoEngineManager.onYtmSaveOfflineRequestListener = null
         preFullscreenSnapshotProvider = null
         cleanCacheOnExitNonBlocking()
         sessionManager.closeAllSessions()

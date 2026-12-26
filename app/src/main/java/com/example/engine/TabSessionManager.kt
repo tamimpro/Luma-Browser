@@ -385,11 +385,17 @@ class TabSessionManager(
         val targetMedia = mediaOwnerTabId?.let { mediaSessions[it] }
         if (targetMedia != null) {
             bindMediaCommands(targetMedia)
-        } else if (bridgeInfo.tabId.isNotBlank() && !mediaSessions.containsKey(bridgeInfo.tabId)) {
+        } else if (bridgeInfo.tabId.isNotBlank() &&
+            !bridgeInfo.isStandaloneOwner &&
+            !bridgeInfo.isOfflineLocalOwner &&
+            !mediaSessions.containsKey(bridgeInfo.tabId)
+        ) {
             MediaPlaybackBridge.onPlayCommand = null
             MediaPlaybackBridge.onPauseCommand = null
             MediaPlaybackBridge.onStopCommand = null
             MediaPlaybackBridge.onNextCommand = null
+            MediaPlaybackBridge.onPreviousCommand = null
+            MediaPlaybackBridge.onOpenPlayerCommand = null
             MediaPlaybackBridge.onSeekToCommand = null
         }
     }
@@ -410,6 +416,22 @@ class TabSessionManager(
                 MediaPlaybackBridge.beginTrackTransition()
                 mainHandler.post {
                     mediaNextTrack(activeId)
+                }
+            }
+        }
+        MediaPlaybackBridge.onPreviousCommand = {
+            val activeId = MediaPlaybackBridge.mediaInfo.value.tabId
+            if (activeId.isNotBlank()) {
+                MediaPlaybackBridge.beginTrackTransition()
+                mainHandler.post {
+                    mediaPreviousTrack(activeId)
+                }
+            }
+        }
+        MediaPlaybackBridge.onOpenPlayerCommand = {
+            mainHandler.post {
+                SafeUtils.safeRun("TabSessionManager") {
+                    GeckoEngineManager.sendVideoCommand("ytm_open_player")
                 }
             }
         }

@@ -16,14 +16,14 @@ class Round41FixesTest {
 
     @Test
     fun versionBumpedOnceTo1_1_39_vc41_andGeckoViewUnchanged() {
-        assertEquals(41, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.39", BuildConfig.VERSION_NAME)
+        assertEquals(42, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.39", BuildConfig.VERSION_NAME)
         val gradle = readProjectFile("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 41"))
-        assertTrue(gradle.contains("""versionName = "1.1.39""""))
+        assertTrue(gradle.contains("versionCode = 42"))
+        assertTrue(gradle.contains("""versionName = "1.2.39""""))
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
         val flm = readProjectFile("app/src/main/java/com/example/data/FilterListManager.kt")
-        assertTrue(flm.contains("LumaBrowser/1.1.39"))
+        assertTrue(flm.contains("LumaBrowser/1.2.39"))
         val toml = readProjectFile("gradle/libs.versions.toml")
         assertTrue(toml.contains("""geckoview = "162.0.20261218144139""""))
     }

@@ -57,7 +57,13 @@ data class ActiveMediaInfo(
     val canSeek: Boolean = false,
     val isStandaloneOwner: Boolean = false,
     val ownerAppId: String = "",
-    val ownerStartUrl: String = ""
+    val ownerStartUrl: String = "",
+    val pageUrl: String = "",
+    val isPlayerPageExpanded: Boolean = false,
+    val isAdPlaying: Boolean = false,
+    val canGoPrevious: Boolean = true,
+    val artworkUrl: String = "",
+    val isOfflineLocalOwner: Boolean = false
 )
 
 /**
@@ -79,10 +85,23 @@ object MediaPlaybackBridge {
     var onPauseCommand: (() -> Unit)? = null
     var onStopCommand: (() -> Unit)? = null
     var onNextCommand: (() -> Unit)? = null
+    var onPreviousCommand: (() -> Unit)? = null
+    var onOpenPlayerCommand: (() -> Unit)? = null
     var onSeekToCommand: ((Double) -> Unit)? = null
     var onDuckCommand: ((Float) -> Unit)? = null
     var onUnduckCommand: (() -> Unit)? = null
     var onRecoverAudioCommand: ((positionMs: Long, wasPlaying: Boolean) -> Unit)? = null
+
+    fun triggerPlaybackRecovery() {
+        val current = _mediaInfo.value
+        val posMs = current.positionMs.coerceAtLeast(0L)
+        val recover = onRecoverAudioCommand
+        if (recover != null) {
+            recover.invoke(posMs, true)
+        } else {
+            onPlayCommand?.invoke()
+        }
+    }
 
     @Volatile
     var isTransitioningTrack: Boolean = false
@@ -241,6 +260,7 @@ class MediaPlaybackService : Service() {
         const val ACTION_UPDATE = "com.example.media.UPDATE"
         const val ACTION_PLAY = "com.example.media.PLAY"
         const val ACTION_PAUSE = "com.example.media.PAUSE"
+        const val ACTION_PREV = "com.example.media.PREV"
         const val ACTION_NEXT = "com.example.media.NEXT"
         const val ACTION_STOP = "com.example.media.STOP"
         private const val CHECKPOINT_PREFS = "luma_playback_checkpoint"
@@ -537,6 +557,12 @@ class MediaPlaybackService : Service() {
                     SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
                 }
 
+                override fun onSkipToPrevious() {
+                    userExplicitlyPaused = false
+                    MediaPlaybackBridge.userExplicitlyStopped = false
+                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPreviousCommand?.invoke() }
+                }
+
                 override fun onSeekTo(pos: Long) {
                     SafeUtils.safeRun("MediaService") {
                         MediaPlaybackBridge.onSeekToCommand?.invoke((pos.coerceAtLeast(0L)) / 1000.0)
@@ -571,6 +597,10 @@ class MediaPlaybackService : Service() {
                             }
                             KeyEvent.KEYCODE_MEDIA_NEXT -> {
                                 onSkipToNext()
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                                onSkipToPrevious()
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_STOP -> {
@@ -618,6 +648,12 @@ class MediaPlaybackService : Service() {
                 userExplicitlyPaused = true
                 releaseWakeLock()
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
+            }
+            ACTION_PREV -> {
+                userExplicitlyPaused = false
+                MediaPlaybackBridge.userExplicitlyStopped = false
+                MediaPlaybackBridge.beginTrackTransition()
+                SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPreviousCommand?.invoke() }
             }
             ACTION_NEXT -> {
                 userExplicitlyPaused = false
@@ -729,8 +765,8 @@ class MediaPlaybackService : Service() {
             if (session != null) {
                 val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
                 var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
-                    PlaybackState.ACTION_STOP
+                    PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP
                 if (info.canSeek) {
                     actions = actions or PlaybackState.ACTION_SEEK_TO
                 }

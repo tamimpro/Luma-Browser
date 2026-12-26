@@ -30,7 +30,8 @@ data class ReleaseAssetInfo(
     val downloadUrl: String,
     val assetName: String,
     val sizeBytes: Long = -1L,
-    val isUpdateAvailable: Boolean
+    val isUpdateAvailable: Boolean,
+    val whatsNew: List<String> = emptyList()
 )
 
 sealed interface AppUpdateState {
@@ -43,6 +44,7 @@ sealed interface AppUpdateState {
         val bytesDownloaded: Long,
         val totalBytes: Long
     ) : AppUpdateState
+    data class Verifying(val release: ReleaseAssetInfo) : AppUpdateState
     data class ReadyToInstall(
         val release: ReleaseAssetInfo,
         val apkFile: File,
@@ -142,7 +144,12 @@ object AppUpdater {
 
             val commit = root.optString("commit", "").trim()
             val assetName = apkUrl.substringAfterLast('/').ifBlank { EXPECTED_ASSET_NAME }
-            val sizeBytes = root.optLong("size", -1L).takeIf { it > 0L } ?: -1L
+            val sizeBytes = listOf(
+                root.optLong("size", -1L),
+                root.optLong("sizeBytes", -1L),
+                root.optLong("apkSizeBytes", -1L)
+            ).firstOrNull { it > 0L } ?: -1L
+            val whatsNew = parseWhatsNew(root)
             val isUpdateAvailable = remoteVersionCode > installedVersionCode
 
             ReleaseCheckOutcome.Success(
@@ -153,7 +160,8 @@ object AppUpdater {
                     downloadUrl = apkUrl,
                     assetName = assetName,
                     sizeBytes = sizeBytes,
-                    isUpdateAvailable = isUpdateAvailable
+                    isUpdateAvailable = isUpdateAvailable,
+                    whatsNew = whatsNew
                 ),
                 etag = null,
                 rawJson = jsonBody,
@@ -163,6 +171,26 @@ object AppUpdater {
             SafeUtils.safeLog(TAG, "Failed parsing version.json", t)
             ReleaseCheckOutcome.Failure("Could not read update details. Please try again.")
         }
+    }
+
+    internal fun parseWhatsNew(root: JSONObject): List<String> {
+        val rawArray = root.optJSONArray("whatsNew") ?: root.optJSONArray("releaseNotes")
+        if (rawArray != null) {
+            val out = mutableListOf<String>()
+            for (i in 0 until rawArray.length().coerceAtMost(20)) {
+                val line = rawArray.optString(i, "").trim().removePrefix("-").removePrefix("*").trim()
+                if (line.isNotBlank()) out.add(line)
+            }
+            return out
+        }
+        val rawStr = root.optString("whatsNew", "")
+            .ifBlank { root.optString("releaseNotes", "") }
+            .trim()
+        if (rawStr.isBlank()) return emptyList()
+        return rawStr.lines()
+            .map { it.trim().removePrefix("-").removePrefix("*").trim() }
+            .filter { it.isNotBlank() }
+            .take(20)
     }
 
     suspend fun checkLatestRelease(
@@ -265,7 +293,8 @@ object AppUpdater {
         context: Context,
         release: ReleaseAssetInfo,
         cancelled: AtomicBoolean,
-        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit
+        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit,
+        onVerifying: () -> Unit = {}
     ): ApkDownloadOutcome = withContext(Dispatchers.IO) {
         if (!isAllowedDownloadUrl(release.downloadUrl)) {
             return@withContext ApkDownloadOutcome.Failure("Untrusted download URL blocked.")
@@ -293,6 +322,7 @@ object AppUpdater {
             is ApkTransferResult.Completed -> Unit
         }
 
+        onVerifying()
         when (val verify = verifyDownloadedApkMatchesApp(context, targetFile)) {
             ApkVerifyResult.Valid -> ApkDownloadOutcome.Success(targetFile)
             is ApkVerifyResult.InvalidPackage -> {

@@ -304,7 +304,7 @@ class MainActivity : ComponentActivity() {
         com.example.media.AudioOutputController.ensureInitialized(this)
         viewModel.preFullscreenSnapshotProvider = { capturePreFullscreenSnapshot() }
         applyBrandTaskDescription()
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, isConfigurationRecreation = savedInstanceState != null)
 
         lifecycleScope.launch {
             viewModel.fullscreenEffectEvents.collect { transition ->
@@ -369,7 +369,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent, isConfigurationRecreation = false)
     }
 
     override fun onResume() {
@@ -536,9 +537,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, isConfigurationRecreation: Boolean = false) {
         SafeUtils.safeRun("IncomingIntent") {
             if (intent == null) return@safeRun
+            val shortcutDecision = com.example.core.LauncherShortcutPolicy.resolveDispatch(
+                intentAction = intent.action,
+                alreadyConsumed = intent.getBooleanExtra(
+                    com.example.core.LauncherShortcutAction.EXTRA_SHORTCUT_CONSUMED,
+                    false
+                ),
+                isFromRecentsHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0,
+                isConfigurationRecreation = isConfigurationRecreation
+            )
+            if (shortcutDecision.shouldConsumeIntent) {
+                intent.putExtra(com.example.core.LauncherShortcutAction.EXTRA_SHORTCUT_CONSUMED, true)
+                intent.action = null
+            }
+            if (shortcutDecision.shouldOpenTab) {
+                viewModel.markOpeningFinished()
+                viewModel.markHomepageEntrancePlayed()
+                viewModel.setActivePanel(ActivePanel.None)
+                viewModel.openExplicitNewBlankTab(isPrivate = shortcutDecision.openPrivateSessionFlow)
+                return@safeRun
+            }
             if (intent.getBooleanExtra(DownloadNotificationHelper.EXTRA_OPEN_DOWNLOADS, false)) {
                 val focusId = intent.getLongExtra(DownloadNotificationHelper.EXTRA_DOWNLOAD_ID, -1L)
                     .takeIf { it > 0L }
@@ -885,7 +906,17 @@ private fun LumaBrowserRoot(
     }
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
+    val updateDialogMinimized by viewModel.updateDialogMinimized.collectAsStateWithLifecycle()
+    val whatsNewExpanded by viewModel.whatsNewExpanded.collectAsStateWithLifecycle()
     val entryUpdatePromptRelease by viewModel.entryUpdatePromptRelease.collectAsStateWithLifecycle()
+    val activeMediaInfo by com.example.media.MediaPlaybackBridge.mediaInfo.collectAsStateWithLifecycle()
+    val offlineTracks by com.example.media.OfflineMediaRepository.savedTracks.collectAsStateWithLifecycle()
+    val offlineSaveState by com.example.media.OfflineMediaRepository.activeSaveState.collectAsStateWithLifecycle()
+    val offlineTotalBytes by com.example.media.OfflineMediaRepository.totalStorageBytes.collectAsStateWithLifecycle()
+    val offlinePlayingId by com.example.media.OfflineMediaRepository.playingOfflineTrackId.collectAsStateWithLifecycle()
+    val isPowerSaveMode = remember(context) {
+        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+    }
 
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -1645,6 +1676,117 @@ private fun LumaBrowserRoot(
                             }
                         }
 
+                        val showMinimizedUpdatePill = !showUpdateDialog && updateDialogMinimized && (
+                            updateState is AppUpdateState.Downloading ||
+                                updateState is AppUpdateState.Verifying ||
+                                updateState is AppUpdateState.ReadyToInstall
+                            )
+                        AnimatedVisibility(visible = showMinimizedUpdatePill) {
+                            val pillLabel = when (val st = updateState) {
+                                is AppUpdateState.Downloading -> {
+                                    val pct = if (st.totalBytes > 0L) "${((st.bytesDownloaded * 100L) / st.totalBytes).coerceIn(0L, 100L)}%" else ""
+                                    "Updating v${st.release.versionName} $pct".trim()
+                                }
+                                is AppUpdateState.Verifying -> "Verifying v${st.release.versionName}..."
+                                is AppUpdateState.ReadyToInstall -> "Update v${st.release.versionName} ready - Tap to install"
+                                else -> "Update in progress"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                tonalElevation = 4.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.reopenMinimizedUpdateDialog() }
+                                    .testTag("update_minimized_pill")
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = pillLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "Open",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (updateState is AppUpdateState.Downloading) {
+                                        val dl = updateState as AppUpdateState.Downloading
+                                        if (dl.totalBytes > 0L) {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                progress = { (dl.bytesDownloaded.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        } else {
+                                            androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val showNativeMiniPlayer = !addressBar.isEditing && com.example.core.MiniPlayerPolicy.shouldShowNativeMiniPlayer(
+                            currentUrl = activeTab?.url.orEmpty().ifBlank { activeMediaInfo.pageUrl },
+                            isActive = activeMediaInfo.isActive,
+                            hasTitle = activeMediaInfo.title.isNotBlank(),
+                            isPlayerPageExpanded = activeMediaInfo.isPlayerPageExpanded,
+                            isFullscreenVideo = fullscreenState.isFullscreen,
+                            isOfflineLocalOwner = activeMediaInfo.isOfflineLocalOwner
+                        )
+                        if (showNativeMiniPlayer) {
+                            com.example.ui.components.YouTubeMusicMiniPlayerBar(
+                                mediaInfo = activeMediaInfo,
+                                isAppForeground = true,
+                                isPowerSaveMode = isPowerSaveMode,
+                                isReducedMotion = reducedMotion,
+                                onOpenPlayer = {
+                                    if (activeMediaInfo.isOfflineLocalOwner) {
+                                        viewModel.setActivePanel(ActivePanel.OfflineLibrary)
+                                    } else {
+                                        com.example.media.MediaPlaybackBridge.onOpenPlayerCommand?.invoke()
+                                    }
+                                },
+                                onPrevious = { com.example.media.MediaPlaybackBridge.onPreviousCommand?.invoke() },
+                                onTogglePlayPause = {
+                                    if (activeMediaInfo.isPlaying) {
+                                        com.example.media.MediaPlaybackBridge.onPauseCommand?.invoke()
+                                    } else {
+                                        com.example.media.MediaPlaybackBridge.onPlayCommand?.invoke()
+                                    }
+                                },
+                                onNext = { com.example.media.MediaPlaybackBridge.onNextCommand?.invoke() },
+                                onCloseStop = {
+                                    if (activeMediaInfo.isOfflineLocalOwner) {
+                                        com.example.media.OfflineMediaRepository.stopOfflinePlayback(context)
+                                    } else {
+                                        com.example.media.MediaPlaybackBridge.onStopCommand?.invoke()
+                                    }
+                                }
+                            )
+                        }
+
                         FloatingAddressBar(
                             tab = activeTab,
                             activeGroup = activeGroup,
@@ -1930,6 +2072,38 @@ private fun LumaBrowserRoot(
                     ActivePanel.About -> {
                         AboutScreen(onBack = { viewModel.setActivePanel(ActivePanel.Settings) })
                     }
+                    ActivePanel.OfflineLibrary -> {
+                        com.example.ui.screens.OfflineLibraryScreen(
+                            tracks = offlineTracks,
+                            saveState = offlineSaveState,
+                            totalStorageBytes = offlineTotalBytes,
+                            playingTrackId = offlinePlayingId,
+                            isPlaying = activeMediaInfo.isOfflineLocalOwner && activeMediaInfo.isPlaying,
+                            onPlayTrack = { item ->
+                                com.example.media.OfflineMediaRepository.playOfflineTrack(context, item)
+                            },
+                            onTogglePause = {
+                                if (activeMediaInfo.isPlaying) {
+                                    com.example.media.MediaPlaybackBridge.onPauseCommand?.invoke()
+                                } else {
+                                    com.example.media.MediaPlaybackBridge.onPlayCommand?.invoke()
+                                }
+                            },
+                            onDeleteTrack = { id ->
+                                com.example.media.OfflineMediaRepository.deleteTrack(context, id)
+                            },
+                            onCancelSave = {
+                                com.example.media.OfflineMediaRepository.cancelActiveSave()
+                            },
+                            onRetrySave = {
+                                com.example.media.OfflineMediaRepository.retryLastSave(context)
+                            },
+                            onDismissSaveStatus = {
+                                com.example.media.OfflineMediaRepository.clearSaveStatus()
+                            },
+                            onBack = { viewModel.setActivePanel(ActivePanel.None) }
+                        )
+                    }
                     ActivePanel.Tips -> {
                         com.example.ui.screens.TipsScreen(
                             themeMode = settings.themeMode,
@@ -2069,6 +2243,7 @@ private fun LumaBrowserRoot(
             onOpenBookmarks = { viewModel.setActivePanel(ActivePanel.Bookmarks) },
             onOpenHistory = { viewModel.setActivePanel(ActivePanel.History) },
             onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads()) },
+            onOpenOfflineLibrary = { viewModel.setActivePanel(ActivePanel.OfflineLibrary) },
             onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
             onOpenQr = { viewModel.setActivePanel(ActivePanel.QrScanner) },
             onFindInPage = { viewModel.openFindBar() },
@@ -2285,6 +2460,9 @@ private fun LumaBrowserRoot(
         AppUpdateDialog(
             state = updateState,
             onDismiss = { viewModel.dismissUpdateDialog() },
+            onMinimize = { viewModel.minimizeUpdateDialog() },
+            whatsNewExpanded = whatsNewExpanded,
+            onToggleWhatsNew = { viewModel.toggleWhatsNewExpanded() },
             onCheckAgain = { viewModel.checkForUpdates(userInitiated = true) },
             onStartDownload = { viewModel.startUpdateDownload() },
             onCancelDownload = { viewModel.cancelUpdateDownload() },
@@ -2292,10 +2470,12 @@ private fun LumaBrowserRoot(
             onInstallReadyApk = { viewModel.installReadyApk() },
             onDirectDownload = { url -> viewModel.openDirectUpdateDownload(url) }
         )
-    } else if (openingFinished && homeReady) {
+    } else if (openingFinished && homeReady && !updateDialogMinimized) {
         entryUpdatePromptRelease?.let { release ->
             EntryUpdatePromptDialog(
                 release = release,
+                whatsNewExpanded = whatsNewExpanded,
+                onToggleWhatsNew = { viewModel.toggleWhatsNewExpanded() },
                 onDownloadNow = { viewModel.onEntryUpdateDownloadNow() },
                 onLater = { viewModel.onEntryUpdateLater() }
             )

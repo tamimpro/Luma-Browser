@@ -153,6 +153,7 @@ fun BrowserMenuSheet(
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenOfflineLibrary: () -> Unit = {},
     onOpenAddons: () -> Unit,
     onOpenQr: () -> Unit,
     onFindInPage: () -> Unit,
@@ -363,6 +364,14 @@ fun BrowserMenuSheet(
                     )
                 }
                 AnimatedMenuEntry(visible = revealed, index = 5, reducedMotion = reducedMotion) {
+                    MenuRow(
+                        icon = Icons.Rounded.Download,
+                        label = "Offline Library",
+                        tag = "menu_offline_library",
+                        onClick = { onDismiss(); onOpenOfflineLibrary() }
+                    )
+                }
+                AnimatedMenuEntry(visible = revealed, index = 6, reducedMotion = reducedMotion) {
                     MenuRow(
                         icon = Icons.Rounded.Extension,
                         label = "Add-ons",
@@ -1899,9 +1908,71 @@ fun MoveToGroupDialog(
 }
 
 @Composable
+private fun WhatsNewExpandableSection(
+    bullets: List<String>,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    if (bullets.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                RoundedCornerShape(14.dp)
+            )
+            .testTag("update_whats_new_section")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("update_whats_new_toggle"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "What's new",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse What's new" else "Expand What's new"
+                )
+            }
+            if (expanded) {
+                Column(
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    bullets.forEach { bullet ->
+                        Text(
+                            text = "- $bullet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun AppUpdateDialog(
     state: AppUpdateState,
     onDismiss: () -> Unit,
+    onMinimize: () -> Unit = onDismiss,
+    whatsNewExpanded: Boolean = false,
+    onToggleWhatsNew: () -> Unit = {},
     onCheckAgain: () -> Unit,
     onStartDownload: () -> Unit,
     onCancelDownload: () -> Unit,
@@ -1909,30 +1980,62 @@ fun AppUpdateDialog(
     onInstallReadyApk: () -> Unit,
     onDirectDownload: (String) -> Unit = {}
 ) {
+    val reducedMotion = rememberReducedMotion()
+    val cardScale = remember { Animatable(if (reducedMotion) 1f else 0.94f) }
+    LaunchedEffect(reducedMotion) {
+        if (!reducedMotion) {
+            cardScale.animateTo(1f, animationSpec = LumaMotion.springSnappy(false))
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (state is AppUpdateState.Downloading || state is AppUpdateState.Verifying) {
+                onMinimize()
+            } else {
+                onDismiss()
+            }
+        },
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = cardScale.value
+                scaleY = cardScale.value
+            }
+            .testTag("app_update_dialog"),
         icon = {
-            Image(
-                painter = painterResource(id = R.drawable.ic_luma_logo),
-                contentDescription = "LumaBrowser logo",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .size(48.dp)
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_luma_logo),
+                    contentDescription = "LumaBrowser logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black)
+                )
+            }
         },
         title = {
-            Text("LumaBrowser Updates")
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("LumaBrowser")
+                Text(
+                    text = "App update",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ShieldStatRow(
-                    label = "Installed version",
+                    label = "Installed",
                     value = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
 
                 when (state) {
                     AppUpdateState.Idle,
@@ -1955,27 +2058,32 @@ fun AppUpdateDialog(
                     is AppUpdateState.UpToDate -> {
                         Text(
                             text = "LumaBrowser is up to date.",
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                     is AppUpdateState.Available -> {
                         val release = state.release
                         Text(
-                            text = "Version ${release.versionName} is available to download.",
+                            text = "Version ${release.versionName} is ready to install.",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.SemiBold
                         )
                         ShieldStatRow(
                             label = "New version",
                             value = "v${release.versionName} (${release.remoteVersionCode})"
                         )
-                        ShieldStatRow(label = "Package", value = release.assetName)
-                        if (release.commit.isNotBlank()) {
-                            ShieldStatRow(label = "Build commit", value = release.commit.take(7))
-                        }
                         if (release.sizeBytes > 0L) {
-                            ShieldStatRow(label = "Download size", value = AppUpdater.formatBytes(release.sizeBytes))
+                            ShieldStatRow(label = "Update size", value = AppUpdater.formatBytes(release.sizeBytes))
                         }
+                        if (release.commit.isNotBlank()) {
+                            ShieldStatRow(label = "Build", value = release.commit.take(7))
+                        }
+                        WhatsNewExpandableSection(
+                            bullets = release.whatsNew,
+                            expanded = whatsNewExpanded,
+                            onToggle = onToggleWhatsNew
+                        )
                         Text(
                             text = "Your tabs, bookmarks, history, add-ons, and settings stay intact.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1990,41 +2098,91 @@ fun AppUpdateDialog(
                         } else {
                             null
                         }
-                        Text(
-                            text = "Downloading v${state.release.versionName}...",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        val pctText = if (progress != null) "${(progress * 100f).toInt()}%" else "Downloading"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Downloading v${state.release.versionName}...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = pctText,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("update_download_percent")
+                            )
+                        }
                         if (progress != null) {
                             LinearProgressIndicator(
                                 progress = { progress },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(4.dp))
                             )
                         } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
                         }
                         ShieldStatRow(
-                            label = "Progress",
+                            label = "Transferred",
                             value = if (total > 0L) {
                                 "${AppUpdater.formatBytes(downloaded)} / ${AppUpdater.formatBytes(total)}"
                             } else {
                                 AppUpdater.formatBytes(downloaded)
                             }
                         )
+                        WhatsNewExpandableSection(
+                            bullets = state.release.whatsNew,
+                            expanded = whatsNewExpanded,
+                            onToggle = onToggleWhatsNew
+                        )
+                    }
+                    is AppUpdateState.Verifying -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.testTag("update_verifying_row")
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.4.dp
+                            )
+                            Text(
+                                text = "Verifying package signature for v${state.release.versionName}...",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     is AppUpdateState.ReadyToInstall -> {
                         val fileSize = state.apkFile.length().takeIf { it > 0L }
                         val sizeSuffix = if (fileSize != null) " (${AppUpdater.formatBytes(fileSize)})" else ""
                         if (state.needsUnknownAppsPermission) {
                             Text(
-                                text = "Version ${state.release.versionName} verified and saved$sizeSuffix. Allow LumaBrowser to install unknown apps in Android Settings, then return here to finish installing.",
+                                text = "Version ${state.release.versionName} verified and saved$sizeSuffix. Allow LumaBrowser to install unknown apps in Android Settings, then return here to install.",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         } else {
                             Text(
                                 text = "Version ${state.release.versionName} verified and ready to install$sizeSuffix. All user data will be preserved.",
-                                style = MaterialTheme.typography.bodyMedium
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
                             )
                         }
+                        WhatsNewExpandableSection(
+                            bullets = state.release.whatsNew,
+                            expanded = whatsNewExpanded,
+                            onToggle = onToggleWhatsNew
+                        )
                     }
                     is AppUpdateState.Error -> {
                         Text(
@@ -2066,13 +2224,23 @@ fun AppUpdateDialog(
                     }
                 }
                 is AppUpdateState.Downloading -> {
-                    TextButton(
-                        onClick = onCancelDownload,
+                    Button(
+                        onClick = onMinimize,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .testTag("update_cancel_button")
+                            .testTag("update_minimize_button")
                     ) {
-                        Text("Cancel")
+                        Text("Minimize")
+                    }
+                }
+                is AppUpdateState.Verifying -> {
+                    Button(
+                        onClick = onMinimize,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("update_minimize_button")
+                    ) {
+                        Text("Minimize")
                     }
                 }
                 is AppUpdateState.ReadyToInstall -> {
@@ -2092,7 +2260,7 @@ fun AppUpdateDialog(
                                 .minimumInteractiveComponentSize()
                                 .testTag("update_install_button")
                         ) {
-                            Text("Install update")
+                            Text("Install")
                         }
                     }
                 }
@@ -2112,12 +2280,23 @@ fun AppUpdateDialog(
             }
         },
         dismissButton = {
-            if (state !is AppUpdateState.Downloading) {
+            if (state is AppUpdateState.Downloading) {
+                TextButton(
+                    onClick = onCancelDownload,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("update_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            } else {
                 TextButton(
                     onClick = onDismiss,
-                    modifier = Modifier.minimumInteractiveComponentSize()
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("update_later_button")
                 ) {
-                    Text("Close")
+                    Text(if (state is AppUpdateState.Available) "Later" else "Close")
                 }
             }
         }
@@ -2127,6 +2306,8 @@ fun AppUpdateDialog(
 @Composable
 fun EntryUpdatePromptDialog(
     release: com.example.update.ReleaseAssetInfo,
+    whatsNewExpanded: Boolean = false,
+    onToggleWhatsNew: () -> Unit = {},
     onDownloadNow: () -> Unit,
     onLater: () -> Unit
 ) {
@@ -2177,7 +2358,7 @@ fun EntryUpdatePromptDialog(
                     size = 10.dp
                 )
                 Text(
-                    text = "New version available",
+                    text = "Update available",
                     style = MaterialTheme.typography.titleLarge
                 )
             }
@@ -2188,6 +2369,17 @@ fun EntryUpdatePromptDialog(
                     text = "LumaBrowser ${release.versionName} (build ${release.remoteVersionCode}) is ready to download.",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
+                )
+                if (release.sizeBytes > 0L) {
+                    ShieldStatRow(
+                        label = "Update size",
+                        value = AppUpdater.formatBytes(release.sizeBytes)
+                    )
+                }
+                WhatsNewExpandableSection(
+                    bullets = release.whatsNew,
+                    expanded = whatsNewExpanded,
+                    onToggle = onToggleWhatsNew
                 )
                 Text(
                     text = "Installed: ${com.example.BuildConfig.VERSION_NAME} (build ${com.example.BuildConfig.VERSION_CODE}). Your tabs, bookmarks, and settings will be kept when updating.",
@@ -2203,7 +2395,7 @@ fun EntryUpdatePromptDialog(
                     .minimumInteractiveComponentSize()
                     .testTag("entry_update_download_now_button")
             ) {
-                Text("Download now")
+                Text("Update")
             }
         },
         dismissButton = {

@@ -174,6 +174,12 @@ object GeckoEngineManager {
     var onStandaloneScrollMetricsListener: ((pageUrl: String, scrollY: Int, isAtTop: Boolean, isShorts: Boolean, isDraggingMedia: Boolean) -> Unit)? = null
 
     @Volatile
+    var onYtmPlayerUiStateListener: ((JSONObject) -> Unit)? = null
+
+    @Volatile
+    var onYtmSaveOfflineRequestListener: ((JSONObject) -> Unit)? = null
+
+    @Volatile
     private var lastAppliedRenderProfile: MediaRenderProfile = MediaRenderHealthPolicy.BALANCED_PROFILE
 
     val sessionVideoBufferCache = SessionVideoBufferCache()
@@ -1278,11 +1284,57 @@ object GeckoEngineManager {
                                                             }
                                                         }
                                                         "ytm_ad_state" -> {
-                                                            if (obj.optString("phase") == "start") {
+                                                            val phase = obj.optString("phase")
+                                                            if (phase == "start") {
                                                                 com.example.media.MediaPlaybackBridge.beginTrackTransition(
                                                                     com.example.core.YouTubeMusicPolicy.AV_SWITCH_TRANSITION_MS
                                                                 )
+                                                                val cur = com.example.media.MediaPlaybackBridge.mediaInfo.value
+                                                                if (!cur.isAdPlaying) {
+                                                                    com.example.media.MediaPlaybackBridge.updateMedia(cur.copy(isAdPlaying = true))
+                                                                }
+                                                            } else if (phase == "end") {
+                                                                com.example.media.MediaPlaybackBridge.clearTrackTransition()
+                                                                val cur = com.example.media.MediaPlaybackBridge.mediaInfo.value
+                                                                if (cur.isAdPlaying) {
+                                                                    com.example.media.MediaPlaybackBridge.updateMedia(cur.copy(isAdPlaying = false))
+                                                                }
                                                             }
+                                                        }
+                                                        "ytm_player_ui_state" -> {
+                                                            val cur = com.example.media.MediaPlaybackBridge.mediaInfo.value
+                                                            if (!cur.isOfflineLocalOwner) {
+                                                                val pageUrl = obj.optString("pageUrl", cur.pageUrl)
+                                                                val isOpen = obj.optBoolean("isOpen", cur.isPlayerPageExpanded)
+                                                                val hasBar = obj.optBoolean("hasBar", false)
+                                                                val title = obj.optString("title", "").trim()
+                                                                val artist = obj.optString("artist", "").trim()
+                                                                val artworkUrl = obj.optString("artworkUrl", "").trim()
+                                                                val isAdPlaying = obj.optBoolean("isAdPlaying", false)
+                                                                val durationSec = obj.optDouble("duration", -1.0)
+                                                                val currentSec = obj.optDouble("currentTime", -1.0)
+                                                                val paused = obj.optBoolean("paused", !cur.isPlaying)
+                                                                val nextPosMs = if (currentSec.isFinite() && currentSec >= 0.0) (currentSec * 1000.0).toLong() else cur.positionMs
+                                                                val nextDurMs = if (durationSec.isFinite() && durationSec > 0.0) (durationSec * 1000.0).toLong() else cur.durationMs
+                                                                com.example.media.MediaPlaybackBridge.updateMedia(
+                                                                    cur.copy(
+                                                                        pageUrl = pageUrl.ifBlank { cur.pageUrl },
+                                                                        isPlayerPageExpanded = isOpen,
+                                                                        isAdPlaying = isAdPlaying,
+                                                                        title = title.ifBlank { cur.title },
+                                                                        artist = artist.ifBlank { cur.artist },
+                                                                        artworkUrl = artworkUrl.ifBlank { cur.artworkUrl },
+                                                                        positionMs = nextPosMs,
+                                                                        durationMs = nextDurMs,
+                                                                        isPlaying = if (hasBar || cur.isActive) !paused else cur.isPlaying,
+                                                                        isActive = cur.isActive || (hasBar && title.isNotBlank())
+                                                                    )
+                                                                )
+                                                            }
+                                                            onYtmPlayerUiStateListener?.invoke(obj)
+                                                        }
+                                                        "ytm_save_offline_request" -> {
+                                                            onYtmSaveOfflineRequestListener?.invoke(obj)
                                                         }
                                                         "ytm_crossfade_handoff" -> {
                                                             com.example.media.MediaPlaybackBridge.beginTrackTransition(

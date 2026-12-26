@@ -92,6 +92,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
 import com.example.core.AmbientVfxMode
@@ -635,6 +636,15 @@ class WebAppActivity : ComponentActivity() {
         MediaPlaybackBridge.onNextCommand = {
             MediaPlaybackBridge.beginTrackTransition()
             SafeUtils.safeRun("WebAppActivity") { mediaSession.nextTrack() }
+        }
+        MediaPlaybackBridge.onPreviousCommand = {
+            MediaPlaybackBridge.beginTrackTransition()
+            SafeUtils.safeRun("WebAppActivity") { mediaSession.previousTrack() }
+        }
+        MediaPlaybackBridge.onOpenPlayerCommand = {
+            SafeUtils.safeRun("WebAppActivity") {
+                GeckoEngineManager.sendVideoCommand("ytm_open_player")
+            }
         }
         MediaPlaybackBridge.onSeekToCommand = { posSec ->
             SafeUtils.safeRun("WebAppActivity") { mediaSession.seekTo(posSec.coerceAtLeast(0.0), false) }
@@ -1386,6 +1396,46 @@ private fun WebAppStandaloneContent(
                     }
                     .testTag("webapp_edge_menu_handle")
             )
+        }
+
+        // Single native YouTube Music mini player in standalone mode when player page is collapsed.
+        if (!isFullscreen && !isInPip && !showSplash) {
+            val mediaInfo by com.example.media.MediaPlaybackBridge.mediaInfo.collectAsStateWithLifecycle()
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val powerSave = remember(ctx) {
+                (ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+            }
+            val reducedMotion = com.example.ui.components.rememberReducedMotion()
+            val showMini = com.example.core.MiniPlayerPolicy.shouldShowNativeMiniPlayer(
+                currentUrl = currentUrl.ifBlank { mediaInfo.pageUrl },
+                isActive = mediaInfo.isActive,
+                hasTitle = mediaInfo.title.isNotBlank(),
+                isPlayerPageExpanded = mediaInfo.isPlayerPageExpanded,
+                isFullscreenVideo = isFullscreen,
+                isOfflineLocalOwner = mediaInfo.isOfflineLocalOwner
+            )
+            if (showMini) {
+                com.example.ui.components.YouTubeMusicMiniPlayerBar(
+                    mediaInfo = mediaInfo,
+                    isAppForeground = true,
+                    isPowerSaveMode = powerSave,
+                    isReducedMotion = reducedMotion,
+                    onOpenPlayer = { com.example.media.MediaPlaybackBridge.onOpenPlayerCommand?.invoke() },
+                    onPrevious = { com.example.media.MediaPlaybackBridge.onPreviousCommand?.invoke() },
+                    onTogglePlayPause = {
+                        if (mediaInfo.isPlaying) {
+                            com.example.media.MediaPlaybackBridge.onPauseCommand?.invoke()
+                        } else {
+                            com.example.media.MediaPlaybackBridge.onPlayCommand?.invoke()
+                        }
+                    },
+                    onNext = { com.example.media.MediaPlaybackBridge.onNextCommand?.invoke() },
+                    onCloseStop = { com.example.media.MediaPlaybackBridge.onStopCommand?.invoke() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
         }
 
         // Splash overlay shown until first paint using site icon, name, and manifest background color.

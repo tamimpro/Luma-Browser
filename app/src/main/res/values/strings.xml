@@ -3,4 +3,9 @@
     <string name="crash_title">LumaBrowser encountered an issue</string>
     <string name="crash_restart">Restart LumaBrowser</string>
     <string name="crash_reset_restart">Clear open tabs and restart</string>
+    <string name="shortcut_new_tab_short">New Tab</string>
+    <string name="shortcut_new_tab_long">Open a new tab</string>
+    <string name="shortcut_private_tab_short">Private Tab</string>
+    <string name="shortcut_private_tab_long">Open a private tab</string>
+    <string name="shortcut_disabled_message">Shortcut unavailable</string>
 </resources>
