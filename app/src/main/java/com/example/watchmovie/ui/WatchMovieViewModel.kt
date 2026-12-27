@@ -5,9 +5,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.watchmovie.data.MovieHistoryEntity
 import com.example.watchmovie.data.MovieMyListEntity
+import com.example.watchmovie.data.MovieOfflineVideoEntity
 import com.example.watchmovie.data.MovieProgressEntity
 import com.example.watchmovie.data.WatchMoviePrefsState
 import com.example.watchmovie.data.WatchMovieRepository
+import com.example.watchmovie.data.WatchOfflineLiveProgress
+import com.example.watchmovie.data.WatchOfflinePolicy
+import com.example.watchmovie.data.WatchOfflineStatus
+import com.example.watchmovie.data.WatchOfflineStorageSummary
 import com.example.watchmovie.model.DomainResolutionStatus
 import com.example.watchmovie.model.StreamKind
 import com.example.watchmovie.model.WatchCatalogSnapshot
@@ -33,8 +38,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class WatchMovieTab { HOME, SEARCH, MY_LIST, HISTORY }
 
@@ -201,6 +208,25 @@ class WatchMovieViewModel(
 
     val history: StateFlow<List<MovieHistoryEntity>> = repository.historyFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _myListSubTab = MutableStateFlow(WatchMyListSubTab.SAVED)
+    val myListSubTab: StateFlow<WatchMyListSubTab> = _myListSubTab.asStateFlow()
+
+    val offlineVideos: StateFlow<List<MovieOfflineVideoEntity>> = repository.offlineVideosFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val offlineLiveProgress: StateFlow<Map<String, WatchOfflineLiveProgress>> =
+        repository.offlineLiveProgressFlow
+
+    val combinedProgressMap: StateFlow<Map<String, MovieProgressEntity>> = combine(
+        repository.continueWatchingFlow,
+        repository.recentEpisodesFlow
+    ) { cw, re ->
+        buildMap {
+            re.forEach { put(it.progressKey, it) }
+            cw.forEach { put(it.progressKey, it) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private var searchJob: Job? = null
     private var searchRequestToken: Long = 0L
@@ -560,6 +586,33 @@ class WatchMovieViewModel(
             val saved = repository.findProgress(progressKey)
             val startPos = if (saved != null && !saved.completed) saved.positionMs else 0L
             val normalizedSeasons = normalizeSeasons(allSeasons.ifEmpty { detail?.seasons.orEmpty() })
+
+            val offlineCopy = repository.findOfflineVideo(progressKey)
+            if (offlineCopy != null && repository.isPlayableOfflineFile(offlineCopy)) {
+                val localStream = WatchStreamSource(
+                    id = "offline_${offlineCopy.offlineKey}",
+                    label = "Offline",
+                    url = File(offlineCopy.localFilePath).toURI().toString(),
+                    kind = StreamKind.LOCAL_FILE,
+                    qualityLabel = offlineCopy.quality
+                )
+                val req = WatchPlaybackRequest(
+                    item = item,
+                    stream = localStream,
+                    subtitles = emptyList(),
+                    season = season,
+                    episode = episode,
+                    startPositionMs = startPos,
+                    skipSegments = episode?.skipSegments?.ifEmpty { detail?.skipSegments.orEmpty() } ?: detail?.skipSegments.orEmpty(),
+                    allSeasons = normalizedSeasons,
+                    fallbackStreams = emptyList(),
+                    isOfflineLocal = true
+                )
+                backStack.add(_route.value)
+                _route.value = WatchMovieRoute.Player(req)
+                return@launch
+            }
+
             val fallbackPool = (explicitFallbacks + (episode?.streams ?: detail?.directPlayableStreams.orEmpty()))
                 .filter { it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) && it.url != stream.url }
                 .distinctBy { it.url }
@@ -817,6 +870,191 @@ class WatchMovieViewModel(
 
     fun clearHistory() {
         viewModelScope.launch { repository.clearHistory() }
+    }
+
+    fun selectMyListSubTab(tab: WatchMyListSubTab) {
+        _myListSubTab.value = tab
+    }
+
+    fun openOfflineTab() {
+        _myListSubTab.value = WatchMyListSubTab.OFFLINE
+        backStack.clear()
+        _route.value = WatchMovieRoute.Main(WatchMovieTab.MY_LIST)
+    }
+
+    fun computeOfflineStorageSummary(videos: List<MovieOfflineVideoEntity>): WatchOfflineStorageSummary =
+        repository.computeOfflineStorageSummary(videos)
+
+    fun downloadMovie(item: WatchMediaItem, detail: WatchMediaDetail? = _detailState.value) {
+        val manager = repository.offlineManager
+        if (manager == null) {
+            _statusToast.value = "Offline downloads are unavailable right now."
+            return
+        }
+        viewModelScope.launch {
+            _statusToast.value = "Preparing ${item.title} for offline..."
+            val targetDetail = detail?.takeIf { it.item.id == item.id }
+                ?: source.fetchDetail(item).getOrNull()
+            val direct = targetDetail?.let { findFirstDirectStream(it.directPlayableStreams) }
+            val resolvedStream = direct ?: run {
+                val candidates = targetDetail?.streams.orEmpty()
+                if (candidates.isEmpty()) null
+                else source.resolvePlayableStream(candidates, pageReferer = item.detailUrl)?.stream
+            }
+            if (resolvedStream == null) {
+                _statusToast.value = "Could not find a downloadable stream for ${item.title}."
+                return@launch
+            }
+            manager.enqueueMovie(item, resolvedStream).fold(
+                onSuccess = {
+                    _statusToast.value = "Saving ${item.title} to Offline"
+                },
+                onFailure = { err ->
+                    _statusToast.value = err.message ?: "Could not start offline download."
+                }
+            )
+        }
+    }
+
+    fun downloadEpisode(item: WatchMediaItem, season: WatchSeason, episode: WatchEpisode) {
+        val manager = repository.offlineManager
+        if (manager == null) {
+            _statusToast.value = "Offline downloads are unavailable right now."
+            return
+        }
+        viewModelScope.launch {
+            _statusToast.value = "Saving ${episode.codeLabel} to Offline..."
+            val resolved = resolveEpisodeStream(item.id, item.detailUrl, episode)
+            if (resolved == null) {
+                _statusToast.value = "${episode.codeLabel} stream is unavailable right now."
+                return@launch
+            }
+            manager.enqueueEpisode(item, season, episode, resolved.stream).fold(
+                onSuccess = {
+                    _statusToast.value = "Queued ${item.title} ${episode.codeLabel} for Offline"
+                },
+                onFailure = { err ->
+                    _statusToast.value = err.message ?: "Could not queue ${episode.codeLabel}."
+                }
+            )
+        }
+    }
+
+    fun downloadSeason(item: WatchMediaItem, season: WatchSeason) {
+        val manager = repository.offlineManager
+        if (manager == null) {
+            _statusToast.value = "Offline downloads are unavailable right now."
+            return
+        }
+        if (season.episodes.isEmpty()) return
+        viewModelScope.launch {
+            _statusToast.value = "Queueing ${season.title} (${season.episodes.size} episodes)..."
+            var queued = 0
+            for (ep in season.episodes) {
+                val key = WatchOfflinePolicy.buildOfflineKey(item.id, ep.seasonNumber, ep.episodeNumber)
+                val existing = repository.findOfflineVideo(key)
+                if (existing != null && (existing.status == WatchOfflineStatus.COMPLETED ||
+                        existing.status == WatchOfflineStatus.DOWNLOADING ||
+                        existing.status == WatchOfflineStatus.QUEUED)
+                ) {
+                    continue
+                }
+                val resolved = resolveEpisodeStream(item.id, item.detailUrl, ep) ?: continue
+                val res = manager.enqueueEpisode(item, season, ep, resolved.stream)
+                if (res.isSuccess) queued++
+            }
+            _statusToast.value = if (queued > 0) {
+                "Queued $queued episode${if (queued == 1) "" else "s"} for Offline"
+            } else {
+                "All episodes in ${season.title} are already saved or unavailable."
+            }
+        }
+    }
+
+    fun pauseOffline(offlineKey: String) {
+        repository.offlineManager?.pause(offlineKey)
+    }
+
+    fun resumeOffline(offlineKey: String) {
+        repository.offlineManager?.resume(offlineKey)
+    }
+
+    fun retryOffline(offlineKey: String) {
+        repository.offlineManager?.retry(offlineKey)
+    }
+
+    fun deleteOffline(offlineKey: String) {
+        repository.offlineManager?.cancelAndDelete(offlineKey)
+    }
+
+    fun deleteOfflineSeries(itemId: String) {
+        repository.offlineManager?.deleteSeries(itemId)
+    }
+
+    fun pauseAllOffline() {
+        repository.offlineManager?.pauseAll()
+    }
+
+    fun resumeAllOffline() {
+        repository.offlineManager?.resumeAll()
+    }
+
+    fun clearAllOffline() {
+        repository.offlineManager?.clearAll()
+        _statusToast.value = "Offline storage cleared"
+    }
+
+    fun playOfflineVideo(entity: MovieOfflineVideoEntity) {
+        viewModelScope.launch {
+            if (!repository.isPlayableOfflineFile(entity)) {
+                _statusToast.value = "Offline file is missing or incomplete. Tap retry."
+                return@launch
+            }
+            val saved = repository.findProgress(entity.offlineKey)
+            val startPos = if (saved != null && !saved.completed) saved.positionMs else 0L
+            val item = WatchOfflinePolicy.buildMediaItemFromOffline(entity)
+            val episode = if (entity.episodeNumber > 0) {
+                WatchEpisode(
+                    id = entity.offlineKey,
+                    seasonNumber = entity.seasonNumber,
+                    episodeNumber = entity.episodeNumber,
+                    title = entity.episodeTitle.ifBlank { "Episode ${entity.episodeNumber}" },
+                    thumbnailUrl = entity.thumbnailUrl,
+                    episodeUrl = entity.detailUrl,
+                    durationMs = entity.durationMs
+                )
+            } else {
+                null
+            }
+            val season = if (episode != null) {
+                WatchSeason(
+                    seasonNumber = entity.seasonNumber,
+                    title = "Season ${entity.seasonNumber}",
+                    episodes = listOf(episode)
+                )
+            } else {
+                null
+            }
+            val localStream = WatchStreamSource(
+                id = "offline_${entity.offlineKey}",
+                label = "Offline",
+                url = File(entity.localFilePath).toURI().toString(),
+                kind = StreamKind.LOCAL_FILE,
+                qualityLabel = entity.quality
+            )
+            val req = WatchPlaybackRequest(
+                item = item,
+                stream = localStream,
+                subtitles = emptyList(),
+                season = season,
+                episode = episode,
+                startPositionMs = startPos,
+                allSeasons = season?.let { listOf(it) }.orEmpty(),
+                isOfflineLocal = true
+            )
+            backStack.add(_route.value)
+            _route.value = WatchMovieRoute.Player(req)
+        }
     }
 
     fun onSearchQueryChanged(query: String) {

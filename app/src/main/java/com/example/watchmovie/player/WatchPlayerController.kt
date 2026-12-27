@@ -13,8 +13,10 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -117,9 +119,11 @@ class WatchPlayerController(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
+
         exoPlayer = ExoPlayer.Builder(appContext)
             .setTrackSelector(trackSelector)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
@@ -179,7 +183,18 @@ class WatchPlayerController(
     }
 
     fun load(request: WatchPlaybackRequest, autoPlay: Boolean = true) {
-        if (!SafeUrlValidator.isSafeHttpsUrl(request.stream.url)) {
+        val isLocal = request.stream.kind == StreamKind.LOCAL_FILE || request.isOfflineLocal
+        if (isLocal) {
+            val rawPath = request.stream.url.removePrefix("file://")
+            val localFile = File(rawPath)
+            if (!localFile.exists() || !localFile.isFile || localFile.length() <= 0L) {
+                _uiState.value = _uiState.value.copy(
+                    isBuffering = false,
+                    errorMessage = "Offline video file is missing. Re-download it from My List."
+                )
+                return
+            }
+        } else if (!SafeUrlValidator.isSafeHttpsUrl(request.stream.url)) {
             _uiState.value = _uiState.value.copy(
                 isBuffering = false,
                 errorMessage = "Stream URL must use HTTPS."
@@ -207,16 +222,24 @@ class WatchPlayerController(
             .build()
         trackSelector.parameters = updatedParams
 
-        val candidates = (listOf(request.stream) + request.fallbackStreams + request.episode?.streams.orEmpty())
-            .filter { it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) }
-            .distinctBy { it.url }
-            .ifEmpty { listOf(request.stream) }
+        val candidates = if (isLocal) {
+            listOf(request.stream)
+        } else {
+            (listOf(request.stream) + request.fallbackStreams + request.episode?.streams.orEmpty())
+                .filter { it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) }
+                .distinctBy { it.url }
+                .ifEmpty { listOf(request.stream) }
+        }
         candidateStreams = candidates
         activeCandidateIndex = 0
         val activeStream = candidateStreams[activeCandidateIndex]
 
-        applyStreamHeaders(activeStream.headers)
-        val mediaItem = buildMediaItem(activeStream, request.subtitles)
+        if (!isLocal) {
+            applyStreamHeaders(activeStream.headers)
+        } else {
+            httpFactory.setDefaultRequestProperties(emptyMap())
+        }
+        val mediaItem = buildMediaItem(activeStream, if (isLocal) emptyList() else request.subtitles)
         exoPlayer.setPlaybackSpeed(prefs.rememberedPlaybackSpeed)
         exoPlayer.setMediaItem(mediaItem, request.startPositionMs.coerceAtLeast(0L))
         exoPlayer.prepare()
@@ -391,6 +414,14 @@ class WatchPlayerController(
     }
 
     private fun handlePlaybackError(error: PlaybackException) {
+        if (currentRequest?.isOfflineLocal == true) {
+            _uiState.value = _uiState.value.copy(
+                isBuffering = false,
+                isRecovering = false,
+                errorMessage = "Could not play this offline video. It may be incomplete or corrupted. Try downloading it again."
+            )
+            return
+        }
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
         val hasNextFallback = activeCandidateIndex + 1 < candidateStreams.size
         val maxRetries = if (hasNextFallback) 1 else MAX_RECOVERY_ATTEMPTS

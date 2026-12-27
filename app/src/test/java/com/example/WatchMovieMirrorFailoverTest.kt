@@ -63,6 +63,14 @@ class WatchMovieMirrorFailoverTest {
         override suspend fun upsertCachedDomain(entity: MovieDomainCacheEntity) {
             cachedDomain = entity
         }
+        override fun observeOfflineVideos(): Flow<List<com.example.watchmovie.data.MovieOfflineVideoEntity>> = emptyFlow()
+        override fun observeOfflineVideosForItem(itemId: String): Flow<List<com.example.watchmovie.data.MovieOfflineVideoEntity>> = emptyFlow()
+        override suspend fun findOfflineVideo(offlineKey: String): com.example.watchmovie.data.MovieOfflineVideoEntity? = null
+        override suspend fun listAllOfflineVideos(): List<com.example.watchmovie.data.MovieOfflineVideoEntity> = emptyList()
+        override suspend fun upsertOfflineVideo(entity: com.example.watchmovie.data.MovieOfflineVideoEntity) {}
+        override suspend fun deleteOfflineVideo(offlineKey: String) {}
+        override suspend fun deleteOfflineVideosForItem(itemId: String) {}
+        override suspend fun clearAllOfflineVideos() {}
     }
 
     private fun newRepository(dao: FakeWatchMovieDao = FakeWatchMovieDao()): WatchMovieRepository {

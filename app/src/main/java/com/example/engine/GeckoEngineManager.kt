@@ -92,6 +92,7 @@ object GeckoEngineManager {
     @Volatile
     private var systemDarkMode: Boolean = true
     private var lastLiveSystemDarkMode: Boolean = true
+    private var lastSentYtmNativeMini: Boolean? = null
 
     private val _siteDarkStatusByHost = MutableStateFlow<Map<String, SiteDarkStatusReport>>(emptyMap())
     val siteDarkStatusByHost: StateFlow<Map<String, SiteDarkStatusReport>> = _siteDarkStatusByHost.asStateFlow()
@@ -1012,6 +1013,22 @@ object GeckoEngineManager {
         }
     }
 
+    fun notifyYtmNativeMiniState(active: Boolean) {
+        val port = helperPort ?: run {
+            lastSentYtmNativeMini = null
+            return
+        }
+        if (lastSentYtmNativeMini == active) return
+        SafeUtils.safeRun(TAG) {
+            port.postMessage(
+                JSONObject()
+                    .put("action", "apply_ytm_native_mini")
+                    .put("active", active)
+            )
+            lastSentYtmNativeMini = active
+        }
+    }
+
     fun fetchUrlForDownload(
         context: Context,
         settings: BrowserSettings,
@@ -1238,6 +1255,7 @@ object GeckoEngineManager {
                                 SafeUtils.safeRun(TAG) {
                                     if (port.name == "lumaHelper") {
                                         helperPort = port
+                                        lastSentYtmNativeMini = null
                                         port.setDelegate(object : WebExtension.PortDelegate {
                                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                                 SafeUtils.safeRun(TAG) {
@@ -1303,8 +1321,11 @@ object GeckoEngineManager {
                                                         }
                                                         "ytm_player_ui_state" -> {
                                                             val cur = com.example.media.MediaPlaybackBridge.mediaInfo.value
+                                                            val pageUrl = obj.optString("pageUrl", "").trim()
+                                                            val isYtmEvent = com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(pageUrl) ||
+                                                                (pageUrl.isBlank() && com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(cur.pageUrl))
+                                                            if (!isYtmEvent) return@safeRun
                                                             if (!cur.isOfflineLocalOwner) {
-                                                                val pageUrl = obj.optString("pageUrl", cur.pageUrl)
                                                                 val isOpen = obj.optBoolean("isOpen", cur.isPlayerPageExpanded)
                                                                 val hasBar = obj.optBoolean("hasBar", false)
                                                                 val title = obj.optString("title", "").trim()

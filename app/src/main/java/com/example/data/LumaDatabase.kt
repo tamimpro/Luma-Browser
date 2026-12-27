@@ -10,6 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.watchmovie.data.MovieDomainCacheEntity
 import com.example.watchmovie.data.MovieHistoryEntity
 import com.example.watchmovie.data.MovieMyListEntity
+import com.example.watchmovie.data.MovieOfflineVideoEntity
 import com.example.watchmovie.data.MovieProgressEntity
 import com.example.watchmovie.data.WatchMovieDao
 
@@ -26,9 +27,10 @@ import com.example.watchmovie.data.WatchMovieDao
         MovieMyListEntity::class,
         MovieProgressEntity::class,
         MovieHistoryEntity::class,
-        MovieDomainCacheEntity::class
+        MovieDomainCacheEntity::class,
+        MovieOfflineVideoEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -179,6 +181,48 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS watch_offline_videos (
+                        offlineKey TEXT NOT NULL PRIMARY KEY,
+                        itemId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        episodeTitle TEXT NOT NULL DEFAULT '',
+                        seasonNumber INTEGER NOT NULL DEFAULT 0,
+                        episodeNumber INTEGER NOT NULL DEFAULT 0,
+                        mediaType TEXT NOT NULL DEFAULT 'movie',
+                        posterUrl TEXT NOT NULL DEFAULT '',
+                        thumbnailUrl TEXT NOT NULL DEFAULT '',
+                        localThumbPath TEXT NOT NULL DEFAULT '',
+                        detailUrl TEXT NOT NULL DEFAULT '',
+                        sourceHost TEXT NOT NULL DEFAULT '',
+                        language TEXT NOT NULL DEFAULT '',
+                        year TEXT NOT NULL DEFAULT '',
+                        quality TEXT NOT NULL DEFAULT '',
+                        rating TEXT NOT NULL DEFAULT '',
+                        ottPlatform TEXT NOT NULL DEFAULT '',
+                        remoteUrl TEXT NOT NULL DEFAULT '',
+                        formatHint TEXT NOT NULL DEFAULT '',
+                        headersJson TEXT NOT NULL DEFAULT '',
+                        localFilePath TEXT NOT NULL DEFAULT '',
+                        fileSizeBytes INTEGER NOT NULL DEFAULT 0,
+                        downloadedBytes INTEGER NOT NULL DEFAULT 0,
+                        totalBytes INTEGER NOT NULL DEFAULT -1,
+                        totalSegments INTEGER NOT NULL DEFAULT 0,
+                        downloadedSegments INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'QUEUED',
+                        errorMessage TEXT NOT NULL DEFAULT '',
+                        durationMs INTEGER NOT NULL DEFAULT 0,
+                        addedAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -186,7 +230,14 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

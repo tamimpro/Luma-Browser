@@ -6,19 +6,31 @@ import com.example.watchmovie.model.WatchMediaItem
 import com.example.watchmovie.model.WatchMediaType
 import com.example.watchmovie.model.WatchPlaybackRequest
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.net.URI
 
 class WatchMovieRepository(
     private val dao: WatchMovieDao,
-    val preferences: WatchMoviePreferences
+    val preferences: WatchMoviePreferences,
+    val offlineManager: WatchMovieOfflineManager? = null
 ) {
     val myListFlow: Flow<List<MovieMyListEntity>> = dao.observeMyList()
     val continueWatchingFlow: Flow<List<MovieProgressEntity>> = dao.observeContinueWatching()
     val recentEpisodesFlow: Flow<List<MovieProgressEntity>> = dao.observeRecentEpisodes()
     val historyFlow: Flow<List<MovieHistoryEntity>> = dao.observeHistory()
+    val offlineVideosFlow: Flow<List<MovieOfflineVideoEntity>> = dao.observeOfflineVideos()
+    val offlineLiveProgressFlow: StateFlow<Map<String, WatchOfflineLiveProgress>> =
+        offlineManager?.liveProgress ?: MutableStateFlow(emptyMap())
 
     fun observeIsInMyList(itemId: String): Flow<Boolean> = dao.observeIsInMyList(itemId)
     fun observeProgressForItem(itemId: String): Flow<List<MovieProgressEntity>> = dao.observeProgressForItem(itemId)
+    fun observeOfflineVideosForItem(itemId: String): Flow<List<MovieOfflineVideoEntity>> = dao.observeOfflineVideosForItem(itemId)
+    suspend fun findOfflineVideo(offlineKey: String): MovieOfflineVideoEntity? = dao.findOfflineVideo(offlineKey)
+    fun isPlayableOfflineFile(entity: MovieOfflineVideoEntity): Boolean =
+        offlineManager?.isPlayableLocalFile(entity) == true
+    fun computeOfflineStorageSummary(videos: List<MovieOfflineVideoEntity>): WatchOfflineStorageSummary =
+        offlineManager?.computeStorageSummary(videos) ?: WatchOfflineStorageSummary()
 
     suspend fun toggleMyList(item: WatchMediaItem): Boolean {
         val exists = dao.countInMyList(item.id) > 0

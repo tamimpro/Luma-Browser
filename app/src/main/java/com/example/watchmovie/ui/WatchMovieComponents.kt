@@ -278,11 +278,13 @@ fun ContinueWatchingCard(
 fun BadgePill(
     text: String,
     containerColor: Color,
-    contentColor: Color = Color.White
+    contentColor: Color = Color.White,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = containerColor
+        color = containerColor,
+        modifier = modifier
     ) {
         Text(
             text = text,

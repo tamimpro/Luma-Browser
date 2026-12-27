@@ -61,4 +61,29 @@ interface WatchMovieDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCachedDomain(entity: MovieDomainCacheEntity)
+
+    @Query("SELECT * FROM watch_offline_videos ORDER BY updatedAt DESC")
+    fun observeOfflineVideos(): Flow<List<MovieOfflineVideoEntity>>
+
+    @Query("SELECT * FROM watch_offline_videos WHERE itemId = :itemId ORDER BY seasonNumber ASC, episodeNumber ASC")
+    fun observeOfflineVideosForItem(itemId: String): Flow<List<MovieOfflineVideoEntity>>
+
+    @Query("SELECT * FROM watch_offline_videos WHERE offlineKey = :offlineKey LIMIT 1")
+    suspend fun findOfflineVideo(offlineKey: String): MovieOfflineVideoEntity?
+
+    @Query("SELECT * FROM watch_offline_videos")
+    suspend fun listAllOfflineVideos(): List<MovieOfflineVideoEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOfflineVideo(entity: MovieOfflineVideoEntity)
+
+    @Query("DELETE FROM watch_offline_videos WHERE offlineKey = :offlineKey")
+    suspend fun deleteOfflineVideo(offlineKey: String)
+
+    @Query("DELETE FROM watch_offline_videos WHERE itemId = :itemId")
+    suspend fun deleteOfflineVideosForItem(itemId: String)
+
+    @Query("DELETE FROM watch_offline_videos")
+    suspend fun clearAllOfflineVideos()
 }
+

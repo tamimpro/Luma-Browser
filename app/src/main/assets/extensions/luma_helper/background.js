@@ -145,7 +145,7 @@ const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googl
 const YOUTUBE_AD_HOST_RE = /(?:^|\.)(?:ads|ad)\.youtube\.com$/i;
 const YOUTUBE_AD_PATH_RE = /(\/pagead\/|\/api\/stats\/ads|\/youtubei\/v1\/player\/ad_break|\/ptracking|\/pcs\/activeview|\/get_midroll_info|[?&](?:adformat|oad|ad_type|ad_break)=)/i;
 const YOUTUBE_SHORTS_CONTENT_PATH_RE = /^\/(?:shorts(?:\/|$)|youtubei\/v1\/reel\/|youtubei\/v1\/comment\/)/i;
-const YOUTUBE_MUSIC_PLAYER_API_RE = /^(?:\/youtubei\/v1\/(?:next|browse|player|guide)(?:$|[/?#])|\/youtubei\/v1\/(?:music|comment)\/)/i;
+const YOUTUBE_MUSIC_PLAYER_API_RE = /^(?:\/youtubei\/v1\/(?:next|browse|player|guide|get_queue|updated_metadata|feedback)(?:$|[/?#])|\/youtubei\/v1\/(?:music|comment|like|playlist|account)\/)/i;
 const GOOGLE_ALLOWLIST = new Set(["www.google.com", "accounts.google.com", "www.gstatic.com"]);
 const PROTECTED_AUTH_PAY_CAPTCHA_DOMAINS = new Set([
   "accounts.google.com", "myaccount.google.com", "login.microsoftonline.com", "login.live.com",
@@ -817,6 +817,11 @@ try {
         action: "apply_standalone_mode",
         active: !!msg.active,
         host: h
+      });
+    } else if (msg.action === "apply_ytm_native_mini") {
+      sendToActiveTabs({
+        action: "apply_ytm_native_mini",
+        active: !!msg.active
       });
     } else if (msg.action === "close_player_overlay") {
       sendToActiveTabs({ action: "close_player_overlay" });

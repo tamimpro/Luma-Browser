@@ -615,15 +615,29 @@ class TabSessionManager(
 
     fun mediaNextTrack(tabId: String) {
         SafeUtils.safeRun("TabSessionManager") {
+            val tabUrl = callbacks.currentTab(tabId)?.url.orEmpty()
+                .ifBlank { MediaPlaybackBridge.mediaInfo.value.pageUrl }
+            val session = mediaSessions[tabId]
+            if (com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(tabUrl) && session != null) {
+                session.nextTrack()
+                return@safeRun
+            }
             val sent = GeckoEngineManager.sendVideoCommand("next_track")
-            if (!sent) mediaSessions[tabId]?.nextTrack()
+            if (!sent) session?.nextTrack()
         }
     }
 
     fun mediaPreviousTrack(tabId: String) {
         SafeUtils.safeRun("TabSessionManager") {
+            val tabUrl = callbacks.currentTab(tabId)?.url.orEmpty()
+                .ifBlank { MediaPlaybackBridge.mediaInfo.value.pageUrl }
+            val session = mediaSessions[tabId]
+            if (com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(tabUrl) && session != null) {
+                session.previousTrack()
+                return@safeRun
+            }
             val sent = GeckoEngineManager.sendVideoCommand("prev_track")
-            if (!sent) mediaSessions[tabId]?.previousTrack()
+            if (!sent) session?.previousTrack()
         }
     }
 

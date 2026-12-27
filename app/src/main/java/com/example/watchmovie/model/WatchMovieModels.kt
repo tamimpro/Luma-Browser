@@ -114,6 +114,8 @@ enum class WatchCategory(
 enum class StreamKind {
     /** Direct HTTPS media stream playable natively in ExoPlayer (.mp4, .m3u8, .mpd, .webm, .mkv). */
     DIRECT_PLAYABLE,
+    /** App-private offline video file saved via Watch Movie Offline Downloads. */
+    LOCAL_FILE,
     /** External host or countdown/embed page that must be resolved or opened in the browser. */
     WEB_HOST_PAGE
 }
@@ -257,7 +259,8 @@ data class WatchPlaybackRequest(
     val startPositionMs: Long = 0L,
     val skipSegments: List<WatchSkipSegment> = emptyList(),
     val allSeasons: List<WatchSeason> = emptyList(),
-    val fallbackStreams: List<WatchStreamSource> = emptyList()
+    val fallbackStreams: List<WatchStreamSource> = emptyList(),
+    val isOfflineLocal: Boolean = false
 ) {
     val progressKey: String
         get() = if (episode != null) {

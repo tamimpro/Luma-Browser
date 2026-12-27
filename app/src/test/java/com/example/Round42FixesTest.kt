@@ -24,16 +24,16 @@ class Round42FixesTest {
 
     @Test
     fun versionAndFilterListUserAgentAreBumpedTo1239() {
-        assertEquals(43, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.40", BuildConfig.VERSION_NAME)
+        assertEquals(44, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.41", BuildConfig.VERSION_NAME)
         val gradle = File("build.gradle.kts").takeIf { it.exists() }
             ?: File("app/build.gradle.kts")
         val text = gradle.readText()
-        assertTrue(text.contains("versionCode = 43"))
-        assertTrue(text.contains("""versionName = "1.2.40""""))
+        assertTrue(text.contains("versionCode = 44"))
+        assertTrue(text.contains("""versionName = "1.2.41""""))
         val flm = File("src/main/java/com/example/data/FilterListManager.kt").takeIf { it.exists() }
             ?: File("app/src/main/java/com/example/data/FilterListManager.kt")
-        assertTrue(flm.readText().contains("LumaBrowser/1.2.40"))
+        assertTrue(flm.readText().contains("LumaBrowser/1.2.41"))
     }
 
     @Test

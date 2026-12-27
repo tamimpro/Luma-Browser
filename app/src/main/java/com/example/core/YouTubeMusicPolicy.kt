@@ -26,7 +26,7 @@ object YouTubeMusicPolicy {
     const val AV_SWITCH_TRANSITION_MS = 3_500L
 
     private val protectedApiPathRegex = Regex(
-        """^(?:/youtubei/v1/(?:next|browse|player|guide)(?:$|[/?#])|/youtubei/v1/(?:music|comment)/)""",
+        """^(?:/youtubei/v1/(?:next|browse|player|guide|get_queue|updated_metadata|feedback)(?:$|[/?#])|/youtubei/v1/(?:music|comment|like|playlist|account)/)""",
         RegexOption.IGNORE_CASE
     )
     private val adPathOrQueryRegex = Regex(

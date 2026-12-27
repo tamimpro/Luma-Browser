@@ -1794,6 +1794,14 @@ private fun LumaBrowserRoot(
                             isFullscreenVideo = fullscreenState.isFullscreen,
                             isOfflineLocalOwner = activeMediaInfo.isOfflineLocalOwner
                         )
+                        val isYtmActiveTab = com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(
+                            activeTab?.url.orEmpty()
+                        )
+                        LaunchedEffect(isYtmActiveTab, showNativeMiniPlayer) {
+                            com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(
+                                isYtmActiveTab && showNativeMiniPlayer
+                            )
+                        }
                         if (showNativeMiniPlayer) {
                             com.example.ui.components.YouTubeMusicMiniPlayerBar(
                                 mediaInfo = activeMediaInfo,

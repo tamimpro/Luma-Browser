@@ -467,16 +467,18 @@ class WatchMovieTest {
         }
 
         val dbSource = File(projectRoot, "app/src/main/java/com/example/data/LumaDatabase.kt").readText()
-        assertTrue(dbSource.contains("version = 6"))
+        assertTrue(dbSource.contains("version = 7"))
         assertTrue(dbSource.contains("MIGRATION_5_6"))
+        assertTrue(dbSource.contains("MIGRATION_6_7"))
         assertTrue(dbSource.contains("watch_my_list"))
         assertTrue(dbSource.contains("watch_progress"))
         assertTrue(dbSource.contains("watch_history"))
         assertTrue(dbSource.contains("watch_domain_cache"))
+        assertTrue(dbSource.contains("watch_offline_videos"))
 
         val gradle = File(projectRoot, "app/build.gradle.kts").readText()
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 43"))
-        assertTrue(gradle.contains("""versionName = "1.2.40""""))
+        assertTrue(gradle.contains("versionCode = 44"))
+        assertTrue(gradle.contains("""versionName = "1.2.41""""))
     }
 }

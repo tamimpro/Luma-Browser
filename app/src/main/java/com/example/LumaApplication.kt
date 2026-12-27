@@ -97,9 +97,16 @@ class LumaApplication : Application(), ImageLoaderFactory {
         settingsStore = SettingsStore(this)
         val db = LumaDatabase.getInstance(this)
         repository = BrowserRepository(db, settingsStore)
+        val watchPrefs = WatchMoviePreferences(this)
+        val watchOfflineManager = com.example.watchmovie.data.WatchMovieOfflineManager(
+            context = this,
+            dao = db.watchMovieDao(),
+            preferences = watchPrefs
+        )
         watchMovieRepository = WatchMovieRepository(
             dao = db.watchMovieDao(),
-            preferences = WatchMoviePreferences(this)
+            preferences = watchPrefs,
+            offlineManager = watchOfflineManager
         )
         // Load cached/starter adblock rules asynchronously off the main thread (never blocks first paint).
         com.example.data.FilterListManager.setOnSnapshotUpdatedListener { snapshot ->

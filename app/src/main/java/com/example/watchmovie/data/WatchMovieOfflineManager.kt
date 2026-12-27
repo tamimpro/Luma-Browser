@@ -1,0 +1,752 @@
+package com.example.watchmovie.data
+
+import android.content.Context
+import android.os.StatFs
+import com.example.watchmovie.model.WatchEpisode
+import com.example.watchmovie.model.WatchMediaItem
+import com.example.watchmovie.model.WatchMediaType
+import com.example.watchmovie.model.WatchSeason
+import com.example.watchmovie.model.WatchStreamSource
+import com.example.watchmovie.source.SafeUrlValidator
+import com.example.watchmovie.source.StreamLinkResolver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+class WatchMovieOfflineManager(
+    context: Context,
+    private val dao: WatchMovieDao,
+    private val preferences: WatchMoviePreferences
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val offlineRootDir: File = File(appContext.filesDir, WatchOfflinePolicy.OFFLINE_DIR_NAME).apply { mkdirs() }
+    private val thumbsDir: File = File(offlineRootDir, WatchOfflinePolicy.THUMBS_DIR_NAME).apply { mkdirs() }
+
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val pauseFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+
+    private val _liveProgress = MutableStateFlow<Map<String, WatchOfflineLiveProgress>>(emptyMap())
+    val liveProgress: StateFlow<Map<String, WatchOfflineLiveProgress>> = _liveProgress.asStateFlow()
+
+    init {
+        scope.launch {
+            reconcileStaleDownloads()
+        }
+    }
+
+    private suspend fun reconcileStaleDownloads() {
+        val all = runCatching { dao.listAllOfflineVideos() }.getOrDefault(emptyList())
+        val now = System.currentTimeMillis()
+        for (entry in all) {
+            if (entry.status == WatchOfflineStatus.DOWNLOADING || entry.status == WatchOfflineStatus.QUEUED) {
+                dao.upsertOfflineVideo(
+                    entry.copy(
+                        status = WatchOfflineStatus.PAUSED,
+                        updatedAt = now
+                    )
+                )
+            } else if (entry.status == WatchOfflineStatus.COMPLETED && !isPlayableLocalFile(entry)) {
+                dao.upsertOfflineVideo(
+                    entry.copy(
+                        status = WatchOfflineStatus.FAILED,
+                        errorMessage = "Offline file missing. Tap retry to download again.",
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+        pumpQueue()
+    }
+
+    fun isPlayableLocalFile(entity: MovieOfflineVideoEntity): Boolean =
+        entity.status == WatchOfflineStatus.COMPLETED &&
+            WatchOfflinePolicy.isSafeOfflineFile(entity.localFilePath, offlineRootDir)
+
+    fun computeStorageSummary(videos: List<MovieOfflineVideoEntity>): WatchOfflineStorageSummary {
+        val usedBytes = videos.sumOf { entry ->
+            when {
+                entry.status == WatchOfflineStatus.COMPLETED && entry.fileSizeBytes > 0L -> entry.fileSizeBytes
+                entry.downloadedBytes > 0L -> entry.downloadedBytes
+                else -> 0L
+            }
+        }
+        val availableBytes = runCatching {
+            val stat = StatFs(offlineRootDir.absolutePath)
+            stat.availableBlocksLong * stat.blockSizeLong
+        }.getOrDefault(0L)
+        return WatchOfflineStorageSummary(
+            usedBytes = usedBytes,
+            availableBytes = availableBytes,
+            completedMovies = videos.count { it.status == WatchOfflineStatus.COMPLETED && it.mediaType != WatchMediaType.SERIES.id && it.episodeNumber <= 0 },
+            completedEpisodes = videos.count { it.status == WatchOfflineStatus.COMPLETED && (it.mediaType == WatchMediaType.SERIES.id || it.episodeNumber > 0) },
+            activeCount = videos.count { it.status == WatchOfflineStatus.DOWNLOADING || it.status == WatchOfflineStatus.QUEUED },
+            pausedCount = videos.count { it.status == WatchOfflineStatus.PAUSED },
+            failedCount = videos.count { it.status == WatchOfflineStatus.FAILED }
+        )
+    }
+
+    suspend fun enqueueMovie(
+        item: WatchMediaItem,
+        stream: WatchStreamSource,
+        durationMs: Long = 0L
+    ): Result<String> {
+        if (!SafeUrlValidator.isSafeHttpsUrl(stream.url)) {
+            return Result.failure(IllegalArgumentException("Only secure HTTPS streams can be saved offline."))
+        }
+        val key = WatchOfflinePolicy.buildOfflineKey(item.id)
+        val existing = dao.findOfflineVideo(key)
+        if (existing != null && isPlayableLocalFile(existing)) {
+            return Result.success(key)
+        }
+        val now = System.currentTimeMillis()
+        val ext = WatchOfflinePolicy.inferVideoExtension(stream.url, stream.formatHint)
+        val targetFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.$ext")
+        val mergedHeaders = WatchOfflinePolicy.serializeHeaders(
+            buildMap {
+                putAll(stream.headers)
+                if (!containsKey("Referer") && !containsKey("referer") && SafeUrlValidator.isSafeHttpsUrl(item.detailUrl)) {
+                    put("Referer", item.detailUrl)
+                }
+            }
+        )
+        val entity = MovieOfflineVideoEntity(
+            offlineKey = key,
+            itemId = item.id,
+            title = item.title,
+            mediaType = item.mediaType.id,
+            posterUrl = item.posterUrl,
+            thumbnailUrl = item.backdropUrl.ifBlank { item.posterUrl },
+            localThumbPath = existing?.localThumbPath.orEmpty(),
+            detailUrl = item.detailUrl,
+            sourceHost = item.sourceHost,
+            language = item.language,
+            year = item.year,
+            quality = stream.qualityLabel.ifBlank { item.quality },
+            rating = item.rating,
+            ottPlatform = item.ottPlatform,
+            remoteUrl = stream.url,
+            formatHint = stream.formatHint,
+            headersJson = mergedHeaders,
+            localFilePath = targetFile.absolutePath,
+            status = WatchOfflineStatus.QUEUED,
+            errorMessage = "",
+            durationMs = durationMs.coerceAtLeast(0L),
+            addedAt = existing?.addedAt ?: now,
+            updatedAt = now
+        )
+        dao.upsertOfflineVideo(entity)
+        pauseFlags[key]?.set(false)
+        cancelFlags[key]?.set(false)
+        pumpQueue()
+        return Result.success(key)
+    }
+
+    suspend fun enqueueEpisode(
+        item: WatchMediaItem,
+        season: WatchSeason,
+        episode: WatchEpisode,
+        stream: WatchStreamSource
+    ): Result<String> {
+        if (!SafeUrlValidator.isSafeHttpsUrl(stream.url)) {
+            return Result.failure(IllegalArgumentException("Only secure HTTPS streams can be saved offline."))
+        }
+        val key = WatchOfflinePolicy.buildOfflineKey(item.id, episode.seasonNumber, episode.episodeNumber)
+        val existing = dao.findOfflineVideo(key)
+        if (existing != null && isPlayableLocalFile(existing)) {
+            return Result.success(key)
+        }
+        val now = System.currentTimeMillis()
+        val ext = WatchOfflinePolicy.inferVideoExtension(stream.url, stream.formatHint)
+        val targetFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.$ext")
+        val mergedHeaders = WatchOfflinePolicy.serializeHeaders(
+            buildMap {
+                putAll(stream.headers)
+                val ref = episode.episodeUrl.ifBlank { item.detailUrl }
+                if (!containsKey("Referer") && !containsKey("referer") && SafeUrlValidator.isSafeHttpsUrl(ref)) {
+                    put("Referer", ref)
+                }
+            }
+        )
+        val entity = MovieOfflineVideoEntity(
+            offlineKey = key,
+            itemId = item.id,
+            title = item.title,
+            episodeTitle = episode.title.ifBlank { "${season.title} Episode ${episode.episodeNumber}" },
+            seasonNumber = episode.seasonNumber,
+            episodeNumber = episode.episodeNumber,
+            mediaType = WatchMediaType.SERIES.id,
+            posterUrl = item.posterUrl,
+            thumbnailUrl = episode.thumbnailUrl.ifBlank { item.backdropUrl.ifBlank { item.posterUrl } },
+            localThumbPath = existing?.localThumbPath.orEmpty(),
+            detailUrl = item.detailUrl,
+            sourceHost = item.sourceHost,
+            language = item.language,
+            year = item.year,
+            quality = stream.qualityLabel.ifBlank { item.quality },
+            rating = item.rating,
+            ottPlatform = item.ottPlatform,
+            remoteUrl = stream.url,
+            formatHint = stream.formatHint,
+            headersJson = mergedHeaders,
+            localFilePath = targetFile.absolutePath,
+            status = WatchOfflineStatus.QUEUED,
+            errorMessage = "",
+            durationMs = episode.durationMs.coerceAtLeast(0L),
+            addedAt = existing?.addedAt ?: now,
+            updatedAt = now
+        )
+        dao.upsertOfflineVideo(entity)
+        pauseFlags[key]?.set(false)
+        cancelFlags[key]?.set(false)
+        pumpQueue()
+        return Result.success(key)
+    }
+
+    fun pause(offlineKey: String) {
+        pauseFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(true)
+        scope.launch {
+            val cur = dao.findOfflineVideo(offlineKey) ?: return@launch
+            if (cur.status == WatchOfflineStatus.DOWNLOADING || cur.status == WatchOfflineStatus.QUEUED) {
+                dao.upsertOfflineVideo(
+                    cur.copy(status = WatchOfflineStatus.PAUSED, updatedAt = System.currentTimeMillis())
+                )
+                clearLiveStats(offlineKey)
+            }
+            activeJobs[offlineKey]?.cancel()
+            activeJobs.remove(offlineKey)
+            pumpQueue()
+        }
+    }
+
+    fun pauseAll() {
+        scope.launch {
+            val all = dao.listAllOfflineVideos()
+            val now = System.currentTimeMillis()
+            for (item in all) {
+                if (item.status == WatchOfflineStatus.DOWNLOADING || item.status == WatchOfflineStatus.QUEUED) {
+                    pauseFlags.computeIfAbsent(item.offlineKey) { AtomicBoolean(false) }.set(true)
+                    dao.upsertOfflineVideo(item.copy(status = WatchOfflineStatus.PAUSED, updatedAt = now))
+                    activeJobs[item.offlineKey]?.cancel()
+                    activeJobs.remove(item.offlineKey)
+                    clearLiveStats(item.offlineKey)
+                }
+            }
+        }
+    }
+
+    fun resume(offlineKey: String) {
+        pauseFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(false)
+        cancelFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(false)
+        scope.launch {
+            val cur = dao.findOfflineVideo(offlineKey) ?: return@launch
+            if (cur.status == WatchOfflineStatus.PAUSED || cur.status == WatchOfflineStatus.FAILED) {
+                dao.upsertOfflineVideo(
+                    cur.copy(
+                        status = WatchOfflineStatus.QUEUED,
+                        errorMessage = "",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                pumpQueue()
+            }
+        }
+    }
+
+    fun resumeAll() {
+        scope.launch {
+            val all = dao.listAllOfflineVideos()
+            val now = System.currentTimeMillis()
+            for (item in all) {
+                if (item.status == WatchOfflineStatus.PAUSED || item.status == WatchOfflineStatus.FAILED) {
+                    pauseFlags.computeIfAbsent(item.offlineKey) { AtomicBoolean(false) }.set(false)
+                    cancelFlags.computeIfAbsent(item.offlineKey) { AtomicBoolean(false) }.set(false)
+                    dao.upsertOfflineVideo(
+                        item.copy(status = WatchOfflineStatus.QUEUED, errorMessage = "", updatedAt = now)
+                    )
+                }
+            }
+            pumpQueue()
+        }
+    }
+
+    fun retry(offlineKey: String) {
+        scope.launch {
+            val cur = dao.findOfflineVideo(offlineKey) ?: return@launch
+            if (cur.status == WatchOfflineStatus.FAILED && cur.localFilePath.isNotBlank()) {
+                val finalFile = File(cur.localFilePath)
+                if (!finalFile.exists()) {
+                    // Preserve .part file when possible for seamless Range resume; reset if corrupted.
+                    if (cur.downloadedBytes < 0L) {
+                        File("${cur.localFilePath}.part").delete()
+                    }
+                }
+            }
+            pauseFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(false)
+            cancelFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(false)
+            dao.upsertOfflineVideo(
+                cur.copy(
+                    status = WatchOfflineStatus.QUEUED,
+                    errorMessage = "",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            pumpQueue()
+        }
+    }
+
+    fun cancelAndDelete(offlineKey: String) {
+        cancelFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(true)
+        pauseFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(false)
+        activeJobs.remove(offlineKey)?.cancel()
+        clearLiveStats(offlineKey)
+        scope.launch {
+            val cur = dao.findOfflineVideo(offlineKey)
+            if (cur != null) {
+                deleteFilesForEntity(cur)
+                dao.deleteOfflineVideo(offlineKey)
+            }
+            pumpQueue()
+        }
+    }
+
+    fun deleteSeries(itemId: String) {
+        scope.launch {
+            val all = dao.listAllOfflineVideos().filter { it.itemId == itemId }
+            for (entry in all) {
+                cancelFlags.computeIfAbsent(entry.offlineKey) { AtomicBoolean(false) }.set(true)
+                activeJobs.remove(entry.offlineKey)?.cancel()
+                clearLiveStats(entry.offlineKey)
+                deleteFilesForEntity(entry)
+            }
+            dao.deleteOfflineVideosForItem(itemId)
+            pumpQueue()
+        }
+    }
+
+    fun clearAll() {
+        scope.launch {
+            val all = dao.listAllOfflineVideos()
+            for (entry in all) {
+                cancelFlags.computeIfAbsent(entry.offlineKey) { AtomicBoolean(false) }.set(true)
+                activeJobs.remove(entry.offlineKey)?.cancel()
+                clearLiveStats(entry.offlineKey)
+                deleteFilesForEntity(entry)
+            }
+            dao.clearAllOfflineVideos()
+        }
+    }
+
+    private fun deleteFilesForEntity(entity: MovieOfflineVideoEntity) {
+        runCatching {
+            if (entity.localFilePath.isNotBlank()) {
+                File(entity.localFilePath).delete()
+                File("${entity.localFilePath}.part").delete()
+            }
+            if (entity.localThumbPath.isNotBlank()) {
+                File(entity.localThumbPath).delete()
+            }
+        }
+    }
+
+    private fun pumpQueue() {
+        scope.launch {
+            val runningCount = activeJobs.entries.count { it.value.isActive }
+            val slots = (WatchOfflinePolicy.MAX_CONCURRENT_DOWNLOADS - runningCount).coerceAtLeast(0)
+            if (slots <= 0) return@launch
+            val queued = dao.listAllOfflineVideos()
+                .filter { it.status == WatchOfflineStatus.QUEUED && !activeJobs.containsKey(it.offlineKey) }
+                .sortedBy { it.addedAt }
+                .take(slots)
+            for (item in queued) {
+                startDownloadJob(item)
+            }
+        }
+    }
+
+    private fun startDownloadJob(initial: MovieOfflineVideoEntity) {
+        val key = initial.offlineKey
+        if (activeJobs[key]?.isActive == true) return
+        val pauseFlag = pauseFlags.computeIfAbsent(key) { AtomicBoolean(false) }
+        val cancelFlag = cancelFlags.computeIfAbsent(key) { AtomicBoolean(false) }
+        val job = scope.launch {
+            try {
+                val thumbPath = if (initial.localThumbPath.isBlank()) {
+                    downloadThumbnailIfAvailable(initial)
+                } else {
+                    initial.localThumbPath
+                }
+                var working = initial.copy(
+                    status = WatchOfflineStatus.DOWNLOADING,
+                    localThumbPath = thumbPath,
+                    errorMessage = "",
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.upsertOfflineVideo(working)
+
+                val headers = WatchOfflinePolicy.deserializeHeaders(working.headersJson)
+                if (WatchOfflinePolicy.isHlsUrl(working.remoteUrl, working.formatHint)) {
+                    runHlsDownload(working, headers, pauseFlag, cancelFlag)
+                } else {
+                    runProgressiveDownload(working, headers, pauseFlag, cancelFlag)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                if (cancelFlag.get()) return@launch
+                if (pauseFlag.get()) {
+                    dao.findOfflineVideo(key)?.let { cur ->
+                        dao.upsertOfflineVideo(cur.copy(status = WatchOfflineStatus.PAUSED, updatedAt = System.currentTimeMillis()))
+                    }
+                    return@launch
+                }
+                dao.findOfflineVideo(key)?.let { cur ->
+                    dao.upsertOfflineVideo(
+                        cur.copy(
+                            status = WatchOfflineStatus.FAILED,
+                            errorMessage = err.message?.take(140) ?: "Download failed. Tap retry.",
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            } finally {
+                clearLiveStats(key)
+                activeJobs.remove(key)
+                pumpQueue()
+            }
+        }
+        activeJobs[key] = job
+    }
+
+    private suspend fun runProgressiveDownload(
+        initial: MovieOfflineVideoEntity,
+        headers: Map<String, String>,
+        pauseFlag: AtomicBoolean,
+        cancelFlag: AtomicBoolean
+    ) {
+        val key = initial.offlineKey
+        val finalFile = File(initial.localFilePath)
+        val partFile = File("${initial.localFilePath}.part")
+        var downloaded = if (partFile.exists()) partFile.length() else 0L
+
+        val conn = openHttpConnection(initial.remoteUrl, headers, rangeStartBytes = downloaded)
+        try {
+            val code = conn.responseCode
+            if (code == 416 && downloaded > 0L) {
+                // Server reports range already complete.
+                partFile.renameTo(finalFile)
+                dao.upsertOfflineVideo(
+                    initial.copy(
+                        localFilePath = finalFile.absolutePath,
+                        fileSizeBytes = finalFile.length(),
+                        downloadedBytes = finalFile.length(),
+                        totalBytes = finalFile.length(),
+                        status = WatchOfflineStatus.COMPLETED,
+                        errorMessage = "",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                return
+            }
+            if (code !in 200..299) {
+                throw IllegalStateException("Server returned HTTP $code")
+            }
+            val append = code == HttpURLConnection.HTTP_PARTIAL && downloaded > 0L
+            if (!append) {
+                downloaded = 0L
+            }
+            val contentLength = conn.contentLengthLong
+            val totalBytes = when {
+                append && contentLength > 0L -> downloaded + contentLength
+                !append && contentLength > 0L -> contentLength
+                else -> initial.totalBytes
+            }
+            val mime = conn.contentType.orEmpty().lowercase()
+            if (mime.contains("text/html")) {
+                throw IllegalStateException("Stream link expired. Open the title and try saving again.")
+            }
+
+            val startTs = System.currentTimeMillis()
+            val startBytes = downloaded
+            var lastPublishTs = 0L
+            val buffer = ByteArray(32 * 1024)
+
+            FileOutputStream(partFile, append).use { out ->
+                conn.inputStream.use { input ->
+                    while (true) {
+                        if (cancelFlag.get()) {
+                            partFile.delete()
+                            return
+                        }
+                        if (pauseFlag.get() || !kotlin.coroutines.coroutineContext.isActive) {
+                            dao.upsertOfflineVideo(
+                                initial.copy(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = totalBytes,
+                                    status = WatchOfflineStatus.PAUSED,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            )
+                            return
+                        }
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        downloaded += read
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastPublishTs >= 250L && !pauseFlag.get() && !cancelFlag.get()) {
+                            lastPublishTs = now
+                            val elapsedSec = ((now - startTs).coerceAtLeast(1L)) / 1000.0
+                            val speed = ((downloaded - startBytes) / elapsedSec).toLong().coerceAtLeast(0L)
+                            val eta = if (totalBytes > downloaded && speed > 0L) (totalBytes - downloaded) / speed else -1L
+                            updateLiveStats(key, speed, eta)
+                            if (!pauseFlag.get() && !cancelFlag.get()) {
+                                dao.upsertOfflineVideo(
+                                    initial.copy(
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        status = WatchOfflineStatus.DOWNLOADING,
+                                        updatedAt = now
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            val finalSize = finalFile.length()
+            dao.upsertOfflineVideo(
+                initial.copy(
+                    localFilePath = finalFile.absolutePath,
+                    fileSizeBytes = finalSize,
+                    downloadedBytes = finalSize,
+                    totalBytes = finalSize,
+                    status = WatchOfflineStatus.COMPLETED,
+                    errorMessage = "",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun runHlsDownload(
+        initial: MovieOfflineVideoEntity,
+        headers: Map<String, String>,
+        pauseFlag: AtomicBoolean,
+        cancelFlag: AtomicBoolean
+    ) {
+        val key = initial.offlineKey
+        val preferredHeight = preferences.state.value.preferredQualityHeight
+        var playlistUrl = initial.remoteUrl
+        var qualityLabel = initial.quality
+
+        var parseResult: HlsPlaylistParseResult
+        var hops = 0
+        while (true) {
+            if (hops++ > 3) throw IllegalStateException("Too many playlist redirects.")
+            val body = fetchText(playlistUrl, headers)
+            parseResult = WatchOfflinePolicy.parseHlsPlaylist(playlistUrl, body, preferredHeight)
+            if (parseResult is HlsPlaylistParseResult.MasterPlaylist) {
+                playlistUrl = parseResult.bestVariantUrl
+                if (parseResult.qualityLabel.isNotBlank()) qualityLabel = parseResult.qualityLabel
+            } else {
+                break
+            }
+        }
+        when (parseResult) {
+            is HlsPlaylistParseResult.Unsupported -> throw IllegalStateException(parseResult.reason)
+            is HlsPlaylistParseResult.MasterPlaylist -> throw IllegalStateException("Could not resolve media playlist.")
+            is HlsPlaylistParseResult.MediaPlaylist -> {
+                val segments = parseResult.segmentUrls
+                val finalFile = File(initial.localFilePath.replace(Regex("\\.[a-z0-9]+$"), ".ts"))
+                val partFile = File("${finalFile.absolutePath}.part")
+                val resumeIdx = if (partFile.exists() && initial.downloadedSegments in 1 until segments.size && initial.totalSegments == segments.size) {
+                    initial.downloadedSegments
+                } else {
+                    if (partFile.exists()) partFile.delete()
+                    0
+                }
+                var downloadedBytes = if (partFile.exists()) partFile.length() else 0L
+                val startTs = System.currentTimeMillis()
+                val startBytes = downloadedBytes
+                val buffer = ByteArray(16 * 1024)
+
+                FileOutputStream(partFile, resumeIdx > 0).use { out ->
+                    for (idx in resumeIdx until segments.size) {
+                        if (cancelFlag.get()) {
+                            partFile.delete()
+                            return
+                        }
+                        if (pauseFlag.get() || !kotlin.coroutines.coroutineContext.isActive) {
+                            dao.upsertOfflineVideo(
+                                initial.copy(
+                                    localFilePath = finalFile.absolutePath,
+                                    quality = qualityLabel,
+                                    downloadedBytes = downloadedBytes,
+                                    downloadedSegments = idx,
+                                    totalSegments = segments.size,
+                                    status = WatchOfflineStatus.PAUSED,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            )
+                            return
+                        }
+                        val segConn = openHttpConnection(segments[idx], headers, rangeStartBytes = 0L)
+                        try {
+                            if (segConn.responseCode !in 200..299) {
+                                throw IllegalStateException("Segment ${idx + 1} failed (HTTP ${segConn.responseCode})")
+                            }
+                            segConn.inputStream.use { input ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    out.write(buffer, 0, read)
+                                    downloadedBytes += read
+                                }
+                            }
+                        } finally {
+                            segConn.disconnect()
+                        }
+
+                        if (!pauseFlag.get() && !cancelFlag.get()) {
+                            val completedSegs = idx + 1
+                            val now = System.currentTimeMillis()
+                            val elapsedSec = ((now - startTs).coerceAtLeast(1L)) / 1000.0
+                            val speed = ((downloadedBytes - startBytes) / elapsedSec).toLong().coerceAtLeast(0L)
+                            val avgSegBytes = if (completedSegs > 0) downloadedBytes / completedSegs else 0L
+                            val estTotal = avgSegBytes * segments.size
+                            val eta = if (estTotal > downloadedBytes && speed > 0L) (estTotal - downloadedBytes) / speed else -1L
+                            updateLiveStats(key, speed, eta)
+                            if (!pauseFlag.get() && !cancelFlag.get()) {
+                                dao.upsertOfflineVideo(
+                                    initial.copy(
+                                        localFilePath = finalFile.absolutePath,
+                                        quality = qualityLabel,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = estTotal,
+                                        downloadedSegments = completedSegs,
+                                        totalSegments = segments.size,
+                                        status = WatchOfflineStatus.DOWNLOADING,
+                                        updatedAt = now
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
+                val finalSize = finalFile.length()
+                dao.upsertOfflineVideo(
+                    initial.copy(
+                        localFilePath = finalFile.absolutePath,
+                        quality = qualityLabel,
+                        fileSizeBytes = finalSize,
+                        downloadedBytes = finalSize,
+                        totalBytes = finalSize,
+                        downloadedSegments = segments.size,
+                        totalSegments = segments.size,
+                        status = WatchOfflineStatus.COMPLETED,
+                        errorMessage = "",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    private fun downloadThumbnailIfAvailable(entity: MovieOfflineVideoEntity): String {
+        val url = entity.thumbnailUrl.ifBlank { entity.posterUrl }
+        if (!SafeUrlValidator.isSafeHttpsUrl(url)) return ""
+        return runCatching {
+            val file = File(thumbsDir, "${WatchOfflinePolicy.buildSafeFileStem(entity.offlineKey)}.jpg")
+            if (file.exists() && file.length() > 0L) return@runCatching file.absolutePath
+            val conn = openHttpConnection(url, emptyMap(), 0L)
+            try {
+                if (conn.responseCode in 200..299) {
+                    conn.inputStream.use { input ->
+                        FileOutputStream(file).use { out ->
+                            input.copyTo(out)
+                        }
+                    }
+                    if (file.length() > 0L) file.absolutePath else ""
+                } else {
+                    ""
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault("")
+    }
+
+    private fun openHttpConnection(
+        rawUrl: String,
+        headers: Map<String, String>,
+        rangeStartBytes: Long
+    ): HttpURLConnection {
+        val conn = URL(rawUrl).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 25_000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("User-Agent", StreamLinkResolver.USER_AGENT)
+        headers.forEach { (k, v) ->
+            if (!k.equals("user-agent", ignoreCase = true)) {
+                conn.setRequestProperty(k, v)
+            }
+        }
+        if (rangeStartBytes > 0L) {
+            conn.setRequestProperty("Range", "bytes=$rangeStartBytes-")
+        }
+        return conn
+    }
+
+    private fun fetchText(rawUrl: String, headers: Map<String, String>): String {
+        val conn = openHttpConnection(rawUrl, headers, 0L)
+        try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("Playlist HTTP ${conn.responseCode}")
+            }
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun updateLiveStats(key: String, speedBytesPerSec: Long, etaSeconds: Long) {
+        _liveProgress.update { current ->
+            current + (key to WatchOfflineLiveProgress(speedBytesPerSec = speedBytesPerSec, etaSeconds = etaSeconds))
+        }
+    }
+
+    private fun clearLiveStats(key: String) {
+        _liveProgress.update { current -> current - key }
+    }
+}

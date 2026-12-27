@@ -28,15 +28,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.runtime.getValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,6 +71,11 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.example.watchmovie.data.MovieHistoryEntity
 import com.example.watchmovie.data.MovieMyListEntity
+import com.example.watchmovie.data.MovieOfflineVideoEntity
+import com.example.watchmovie.data.MovieProgressEntity
+import com.example.watchmovie.data.WatchOfflineLiveProgress
+import com.example.watchmovie.data.WatchOfflineStatus
+import com.example.watchmovie.data.WatchOfflineStorageSummary
 import com.example.watchmovie.data.toMediaItem
 import com.example.watchmovie.model.WatchLanguageUtils
 import com.example.watchmovie.model.WatchMediaItem
@@ -280,8 +293,30 @@ fun WatchMovieSearchScreen(
 @Composable
 fun WatchMovieMyListScreen(
     myList: List<MovieMyListEntity>,
-    onOpenDetail: (WatchMediaItem) -> Unit
+    selectedSubTab: WatchMyListSubTab = WatchMyListSubTab.SAVED,
+    offlineVideos: List<MovieOfflineVideoEntity> = emptyList(),
+    offlineLiveProgress: Map<String, WatchOfflineLiveProgress> = emptyMap(),
+    offlineStorageSummary: WatchOfflineStorageSummary = WatchOfflineStorageSummary(),
+    progressMap: Map<String, MovieProgressEntity> = emptyMap(),
+    onSelectSubTab: (WatchMyListSubTab) -> Unit = {},
+    onOpenDetail: (WatchMediaItem) -> Unit,
+    onPlayOffline: (MovieOfflineVideoEntity) -> Unit = {},
+    onPauseOffline: (String) -> Unit = {},
+    onResumeOffline: (String) -> Unit = {},
+    onRetryOffline: (String) -> Unit = {},
+    onDeleteOffline: (String) -> Unit = {},
+    onDeleteOfflineSeries: (String) -> Unit = {},
+    onPauseAllOffline: () -> Unit = {},
+    onResumeAllOffline: () -> Unit = {},
+    onClearAllOffline: () -> Unit = {},
+    onBrowseHome: () -> Unit = {},
+    onOpenSearch: () -> Unit = {}
 ) {
+    val activeOfflineCount = offlineVideos.count {
+        it.status == WatchOfflineStatus.DOWNLOADING || it.status == WatchOfflineStatus.QUEUED
+    }
+    val completedOfflineCount = offlineVideos.count { it.status == WatchOfflineStatus.COMPLETED }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -289,37 +324,194 @@ fun WatchMovieMyListScreen(
             .statusBarsPadding()
             .testTag("watch_movie_mylist_screen")
     ) {
-        Text(
-            text = "My List",
-            color = Color.White,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Black,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-        )
-        if (myList.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
-                    Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = WatchColors.TextSecondary, modifier = Modifier.size(44.dp))
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("Your list is empty", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Tap + My List on any movie or series to save it here.", color = WatchColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 112.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                items(myList, key = { it.itemId }) { saved ->
-                    val item = saved.toMediaItem()
-                    MoviePosterCard(item = item, onClick = { onOpenDetail(item) }, width = 120.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "My List",
+                color = Color.White,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Black
+            )
+            if (activeOfflineCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = WatchColors.AccentRedSoft,
+                    onClick = { onSelectSubTab(WatchMyListSubTab.OFFLINE) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PulsingRedDot()
+                        Text(
+                            text = "$activeOfflineCount saving",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
+
+        // Netflix-style top sub-tab bar: Saved List | Offline
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MyListSubTabButton(
+                label = "Saved List",
+                count = myList.size,
+                selected = selectedSubTab == WatchMyListSubTab.SAVED,
+                showActiveDot = false,
+                icon = Icons.Rounded.Bookmark,
+                onClick = { onSelectSubTab(WatchMyListSubTab.SAVED) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("watch_mylist_tab_saved")
+            )
+            MyListSubTabButton(
+                label = "Offline",
+                count = completedOfflineCount,
+                selected = selectedSubTab == WatchMyListSubTab.OFFLINE,
+                showActiveDot = activeOfflineCount > 0,
+                icon = Icons.Rounded.DownloadForOffline,
+                onClick = { onSelectSubTab(WatchMyListSubTab.OFFLINE) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("watch_mylist_tab_offline")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        when (selectedSubTab) {
+            WatchMyListSubTab.SAVED -> {
+                if (myList.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = WatchColors.TextSecondary, modifier = Modifier.size(44.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Your list is empty", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text("Tap + My List on any movie or series to save it here.", color = WatchColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        items(myList, key = { it.itemId }) { saved ->
+                            val item = saved.toMediaItem()
+                            MoviePosterCard(item = item, onClick = { onOpenDetail(item) }, width = 120.dp)
+                        }
+                    }
+                }
+            }
+            WatchMyListSubTab.OFFLINE -> {
+                WatchMovieOfflineTab(
+                    offlineVideos = offlineVideos,
+                    liveProgressMap = offlineLiveProgress,
+                    storageSummary = offlineStorageSummary,
+                    progressMap = progressMap,
+                    onPlayOffline = onPlayOffline,
+                    onOpenDetail = onOpenDetail,
+                    onPause = onPauseOffline,
+                    onResume = onResumeOffline,
+                    onRetry = onRetryOffline,
+                    onDelete = onDeleteOffline,
+                    onDeleteSeries = onDeleteOfflineSeries,
+                    onPauseAll = onPauseAllOffline,
+                    onResumeAll = onResumeAllOffline,
+                    onClearAll = onClearAllOffline,
+                    onBrowseHome = onBrowseHome,
+                    onOpenSearch = onOpenSearch
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun MyListSubTabButton(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    showActiveDot: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) WatchColors.SurfaceCard else Color.Transparent)
+            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) WatchColors.AccentRedGlow else WatchColors.TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = if (count > 0) "$label ($count)" else label,
+                color = if (selected) Color.White else WatchColors.TextSecondary,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (showActiveDot) {
+                PulsingRedDot()
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(if (selected) WatchColors.AccentRed else Color.Transparent)
+        )
+    }
+}
+
+@Composable
+private fun PulsingRedDot() {
+    val transition = rememberInfiniteTransition(label = "offlinePulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "offlinePulseAlpha"
+    )
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(WatchColors.AccentRedGlow.copy(alpha = alpha))
+    )
 }
 
 @Composable

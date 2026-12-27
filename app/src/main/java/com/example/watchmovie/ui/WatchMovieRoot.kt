@@ -95,6 +95,10 @@ fun WatchMovieRoot(
     val searchState by watchViewModel.searchState.collectAsStateWithLifecycle()
     val prefs by watchViewModel.prefs.collectAsStateWithLifecycle()
     val myList by watchViewModel.myList.collectAsStateWithLifecycle()
+    val myListSubTab by watchViewModel.myListSubTab.collectAsStateWithLifecycle()
+    val offlineVideos by watchViewModel.offlineVideos.collectAsStateWithLifecycle()
+    val offlineLiveProgress by watchViewModel.offlineLiveProgress.collectAsStateWithLifecycle()
+    val combinedProgressMap by watchViewModel.combinedProgressMap.collectAsStateWithLifecycle()
     val continueWatching by watchViewModel.continueWatching.collectAsStateWithLifecycle()
     val history by watchViewModel.history.collectAsStateWithLifecycle()
     val isVideoPlaying by watchViewModel.isVideoActivelyPlaying.collectAsStateWithLifecycle()
@@ -261,7 +265,26 @@ fun WatchMovieRoot(
                                 )
                                 WatchMovieTab.MY_LIST -> WatchMovieMyListScreen(
                                     myList = myList,
-                                    onOpenDetail = { watchViewModel.playFromCard(it) }
+                                    selectedSubTab = myListSubTab,
+                                    offlineVideos = offlineVideos,
+                                    offlineLiveProgress = offlineLiveProgress,
+                                    offlineStorageSummary = remember(offlineVideos) {
+                                        watchViewModel.computeOfflineStorageSummary(offlineVideos)
+                                    },
+                                    progressMap = combinedProgressMap,
+                                    onSelectSubTab = { watchViewModel.selectMyListSubTab(it) },
+                                    onOpenDetail = { watchViewModel.playFromCard(it) },
+                                    onPlayOffline = { watchViewModel.playOfflineVideo(it) },
+                                    onPauseOffline = { watchViewModel.pauseOffline(it) },
+                                    onResumeOffline = { watchViewModel.resumeOffline(it) },
+                                    onRetryOffline = { watchViewModel.retryOffline(it) },
+                                    onDeleteOffline = { watchViewModel.deleteOffline(it) },
+                                    onDeleteOfflineSeries = { watchViewModel.deleteOfflineSeries(it) },
+                                    onPauseAllOffline = { watchViewModel.pauseAllOffline() },
+                                    onResumeAllOffline = { watchViewModel.resumeAllOffline() },
+                                    onClearAllOffline = { watchViewModel.clearAllOffline() },
+                                    onBrowseHome = { watchViewModel.selectTab(WatchMovieTab.HOME) },
+                                    onOpenSearch = { watchViewModel.selectTab(WatchMovieTab.SEARCH) }
                                 )
                                 WatchMovieTab.HISTORY -> WatchMovieHistoryScreen(
                                     history = history,
@@ -273,6 +296,9 @@ fun WatchMovieRoot(
 
                             is WatchMovieRoute.Detail -> {
                                 val inList = myList.any { it.itemId == current.item.id }
+                                val itemOfflineMap = remember(offlineVideos, current.item.id) {
+                                    offlineVideos.filter { it.itemId == current.item.id }.associateBy { it.offlineKey }
+                                }
                                 WatchMovieDetailScreen(
                                     baseItem = current.item,
                                     detail = detailState?.takeIf { it.item.id == current.item.id },
@@ -281,6 +307,8 @@ fun WatchMovieRoot(
                                     isInMyList = inList,
                                     prefs = prefs,
                                     progressMap = detailProgress,
+                                    offlineMap = itemOfflineMap,
+                                    offlineLiveProgress = offlineLiveProgress,
                                     onBack = {
                                         if (!watchViewModel.navigateBack()) onBackToBrowser()
                                     },
@@ -290,7 +318,14 @@ fun WatchMovieRoot(
                                     },
                                     onOpenDirectUrl = { watchViewModel.openDirectUrlDialog(true) },
                                     onUpdateAutoplay = { watchViewModel.updateAutoplay(it) },
-                                    onOpenRelated = { watchViewModel.openDetail(it) }
+                                    onOpenRelated = { watchViewModel.openDetail(it) },
+                                    onDownloadMovie = { item, detail -> watchViewModel.downloadMovie(item, detail) },
+                                    onDownloadEpisode = { item, season, ep -> watchViewModel.downloadEpisode(item, season, ep) },
+                                    onDownloadSeason = { item, season -> watchViewModel.downloadSeason(item, season) },
+                                    onPauseOffline = { watchViewModel.pauseOffline(it) },
+                                    onResumeOffline = { watchViewModel.resumeOffline(it) },
+                                    onRetryOffline = { watchViewModel.retryOffline(it) },
+                                    onOpenOfflineTab = { watchViewModel.openOfflineTab() }
                                 )
                             }
 

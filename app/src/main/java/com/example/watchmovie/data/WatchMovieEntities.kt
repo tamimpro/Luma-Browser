@@ -65,3 +65,47 @@ data class MovieDomainCacheEntity(
     val resolvedBaseUrl: String,
     val verifiedAtMs: Long
 )
+
+object WatchOfflineStatus {
+    const val QUEUED = "QUEUED"
+    const val DOWNLOADING = "DOWNLOADING"
+    const val PAUSED = "PAUSED"
+    const val COMPLETED = "COMPLETED"
+    const val FAILED = "FAILED"
+}
+
+@Entity(tableName = "watch_offline_videos")
+data class MovieOfflineVideoEntity(
+    @PrimaryKey val offlineKey: String,
+    val itemId: String,
+    val title: String,
+    val episodeTitle: String = "",
+    val seasonNumber: Int = 0,
+    val episodeNumber: Int = 0,
+    val mediaType: String = "movie",
+    val posterUrl: String = "",
+    val thumbnailUrl: String = "",
+    val localThumbPath: String = "",
+    val detailUrl: String = "",
+    val sourceHost: String = "",
+    val language: String = "",
+    val year: String = "",
+    val quality: String = "",
+    val rating: String = "",
+    val ottPlatform: String = "",
+    val remoteUrl: String = "",
+    val formatHint: String = "",
+    val headersJson: String = "",
+    val localFilePath: String = "",
+    val fileSizeBytes: Long = 0L,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val totalSegments: Int = 0,
+    val downloadedSegments: Int = 0,
+    val status: String = WatchOfflineStatus.QUEUED,
+    val errorMessage: String = "",
+    val durationMs: Long = 0L,
+    val addedAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+

@@ -30,8 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,8 +70,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.example.watchmovie.data.MovieOfflineVideoEntity
 import com.example.watchmovie.data.MovieProgressEntity
 import com.example.watchmovie.data.WatchMoviePrefsState
+import com.example.watchmovie.data.WatchOfflineLiveProgress
+import com.example.watchmovie.data.WatchOfflinePolicy
+import com.example.watchmovie.data.WatchOfflineStatus
 import com.example.watchmovie.model.StreamKind
 import com.example.watchmovie.model.WatchEpisode
 import com.example.watchmovie.model.WatchLanguageUtils
@@ -86,12 +94,21 @@ fun WatchMovieDetailScreen(
     isInMyList: Boolean,
     prefs: WatchMoviePrefsState,
     progressMap: Map<String, MovieProgressEntity>,
+    offlineMap: Map<String, MovieOfflineVideoEntity> = emptyMap(),
+    offlineLiveProgress: Map<String, WatchOfflineLiveProgress> = emptyMap(),
     onBack: () -> Unit,
     onToggleMyList: (WatchMediaItem) -> Unit,
     onPlayStream: (WatchMediaItem, WatchStreamSource, WatchSeason?, WatchEpisode?, List<WatchSeason>) -> Unit,
     onOpenDirectUrl: () -> Unit,
     onUpdateAutoplay: (Boolean) -> Unit,
-    onOpenRelated: (WatchMediaItem) -> Unit
+    onOpenRelated: (WatchMediaItem) -> Unit,
+    onDownloadMovie: (WatchMediaItem, WatchMediaDetail?) -> Unit = { _, _ -> },
+    onDownloadEpisode: (WatchMediaItem, WatchSeason, WatchEpisode) -> Unit = { _, _, _ -> },
+    onDownloadSeason: (WatchMediaItem, WatchSeason) -> Unit = { _, _ -> },
+    onPauseOffline: (String) -> Unit = {},
+    onResumeOffline: (String) -> Unit = {},
+    onRetryOffline: (String) -> Unit = {},
+    onOpenOfflineTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val item = detail?.item ?: baseItem
@@ -278,6 +295,21 @@ fun WatchMovieDetailScreen(
                     )
                 }
 
+                val movieOffline = offlineMap[item.id]
+                val movieLive = offlineLiveProgress[item.id]
+                if (seasons.isEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    MovieOfflineActionButton(
+                        offline = movieOffline,
+                        live = movieLive,
+                        onDownload = { onDownloadMovie(item, detail) },
+                        onPause = { onPauseOffline(item.id) },
+                        onResume = { onResumeOffline(item.id) },
+                        onRetry = { onRetryOffline(item.id) },
+                        onOpenOfflineTab = onOpenOfflineTab
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -372,22 +404,64 @@ fun WatchMovieDetailScreen(
                         fontSize = 11.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    val savedInSeason = activeSeason.episodes.count { ep ->
+                        val k = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, ep.seasonNumber, ep.episodeNumber)
+                        offlineMap[k]?.status == WatchOfflineStatus.COMPLETED
+                    }
+                    val allSavedInSeason = activeSeason.episodes.isNotEmpty() && savedInSeason == activeSeason.episodes.size
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        seasons.forEachIndexed { idx, s ->
-                            FilterChip(
-                                selected = idx == selectedSeasonIdx,
-                                onClick = { selectedSeasonIdx = idx },
-                                label = { Text("${s.title} (${s.episodes.size})") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = WatchColors.AccentRed,
-                                    selectedLabelColor = Color.White,
-                                    containerColor = WatchColors.SurfaceCard,
-                                    labelColor = WatchColors.TextSecondary
-                                ),
-                                modifier = Modifier.heightIn(min = 48.dp)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            seasons.forEachIndexed { idx, s ->
+                                FilterChip(
+                                    selected = idx == selectedSeasonIdx,
+                                    onClick = { selectedSeasonIdx = idx },
+                                    label = { Text("${s.title} (${s.episodes.size})") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = WatchColors.AccentRed,
+                                        selectedLabelColor = Color.White,
+                                        containerColor = WatchColors.SurfaceCard,
+                                        labelColor = WatchColors.TextSecondary
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (allSavedInSeason) onOpenOfflineTab() else onDownloadSeason(item, activeSeason)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (allSavedInSeason) WatchColors.SuccessGreen.copy(alpha = 0.65f) else WatchColors.Outline
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (allSavedInSeason) WatchColors.SuccessGreen else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("watch_detail_download_season_button")
+                        ) {
+                            Icon(
+                                imageVector = if (allSavedInSeason) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (allSavedInSeason) "Saved" else "Save Season",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
                         }
                     }
@@ -475,10 +549,15 @@ fun WatchMovieDetailScreen(
                                 fontSize = 11.sp
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play episode",
-                            tint = Color.White
+                        val epOffline = offlineMap[epKey]
+                        EpisodeOfflineIconButton(
+                            offline = epOffline,
+                            onDownload = { onDownloadEpisode(item, activeSeason, ep) },
+                            onPause = { onPauseOffline(epKey) },
+                            onResume = { onResumeOffline(epKey) },
+                            onRetry = { onRetryOffline(epKey) },
+                            onOpenOfflineTab = onOpenOfflineTab,
+                            testTag = "watch_detail_download_ep_${ep.codeLabel}"
                         )
                     }
                 }
@@ -555,6 +634,212 @@ fun WatchMovieDetailScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MovieOfflineActionButton(
+    offline: MovieOfflineVideoEntity?,
+    live: WatchOfflineLiveProgress?,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenOfflineTab: () -> Unit
+) {
+    val pct = offline?.let { WatchOfflinePolicy.progressPercent(it) } ?: 0
+    val frac = offline?.let { WatchOfflinePolicy.progressFraction(it) } ?: 0f
+    when (offline?.status) {
+        WatchOfflineStatus.COMPLETED -> OutlinedButton(
+            onClick = onOpenOfflineTab,
+            border = BorderStroke(1.dp, WatchColors.SuccessGreen.copy(alpha = 0.65f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = WatchColors.SuccessGreen),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("watch_detail_download_movie_button")
+        ) {
+            Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Downloaded (${WatchOfflinePolicy.formatBytes(offline.fileSizeBytes)}) \u00B7 View Offline",
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        WatchOfflineStatus.DOWNLOADING, WatchOfflineStatus.QUEUED -> Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = WatchColors.SurfaceCard,
+            border = BorderStroke(1.dp, WatchColors.AccentRed.copy(alpha = 0.55f)),
+            onClick = onPause,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("watch_detail_download_movie_button")
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    val speedStr = live?.let { WatchOfflinePolicy.formatSpeed(it.speedBytesPerSec) }.orEmpty()
+                    val label = buildString {
+                        append(if (offline.status == WatchOfflineStatus.QUEUED) "Queued for offline" else "Downloading $pct%")
+                        if (speedStr.isNotBlank()) append(" \u00B7 $speedStr")
+                    }
+                    Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Rounded.Pause, contentDescription = "Pause download", tint = WatchColors.AccentRedGlow, modifier = Modifier.size(16.dp))
+                        Text("Pause", color = WatchColors.AccentRedGlow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                if (frac > 0f) {
+                    LinearProgressIndicator(
+                        progress = { frac },
+                        color = WatchColors.AccentRed,
+                        trackColor = Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = WatchColors.AccentRed,
+                        trackColor = Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50))
+                    )
+                }
+            }
+        }
+        WatchOfflineStatus.PAUSED -> OutlinedButton(
+            onClick = onResume,
+            border = BorderStroke(1.dp, WatchColors.Outline),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("watch_detail_download_movie_button")
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Resume Download ($pct%)", fontWeight = FontWeight.SemiBold)
+        }
+        WatchOfflineStatus.FAILED -> OutlinedButton(
+            onClick = onRetry,
+            border = BorderStroke(1.dp, WatchColors.AccentRed.copy(alpha = 0.7f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = WatchColors.AccentRedGlow),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("watch_detail_download_movie_button")
+        ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Retry Download", fontWeight = FontWeight.SemiBold)
+        }
+        else -> OutlinedButton(
+            onClick = onDownload,
+            border = BorderStroke(1.dp, WatchColors.Outline),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("watch_detail_download_movie_button")
+        ) {
+            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Download for Offline", fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun EpisodeOfflineIconButton(
+    offline: MovieOfflineVideoEntity?,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenOfflineTab: () -> Unit,
+    testTag: String
+) {
+    when (offline?.status) {
+        WatchOfflineStatus.COMPLETED -> IconButton(
+            onClick = onOpenOfflineTab,
+            modifier = Modifier.size(48.dp).testTag(testTag)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DownloadDone,
+                contentDescription = "Downloaded offline",
+                tint = WatchColors.SuccessGreen,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        WatchOfflineStatus.DOWNLOADING, WatchOfflineStatus.QUEUED -> {
+            val frac = WatchOfflinePolicy.progressFraction(offline)
+            IconButton(
+                onClick = onPause,
+                modifier = Modifier.size(48.dp).testTag(testTag)
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(28.dp)) {
+                    if (frac > 0f) {
+                        CircularProgressIndicator(
+                            progress = { frac },
+                            color = WatchColors.AccentRed,
+                            trackColor = Color.White.copy(alpha = 0.2f),
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = WatchColors.AccentRed,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "Pause episode download",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+        WatchOfflineStatus.PAUSED -> IconButton(
+            onClick = onResume,
+            modifier = Modifier.size(48.dp).testTag(testTag)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Resume episode download",
+                tint = WatchColors.Gold,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        WatchOfflineStatus.FAILED -> IconButton(
+            onClick = onRetry,
+            modifier = Modifier.size(48.dp).testTag(testTag)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Retry episode download",
+                tint = WatchColors.AccentRedGlow,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        else -> IconButton(
+            onClick = onDownload,
+            modifier = Modifier.size(48.dp).testTag(testTag)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = "Download episode for offline",
+                tint = WatchColors.TextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

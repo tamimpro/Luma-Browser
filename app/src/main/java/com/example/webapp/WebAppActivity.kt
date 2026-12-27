@@ -1399,43 +1399,51 @@ private fun WebAppStandaloneContent(
         }
 
         // Single native YouTube Music mini player in standalone mode when player page is collapsed.
-        if (!isFullscreen && !isInPip && !showSplash) {
-            val mediaInfo by com.example.media.MediaPlaybackBridge.mediaInfo.collectAsStateWithLifecycle()
+        val mediaInfo by com.example.media.MediaPlaybackBridge.mediaInfo.collectAsStateWithLifecycle()
+        val isYtmStandalone = com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(
+            currentUrl.ifBlank { mediaInfo.pageUrl }
+        )
+        val showMini = !isFullscreen && !isInPip && !showSplash && com.example.core.MiniPlayerPolicy.shouldShowNativeMiniPlayer(
+            currentUrl = currentUrl.ifBlank { mediaInfo.pageUrl },
+            isActive = mediaInfo.isActive,
+            hasTitle = mediaInfo.title.isNotBlank(),
+            isPlayerPageExpanded = mediaInfo.isPlayerPageExpanded,
+            isFullscreenVideo = isFullscreen,
+            isOfflineLocalOwner = mediaInfo.isOfflineLocalOwner
+        )
+        LaunchedEffect(isYtmStandalone, showMini) {
+            if (isYtmStandalone) {
+                com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(showMini)
+            } else {
+                com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(false)
+            }
+        }
+        if (showMini) {
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val powerSave = remember(ctx) {
                 (ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
             }
             val reducedMotion = com.example.ui.components.rememberReducedMotion()
-            val showMini = com.example.core.MiniPlayerPolicy.shouldShowNativeMiniPlayer(
-                currentUrl = currentUrl.ifBlank { mediaInfo.pageUrl },
-                isActive = mediaInfo.isActive,
-                hasTitle = mediaInfo.title.isNotBlank(),
-                isPlayerPageExpanded = mediaInfo.isPlayerPageExpanded,
-                isFullscreenVideo = isFullscreen,
-                isOfflineLocalOwner = mediaInfo.isOfflineLocalOwner
+            com.example.ui.components.YouTubeMusicMiniPlayerBar(
+                mediaInfo = mediaInfo,
+                isAppForeground = true,
+                isPowerSaveMode = powerSave,
+                isReducedMotion = reducedMotion,
+                onOpenPlayer = { com.example.media.MediaPlaybackBridge.onOpenPlayerCommand?.invoke() },
+                onPrevious = { com.example.media.MediaPlaybackBridge.onPreviousCommand?.invoke() },
+                onTogglePlayPause = {
+                    if (mediaInfo.isPlaying) {
+                        com.example.media.MediaPlaybackBridge.onPauseCommand?.invoke()
+                    } else {
+                        com.example.media.MediaPlaybackBridge.onPlayCommand?.invoke()
+                    }
+                },
+                onNext = { com.example.media.MediaPlaybackBridge.onNextCommand?.invoke() },
+                onCloseStop = { com.example.media.MediaPlaybackBridge.onStopCommand?.invoke() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
             )
-            if (showMini) {
-                com.example.ui.components.YouTubeMusicMiniPlayerBar(
-                    mediaInfo = mediaInfo,
-                    isAppForeground = true,
-                    isPowerSaveMode = powerSave,
-                    isReducedMotion = reducedMotion,
-                    onOpenPlayer = { com.example.media.MediaPlaybackBridge.onOpenPlayerCommand?.invoke() },
-                    onPrevious = { com.example.media.MediaPlaybackBridge.onPreviousCommand?.invoke() },
-                    onTogglePlayPause = {
-                        if (mediaInfo.isPlaying) {
-                            com.example.media.MediaPlaybackBridge.onPauseCommand?.invoke()
-                        } else {
-                            com.example.media.MediaPlaybackBridge.onPlayCommand?.invoke()
-                        }
-                    },
-                    onNext = { com.example.media.MediaPlaybackBridge.onNextCommand?.invoke() },
-                    onCloseStop = { com.example.media.MediaPlaybackBridge.onStopCommand?.invoke() },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
-            }
         }
 
         // Splash overlay shown until first paint using site icon, name, and manifest background color.
