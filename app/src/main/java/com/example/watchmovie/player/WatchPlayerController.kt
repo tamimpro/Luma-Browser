@@ -20,6 +20,9 @@ import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.ts.TsExtractor
 import com.example.watchmovie.data.LumaOfflineDataSource
 import com.example.watchmovie.data.WatchMoviePrefsState
 import com.example.watchmovie.data.WatchOfflinePolicy
@@ -97,6 +100,8 @@ class WatchPlayerController(
         val params = trackSelector.buildUponParameters()
             .setPreferredAudioLanguages(prefs.preferredAudioLanguage, "bn", "en")
             .setPreferredTextLanguages(prefs.preferredSubtitleLanguage, "bn", "en")
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setExceedAudioConstraintsIfNecessary(true)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !prefs.subtitlesEnabledByDefault)
             .apply {
                 if (prefs.preferredQualityHeight > 0) {
@@ -147,9 +152,15 @@ class WatchPlayerController(
             }
         }
 
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 3)
+            .setMp4ExtractorFlags(Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
+
         exoPlayer = ExoPlayer.Builder(appContext)
             .setTrackSelector(trackSelector)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
@@ -169,13 +180,14 @@ class WatchPlayerController(
                         isRecovering = false,
                         recoveryAttempt = 0,
                         errorMessage = null,
-                        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                        durationMs = effectiveDurationMs()
                     )
+                    refreshTrackLists(exoPlayer.currentTracks)
                 } else {
                     _uiState.value = _uiState.value.copy(
                         isBuffering = buffering,
                         isEnded = ended,
-                        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                        durationMs = effectiveDurationMs()
                     )
                 }
                 if (ended) {
@@ -235,6 +247,8 @@ class WatchPlayerController(
         val updatedParams = trackSelector.buildUponParameters()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setExceedAudioConstraintsIfNecessary(true)
             .setPreferredAudioLanguages(prefs.preferredAudioLanguage, "bn", "en")
             .setPreferredTextLanguages(prefs.preferredSubtitleLanguage, "bn", "en")
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !prefs.subtitlesEnabledByDefault)
@@ -265,7 +279,7 @@ class WatchPlayerController(
         } else {
             httpFactory.setDefaultRequestProperties(emptyMap())
         }
-        val mediaItem = buildMediaItem(activeStream, if (isLocal) emptyList() else request.subtitles)
+        val mediaItem = buildMediaItem(activeStream, request.subtitles, isOfflineLocal = isLocal)
         exoPlayer.setPlaybackSpeed(prefs.rememberedPlaybackSpeed)
         exoPlayer.setMediaItem(mediaItem, request.startPositionMs.coerceAtLeast(0L))
         exoPlayer.prepare()
@@ -273,6 +287,7 @@ class WatchPlayerController(
         _uiState.value = WatchPlayerUiState(
             isBuffering = true,
             positionMs = request.startPositionMs.coerceAtLeast(0L),
+            durationMs = effectiveDurationMs(),
             playbackSpeed = prefs.rememberedPlaybackSpeed,
             selectedQualityHeight = prefs.preferredQualityHeight,
             subtitlesDisabled = !prefs.subtitlesEnabledByDefault
@@ -289,7 +304,7 @@ class WatchPlayerController(
     }
 
     fun seekTo(positionMs: Long) {
-        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        val dur = effectiveDurationMs()
         val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
         exoPlayer.seekTo(clamped)
         _uiState.value = _uiState.value.copy(
@@ -331,6 +346,8 @@ class WatchPlayerController(
         val override = TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex)
         val builder = trackSelector.buildUponParameters()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setExceedAudioConstraintsIfNecessary(true)
             .setOverrideForType(override)
         if (option.languageCode.isNotBlank()) {
             builder.setPreferredAudioLanguage(option.languageCode)
@@ -399,10 +416,17 @@ class WatchPlayerController(
         httpFactory.setDefaultRequestProperties(safeHeaders)
     }
 
+    private fun effectiveDurationMs(): Long {
+        val raw = exoPlayer.duration
+        if (raw > 0L && raw != C.TIME_UNSET) return raw
+        val req = currentRequest ?: return 0L
+        return (req.fallbackDurationMs.takeIf { it > 0L } ?: req.episode?.durationMs ?: 0L).coerceAtLeast(0L)
+    }
+
     fun saveProgressNow() {
         val req = currentRequest ?: return
         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        val dur = effectiveDurationMs()
         if (pos <= 0L && dur <= 0L) return
         val state = _uiState.value
         onProgressTick(req, pos, dur, state.activeAudioLanguage, state.activeSubtitleLanguage)
@@ -423,7 +447,7 @@ class WatchPlayerController(
             while (isActive) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val buffered = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                val dur = effectiveDurationMs()
                 val activeSkip = findActiveSkipSegment(pos)
                 _uiState.value = _uiState.value.copy(
                     positionMs = pos,
@@ -508,7 +532,8 @@ class WatchPlayerController(
 
         tracks.groups.forEachIndexed { gIdx, group ->
             for (tIdx in 0 until group.length) {
-                if (!group.isTrackSupported(tIdx)) continue
+                val supported = group.isTrackSupported(tIdx)
+                if (!supported && group.type != C.TRACK_TYPE_AUDIO) continue
                 val format = group.getTrackFormat(tIdx)
                 val selected = group.isTrackSelected(tIdx)
                 when (group.type) {
@@ -548,6 +573,7 @@ class WatchPlayerController(
                             }
                             if (channelLabel.isNotBlank()) add(channelLabel)
                             if (bitrateLabel.isNotBlank()) add(bitrateLabel)
+                            if (!supported) add("Limited support")
                         }
                         if (selected && code.isNotBlank()) activeAudioLang = code
                         audioOpts.add(
@@ -558,7 +584,8 @@ class WatchPlayerController(
                                 languageCode = code,
                                 detail = detailParts.joinToString(" \u00B7 "),
                                 bitrateBps = format.bitrate.coerceAtLeast(0),
-                                isSelected = selected
+                                isSelected = selected,
+                                isSupported = supported
                             )
                         )
                     }
@@ -597,8 +624,23 @@ class WatchPlayerController(
         return segments.firstOrNull { it.isActiveAt(positionMs) }
     }
 
-    private fun buildMediaItem(stream: WatchStreamSource, subtitles: List<WatchSubtitleSource>): MediaItem {
-        val subConfigs = subtitles.filter { SafeUrlValidator.isSafeHttpsUrl(it.url) }.map { sub ->
+    private fun buildMediaItem(
+        stream: WatchStreamSource,
+        subtitles: List<WatchSubtitleSource>,
+        isOfflineLocal: Boolean = false
+    ): MediaItem {
+        val offlineRoot = runCatching {
+            File(appContext.filesDir, WatchOfflinePolicy.OFFLINE_DIR_NAME).canonicalFile.path + File.separator
+        }.getOrDefault("")
+        val subConfigs = subtitles.filter { sub ->
+            if (isOfflineLocal && sub.url.startsWith("file:", ignoreCase = true)) {
+                val path = Uri.parse(sub.url).path.orEmpty()
+                val canonical = runCatching { File(path).canonicalFile.path }.getOrDefault("")
+                offlineRoot.isNotEmpty() && canonical.startsWith(offlineRoot) && File(canonical).exists()
+            } else {
+                SafeUrlValidator.isSafeHttpsUrl(sub.url)
+            }
+        }.map { sub ->
             val mime = when {
                 sub.mimeType.contains("subrip", true) || sub.url.endsWith(".srt", true) -> MimeTypes.APPLICATION_SUBRIP
                 else -> MimeTypes.TEXT_VTT
@@ -627,7 +669,8 @@ class WatchPlayerController(
             when (formatHint.trim().uppercase(Locale.US)) {
                 "HLS", "M3U8" -> return MimeTypes.APPLICATION_M3U8
                 "DASH", "MPD" -> return MimeTypes.APPLICATION_MPD
-                "MP4" -> return MimeTypes.APPLICATION_MP4
+                "MP4", "FMP4", "M4S" -> return MimeTypes.APPLICATION_MP4
+                "TS", "MPEGTS" -> return MimeTypes.VIDEO_MP2T
                 "MKV" -> return MimeTypes.VIDEO_MATROSKA
                 "WEBM" -> return MimeTypes.VIDEO_WEBM
             }
@@ -635,7 +678,8 @@ class WatchPlayerController(
             return when {
                 lower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
                 lower.contains(".mpd") -> MimeTypes.APPLICATION_MPD
-                lower.contains(".mp4") -> MimeTypes.APPLICATION_MP4
+                lower.contains(".mp4") || lower.contains(".m4s") -> MimeTypes.APPLICATION_MP4
+                lower.contains(".ts") -> MimeTypes.VIDEO_MP2T
                 lower.contains(".mkv") -> MimeTypes.VIDEO_MATROSKA
                 lower.contains(".webm") -> MimeTypes.VIDEO_WEBM
                 else -> null

@@ -268,7 +268,8 @@ class MovieLinkBdSource(
                     val (effectivePlayerUrl, playerHtml) = playerPair
                     val pd2 = Pd2PayloadParser.parseFromHtml(playerHtml, effectivePlayerUrl)
                     if (pd2 != null && !pd2.notReady) {
-                        if (pd2.isSeries && pd2.seasons.isNotEmpty()) {
+                        val totalPd2Episodes = pd2.seasons.sumOf { it.episodes.size }
+                        if (pd2.isSeries && totalPd2Episodes > 1) {
                             val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
                             val firstEpStreams = pd2.seasons.first().episodes.firstOrNull()?.streams.orEmpty()
                             val mergedStreams = (firstEpStreams + detail.streams).distinctBy { it.url }
@@ -285,6 +286,20 @@ class MovieLinkBdSource(
                             val mergedStreams = (pd2.movieStreams + detail.streams).distinctBy { it.url }
                             return@withContext Result.success(
                                 detail.copy(
+                                    item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
+                                    seasons = emptyList(),
+                                    streams = mergedStreams,
+                                    subtitles = mergedSubs
+                                )
+                            )
+                        } else if (totalPd2Episodes == 1) {
+                            val onlyEp = pd2.seasons.first().episodes.first()
+                            val mergedSubs = (onlyEp.subtitles + pd2.subtitles + detail.subtitles).distinctBy { it.url }
+                            val mergedStreams = (onlyEp.streams + detail.streams).distinctBy { it.url }
+                            return@withContext Result.success(
+                                detail.copy(
+                                    item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
+                                    seasons = emptyList(),
                                     streams = mergedStreams,
                                     subtitles = mergedSubs
                                 )

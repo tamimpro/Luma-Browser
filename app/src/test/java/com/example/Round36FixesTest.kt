@@ -33,12 +33,12 @@ class Round36FixesTest {
 
     @Test
     fun versionBumpedOnceTo1_1_34Code36AndAppIdUnchanged() {
-        assertEquals(44, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.41", BuildConfig.VERSION_NAME)
+        assertEquals(45, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.42", BuildConfig.VERSION_NAME)
         val gradle = readProjectFile("app/build.gradle.kts")
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 44"))
-        assertTrue(gradle.contains("""versionName = "1.2.41""""))
+        assertTrue(gradle.contains("versionCode = 45"))
+        assertTrue(gradle.contains("""versionName = "1.2.42""""))
     }
 
     @Test
@@ -259,7 +259,7 @@ class Round36FixesTest {
         val mediaService = readProjectFile("app/src/main/java/com/example/media/MediaPlaybackService.kt")
         assertTrue(mediaService.contains("addAction(Intent.ACTION_SCREEN_OFF)"))
         assertTrue(mediaService.contains(".setCategory(Notification.CATEGORY_TRANSPORT)"))
-        assertTrue(mediaService.contains("val notification = buildNotification(info, session)"))
+        assertTrue(mediaService.contains("buildNotification(info, session)"))
         assertTrue(mediaService.contains("if (info.isStandaloneOwner && info.ownerAppId.isNotBlank())"))
 
         val webAppActivity = readProjectFile("app/src/main/java/com/example/webapp/WebAppActivity.kt")

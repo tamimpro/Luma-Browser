@@ -61,6 +61,13 @@ data class WatchSearchState(
     val errorMessage: String? = null
 )
 
+data class WatchDownloadBanner(
+    val id: Long,
+    val title: String,
+    val subtitle: String,
+    val isError: Boolean = false
+)
+
 sealed interface InitialPlaybackTarget {
     data class Movie(val stream: WatchStreamSource) : InitialPlaybackTarget
     data class SeriesEpisode(
@@ -195,6 +202,9 @@ class WatchMovieViewModel(
     private val _statusToast = MutableStateFlow<String?>(null)
     val statusToast: StateFlow<String?> = _statusToast.asStateFlow()
 
+    private val _downloadBanner = MutableStateFlow<WatchDownloadBanner?>(null)
+    val downloadBanner: StateFlow<WatchDownloadBanner?> = _downloadBanner.asStateFlow()
+
     val prefs: StateFlow<WatchMoviePrefsState> = repository.preferences.state
 
     val myList: StateFlow<List<MovieMyListEntity>> = repository.myListFlow
@@ -238,6 +248,8 @@ class WatchMovieViewModel(
     private var currentDetailProgressFlow: MutableStateFlow<Map<String, MovieProgressEntity>> = MutableStateFlow(emptyMap())
     val detailEpisodeProgress: StateFlow<Map<String, MovieProgressEntity>> = currentDetailProgressFlow.asStateFlow()
     private var progressObserverJob: Job? = null
+    private var downloadBannerJob: Job? = null
+    private var downloadBannerSeq: Long = 0L
 
     fun onEnterWatchMovie() {
         refreshCatalog(forceRefresh = true)
@@ -304,8 +316,12 @@ class WatchMovieViewModel(
             val res = source.fetchDetail(item)
             res.fold(
                 onSuccess = { detail ->
-                    _detailState.value = detail
-                    _detailError.value = null
+                    if (detail.item.id != item.id) {
+                        _detailError.value = "Could not match details for ${item.title}. Please retry."
+                    } else {
+                        _detailState.value = detail
+                        _detailError.value = null
+                    }
                 },
                 onFailure = { err ->
                     _detailError.value = err.message ?: "Could not load details for this title."
@@ -357,6 +373,14 @@ class WatchMovieViewModel(
                 if (token != resolveRequestToken) return@launch
                 res.fold(
                     onSuccess = { detail ->
+                        if (detail.item.id != item.id) {
+                            backStack.add(_route.value)
+                            _route.value = WatchMovieRoute.Detail(item)
+                            val msg = "Title mismatch detected. Please retry ${item.title}."
+                            _detailError.value = msg
+                            _statusToast.value = msg
+                            return@fold
+                        }
                         _detailState.value = detail
                         _detailError.value = null
                         val orderedSeasons = normalizeSeasons(detail.seasons)
@@ -589,24 +613,27 @@ class WatchMovieViewModel(
 
             val offlineCopy = repository.findOfflineVideo(progressKey)
             if (offlineCopy != null && repository.isPlayableOfflineFile(offlineCopy)) {
+                val localSubs = repository.offlineManager?.loadOfflineSubtitles(offlineCopy).orEmpty()
                 val localStream = WatchStreamSource(
                     id = "offline_${offlineCopy.offlineKey}",
                     label = "Offline",
                     url = File(offlineCopy.localFilePath).toURI().toString(),
                     kind = StreamKind.LOCAL_FILE,
-                    qualityLabel = offlineCopy.quality
+                    qualityLabel = offlineCopy.quality,
+                    formatHint = offlineCopy.formatHint
                 )
                 val req = WatchPlaybackRequest(
                     item = item,
                     stream = localStream,
-                    subtitles = emptyList(),
+                    subtitles = localSubs,
                     season = season,
                     episode = episode,
                     startPositionMs = startPos,
                     skipSegments = episode?.skipSegments?.ifEmpty { detail?.skipSegments.orEmpty() } ?: detail?.skipSegments.orEmpty(),
                     allSeasons = normalizedSeasons,
                     fallbackStreams = emptyList(),
-                    isOfflineLocal = true
+                    isOfflineLocal = true,
+                    fallbackDurationMs = offlineCopy.durationMs
                 )
                 backStack.add(_route.value)
                 _route.value = WatchMovieRoute.Player(req)
@@ -888,11 +915,11 @@ class WatchMovieViewModel(
     fun downloadMovie(item: WatchMediaItem, detail: WatchMediaDetail? = _detailState.value) {
         val manager = repository.offlineManager
         if (manager == null) {
-            _statusToast.value = "Offline downloads are unavailable right now."
+            showDownloadBanner("Download unavailable", "Offline downloads are unavailable right now.", isError = true)
             return
         }
         viewModelScope.launch {
-            _statusToast.value = "Preparing ${item.title} for offline..."
+            showDownloadBanner("Preparing download", item.title)
             val targetDetail = detail?.takeIf { it.item.id == item.id }
                 ?: source.fetchDetail(item).getOrNull()
             val direct = targetDetail?.let { findFirstDirectStream(it.directPlayableStreams) }
@@ -902,15 +929,19 @@ class WatchMovieViewModel(
                 else source.resolvePlayableStream(candidates, pageReferer = item.detailUrl)?.stream
             }
             if (resolvedStream == null) {
-                _statusToast.value = "Could not find a downloadable stream for ${item.title}."
+                showDownloadBanner("Download failed", "No downloadable stream found for ${item.title}.", isError = true)
                 return@launch
             }
-            manager.enqueueMovie(item, resolvedStream).fold(
+            manager.enqueueMovie(
+                item = item,
+                stream = resolvedStream,
+                subtitles = targetDetail?.subtitles.orEmpty()
+            ).fold(
                 onSuccess = {
-                    _statusToast.value = "Saving ${item.title} to Offline"
+                    showDownloadBanner("Download started", item.title)
                 },
                 onFailure = { err ->
-                    _statusToast.value = err.message ?: "Could not start offline download."
+                    showDownloadBanner("Download failed", err.message ?: "Could not start offline download.", isError = true)
                 }
             )
         }
@@ -919,22 +950,23 @@ class WatchMovieViewModel(
     fun downloadEpisode(item: WatchMediaItem, season: WatchSeason, episode: WatchEpisode) {
         val manager = repository.offlineManager
         if (manager == null) {
-            _statusToast.value = "Offline downloads are unavailable right now."
+            showDownloadBanner("Download unavailable", "Offline downloads are unavailable right now.", isError = true)
             return
         }
         viewModelScope.launch {
-            _statusToast.value = "Saving ${episode.codeLabel} to Offline..."
+            showDownloadBanner("Preparing download", "${item.title} ${episode.codeLabel}")
             val resolved = resolveEpisodeStream(item.id, item.detailUrl, episode)
             if (resolved == null) {
-                _statusToast.value = "${episode.codeLabel} stream is unavailable right now."
+                showDownloadBanner("Download failed", "${episode.codeLabel} stream is unavailable right now.", isError = true)
                 return@launch
             }
-            manager.enqueueEpisode(item, season, episode, resolved.stream).fold(
+            val mergedSubs = (episode.subtitles + resolved.subtitles).distinctBy { it.url }
+            manager.enqueueEpisode(item, season, episode, resolved.stream, subtitles = mergedSubs).fold(
                 onSuccess = {
-                    _statusToast.value = "Queued ${item.title} ${episode.codeLabel} for Offline"
+                    showDownloadBanner("Download started", "${item.title} ${episode.codeLabel}")
                 },
                 onFailure = { err ->
-                    _statusToast.value = err.message ?: "Could not queue ${episode.codeLabel}."
+                    showDownloadBanner("Download failed", err.message ?: "Could not queue ${episode.codeLabel}.", isError = true)
                 }
             )
         }
@@ -943,12 +975,12 @@ class WatchMovieViewModel(
     fun downloadSeason(item: WatchMediaItem, season: WatchSeason) {
         val manager = repository.offlineManager
         if (manager == null) {
-            _statusToast.value = "Offline downloads are unavailable right now."
+            showDownloadBanner("Download unavailable", "Offline downloads are unavailable right now.", isError = true)
             return
         }
         if (season.episodes.isEmpty()) return
         viewModelScope.launch {
-            _statusToast.value = "Queueing ${season.title} (${season.episodes.size} episodes)..."
+            showDownloadBanner("Queueing ${season.title}", "${season.episodes.size} episodes for ${item.title}")
             var queued = 0
             for (ep in season.episodes) {
                 val key = WatchOfflinePolicy.buildOfflineKey(item.id, ep.seasonNumber, ep.episodeNumber)
@@ -960,13 +992,21 @@ class WatchMovieViewModel(
                     continue
                 }
                 val resolved = resolveEpisodeStream(item.id, item.detailUrl, ep) ?: continue
-                val res = manager.enqueueEpisode(item, season, ep, resolved.stream)
+                val mergedSubs = (ep.subtitles + resolved.subtitles).distinctBy { it.url }
+                val res = manager.enqueueEpisode(item, season, ep, resolved.stream, subtitles = mergedSubs)
                 if (res.isSuccess) queued++
             }
-            _statusToast.value = if (queued > 0) {
-                "Queued $queued episode${if (queued == 1) "" else "s"} for Offline"
+            if (queued > 0) {
+                showDownloadBanner(
+                    "Download started",
+                    "Queued $queued episode${if (queued == 1) "" else "s"} from ${season.title}"
+                )
             } else {
-                "All episodes in ${season.title} are already saved or unavailable."
+                showDownloadBanner(
+                    "Already saved",
+                    "All episodes in ${season.title} are saved or unavailable.",
+                    isError = false
+                )
             }
         }
     }
@@ -1035,22 +1075,25 @@ class WatchMovieViewModel(
             } else {
                 null
             }
+            val localSubs = repository.offlineManager?.loadOfflineSubtitles(entity).orEmpty()
             val localStream = WatchStreamSource(
                 id = "offline_${entity.offlineKey}",
                 label = "Offline",
                 url = File(entity.localFilePath).toURI().toString(),
                 kind = StreamKind.LOCAL_FILE,
-                qualityLabel = entity.quality
+                qualityLabel = entity.quality,
+                formatHint = entity.formatHint
             )
             val req = WatchPlaybackRequest(
                 item = item,
                 stream = localStream,
-                subtitles = emptyList(),
+                subtitles = localSubs,
                 season = season,
                 episode = episode,
                 startPositionMs = startPos,
                 allSeasons = season?.let { listOf(it) }.orEmpty(),
-                isOfflineLocal = true
+                isOfflineLocal = true,
+                fallbackDurationMs = entity.durationMs
             )
             backStack.add(_route.value)
             _route.value = WatchMovieRoute.Player(req)
@@ -1149,6 +1192,28 @@ class WatchMovieViewModel(
 
     fun consumeToast() {
         _statusToast.value = null
+    }
+
+    private fun showDownloadBanner(title: String, subtitle: String, isError: Boolean = false) {
+        val nextId = ++downloadBannerSeq
+        _downloadBanner.value = WatchDownloadBanner(
+            id = nextId,
+            title = title,
+            subtitle = subtitle,
+            isError = isError
+        )
+        downloadBannerJob?.cancel()
+        downloadBannerJob = viewModelScope.launch {
+            delay(3_800L)
+            if (_downloadBanner.value?.id == nextId) {
+                _downloadBanner.value = null
+            }
+        }
+    }
+
+    fun dismissDownloadBanner() {
+        downloadBannerJob?.cancel()
+        _downloadBanner.value = null
     }
 
     fun navigateBack(): Boolean {

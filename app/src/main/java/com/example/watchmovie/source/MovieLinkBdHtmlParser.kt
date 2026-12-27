@@ -58,7 +58,15 @@ object MovieLinkBdHtmlParser {
     private val TRACK_SRC_REGEX = Regex("""<track\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val SKIP_DATA_REGEX = Regex("""data-(intro|recap)-start\s*=\s*["']?(\d+(?:\.\d+)?)["']?[^>]*data-\1-end\s*=\s*["']?(\d+(?:\.\d+)?)["']?""", RegexOption.IGNORE_CASE)
     private val STRIP_NOISE_SECTIONS_REGEX = Regex(
-        """<(?:aside|footer|nav|header|script|style)\b[\s\S]*?</(?:aside|footer|nav|header|script|style)>""",
+        """<(?:aside|footer|nav|header|noscript|script|style)\b[\s\S]*?</(?:aside|footer|nav|header|noscript|script|style)>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NOISE_CONTAINER_OPEN_REGEX = Regex(
+        """<(div|section)\b[^>]*\b(?:id|class)\s*=\s*["'][^"']*(?:related[-_\s]?(?:posts?|movies?|series|items?|videos?)|you[-_\s]?may[-_\s]?also[-_\s]?like|comments?(?:[-_\s]?area)?|sidebar|widget[-_\s]?area|secondary)[^"']*["'][^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CARD_TITLE_ANCHOR_FULL_REGEX = Regex(
+        """<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*class\s*=\s*["'][^"']*\btitle\b[^"']*["'][^>]*>([\s\S]*?)</a>|<a\b[^>]*class\s*=\s*["'][^"']*\btitle\b[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
     )
     private val MAIN_SECTION_REGEX = Regex(
@@ -178,13 +186,16 @@ object MovieLinkBdHtmlParser {
             existing = baseItem.categories
         )
 
-        val (streams, subtitles) = extractStreamsAndSubtitles(html, baseUrl)
-        val skipSegments = extractSkipSegments(html)
-        val seasons = extractSeasonsAndEpisodes(html, baseUrl, poster, streams, subtitles, skipSegments)
-        val mediaType = if (seasons.isNotEmpty() || looksLikeSeries(cleanTitle, fullText.take(600))) {
-            WatchMediaType.SERIES
-        } else {
-            baseItem.mediaType
+        val detailScopeHtml = stripNoiseForDetail(html)
+        val (streams, subtitles) = extractStreamsAndSubtitles(detailScopeHtml, baseUrl)
+        val skipSegments = extractSkipSegments(detailScopeHtml)
+        val seasons = extractSeasonsAndEpisodes(detailScopeHtml, baseItem.detailUrl, poster, streams, subtitles, skipSegments)
+        val totalEpisodes = seasons.sumOf { it.episodes.size }
+        val mediaType = when {
+            totalEpisodes > 1 -> WatchMediaType.SERIES
+            totalEpisodes == 1 -> if (looksLikeSeries(cleanTitle, "")) baseItem.mediaType else WatchMediaType.MOVIE
+            looksLikeSeries(cleanTitle, "") -> WatchMediaType.SERIES
+            else -> baseItem.mediaType
         }
 
         val updatedItem = baseItem.copy(
@@ -297,16 +308,43 @@ object MovieLinkBdHtmlParser {
         sourceHost: String,
         defaultCategory: WatchCategory?
     ): WatchMediaItem? {
-        val anchor = ANCHOR_REGEX.find(block) ?: return null
-        val detailUrl = SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(anchor.groupValues[1]))
+        val titleAnchorMatch = CARD_TITLE_ANCHOR_FULL_REGEX.find(block)
+        val titleAnchorHref = titleAnchorMatch?.let { m ->
+            m.groupValues[1].ifBlank { m.groupValues[3] }
+        }?.takeIf { it.isNotBlank() }
+        val titleAnchorText = titleAnchorMatch?.let { m ->
+            cleanText(m.groupValues[2].ifBlank { m.groupValues[4] })
+        }?.takeIf { it.length >= 2 }
+
+        val allAnchors = ANCHOR_REGEX.findAll(block).toList()
+        val posterAnchor = allAnchors.firstOrNull { m ->
+            IMG_REGEX.containsMatchIn(m.groupValues[2]) &&
+                SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(m.groupValues[1]))
+                    ?.let { isLikelyDetailPageUrl(it, sourceHost) } == true
+        }
+        val firstValidAnchor = allAnchors.firstOrNull { m ->
+            SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(m.groupValues[1]))
+                ?.let { isLikelyDetailPageUrl(it, sourceHost) } == true
+        }
+
+        val resolvedFromTitle = titleAnchorHref?.let {
+            SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(it))
+        }?.takeIf { isLikelyDetailPageUrl(it, sourceHost) }
+        val chosenAnchor = posterAnchor ?: firstValidAnchor
+        val detailUrl = resolvedFromTitle
+            ?: chosenAnchor?.let {
+                SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(it.groupValues[1]))
+            }
             ?: return null
         if (!isLikelyDetailPageUrl(detailUrl, sourceHost)) return null
+
         val poster = extractBestImageUrl(block, baseUrl).orEmpty()
-        val cardTitleAnchor = CARD_TITLE_ANCHOR_REGEX.find(block)?.groupValues?.getOrNull(1)?.let(::cleanText)
+        val cardTitleAnchor = titleAnchorText
+            ?: CARD_TITLE_ANCHOR_REGEX.find(block)?.groupValues?.getOrNull(1)?.let(::cleanText)
         val rawTitle = cardTitleAnchor?.takeIf { it.length >= 2 }
             ?: extractTagText(block, "h2")
             ?: extractTagText(block, "h3")
-            ?: extractTitleFromAnchor(anchor.value, anchor.groupValues[2])
+            ?: chosenAnchor?.let { extractTitleFromAnchor(it.value, it.groupValues[2]) }.orEmpty()
         if (rawTitle.length < 2) return null
 
         val spanHints = mutableMapOf<String, String>()
@@ -576,6 +614,8 @@ object MovieLinkBdHtmlParser {
         pageSkipSegments: List<WatchSkipSegment>
     ): List<WatchSeason> {
         val episodesBySeason = sortedMapOf<Int, MutableMap<Int, WatchEpisode>>()
+        val detailHost = SafeUrlValidator.extractHost(baseUrl)
+        val detailTokens = extractSlugTokens(baseUrl)
 
         ANCHOR_REGEX.findAll(html).forEach { m ->
             val label = scrubSourceBranding(cleanText(m.groupValues[2]))
@@ -587,6 +627,7 @@ object MovieLinkBdHtmlParser {
                 ?: return@forEach
             val resolved = SafeUrlValidator.resolveAgainst(baseUrl, SafeUrlValidator.decodeHtmlEntities(m.groupValues[1]))
                 ?: return@forEach
+            if (!isEpisodeLinkForCurrentTitle(resolved, baseUrl, detailHost, detailTokens)) return@forEach
             val isDirect = SafeUrlValidator.isDirectMediaUrl(resolved)
             val stream = WatchStreamSource(
                 id = stableId(resolved),
@@ -726,6 +767,95 @@ object MovieLinkBdHtmlParser {
         val path = lower.substringAfter(host).trim('/')
         if (path in setOf("new", "ongoing", "drama", "anime", "ott", "southindian", "movies", "series")) return false
         return path.length >= 2
+    }
+
+    private fun stripNoiseForDetail(html: String): String {
+        val noSemanticNoise = html.replace(STRIP_NOISE_SECTIONS_REGEX, " ")
+        val out = StringBuilder(noSemanticNoise.length)
+        var cursor = 0
+        while (cursor < noSemanticNoise.length) {
+            val match = NOISE_CONTAINER_OPEN_REGEX.find(noSemanticNoise, cursor) ?: break
+            out.append(noSemanticNoise, cursor, match.range.first)
+            val tagName = match.groupValues[1].lowercase(Locale.US)
+            val endIdx = findMatchingCloseTagEnd(noSemanticNoise, tagName, match.range.last + 1)
+            if (endIdx > match.range.last) {
+                out.append(' ')
+                cursor = endIdx
+            } else {
+                // Unbalanced tag in malformed HTML: skip only the opening tag.
+                cursor = match.range.last + 1
+            }
+        }
+        out.append(noSemanticNoise, cursor, noSemanticNoise.length)
+        return out.toString()
+    }
+
+    private fun findMatchingCloseTagEnd(html: String, tagName: String, startIndex: Int): Int {
+        val openToken = "<$tagName"
+        val closeToken = "</$tagName"
+        var depth = 1
+        var idx = startIndex
+        while (idx < html.length && depth > 0) {
+            val nextOpen = html.indexOf(openToken, idx, ignoreCase = true)
+            val nextClose = html.indexOf(closeToken, idx, ignoreCase = true)
+            if (nextClose < 0) return -1
+            if (nextOpen in 0 until nextClose) {
+                val afterOpen = html.getOrNull(nextOpen + openToken.length)
+                if (afterOpen == null || afterOpen.isWhitespace() || afterOpen == '>' || afterOpen == '/') {
+                    depth++
+                }
+                idx = nextOpen + openToken.length
+            } else {
+                val gt = html.indexOf('>', nextClose + closeToken.length)
+                if (gt < 0) return -1
+                depth--
+                idx = gt + 1
+            }
+        }
+        return if (depth == 0) idx else -1
+    }
+
+    private fun extractSlugTokens(url: String): Set<String> {
+        val stopWords = setOf(
+            "the", "and", "for", "with", "from", "movie", "movies", "series", "season",
+            "episode", "bangla", "bengali", "hindi", "english", "dual", "audio", "dubbed",
+            "download", "free", "full", "web", "hd", "1080p", "720p", "480p", "4k", "watch", "online"
+        )
+        val path = url.substringAfter("://", url).substringAfter('/', "").substringBefore('?').substringBefore('#')
+        return path.lowercase(Locale.US)
+            .split(Regex("""[^a-z0-9]+"""))
+            .filter { it.length >= 3 && it !in stopWords && !it.all(Char::isDigit) }
+            .toSet()
+    }
+
+    private fun isEpisodeLinkForCurrentTitle(
+        resolvedUrl: String,
+        baseDetailUrl: String,
+        detailHost: String,
+        detailTokens: Set<String>
+    ): Boolean {
+        if (SafeUrlValidator.isDirectMediaUrl(resolvedUrl)) return true
+        val candHost = SafeUrlValidator.extractHost(resolvedUrl)
+        if (candHost.isBlank()) return false
+        if (candHost.contains("telegram") || candHost.contains("t.me") ||
+            candHost.contains("facebook") || candHost.contains("instagram") ||
+            candHost.contains("twitter") || candHost.contains("whatsapp")
+        ) {
+            return false
+        }
+        if (candHost != detailHost) return true
+        val lower = resolvedUrl.lowercase(Locale.US)
+        if (lower.contains("/p/") || lower.contains("/player/") || lower.contains("/embed/") ||
+            lower.contains("watch") || lower.contains("download") || lower.contains("stream")
+        ) {
+            return true
+        }
+        val cleanResolved = resolvedUrl.substringBefore('?').substringBefore('#').trimEnd('/')
+        val cleanBase = baseDetailUrl.substringBefore('?').substringBefore('#').trimEnd('/')
+        if (cleanResolved.equals(cleanBase, ignoreCase = true)) return true
+        if (detailTokens.isEmpty()) return true
+        val candTokens = extractSlugTokens(resolvedUrl)
+        return candTokens.any { it in detailTokens }
     }
 
     private fun extractBestImageUrl(fragment: String, baseUrl: String): String? {

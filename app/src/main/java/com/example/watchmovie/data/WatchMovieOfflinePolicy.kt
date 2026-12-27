@@ -38,7 +38,8 @@ sealed interface HlsPlaylistParseResult {
     data class MasterPlaylist(val bestVariantUrl: String, val qualityLabel: String) : HlsPlaylistParseResult
     data class MediaPlaylist(
         val segments: List<HlsSegmentSpec>,
-        val isFmp4: Boolean = false
+        val isFmp4: Boolean = false,
+        val totalDurationMs: Long = 0L
     ) : HlsPlaylistParseResult {
         val segmentUrls: List<String> get() = segments.map { it.url }
     }
@@ -48,6 +49,7 @@ sealed interface HlsPlaylistParseResult {
 object WatchOfflinePolicy {
     const val OFFLINE_DIR_NAME = "watch_offline"
     const val THUMBS_DIR_NAME = "thumbs"
+    const val SUBS_DIR_NAME = "subs"
     const val MAX_CONCURRENT_DOWNLOADS = 2
 
     fun buildOfflineKey(itemId: String, seasonNumber: Int = 0, episodeNumber: Int = 0): String =
@@ -235,10 +237,17 @@ object WatchOfflinePolicy {
         var pendingRangeEnd = -1L
         var lastRangeEndByUrl = mutableMapOf<String, Long>()
         var isFmp4 = false
+        var totalDurationSec = 0.0
         val segments = mutableListOf<HlsSegmentSpec>()
 
         for (line in lines) {
             when {
+                line.startsWith("#EXTINF:") -> {
+                    val durSec = line.substringAfter("#EXTINF:").substringBefore(',').trim().toDoubleOrNull()
+                    if (durSec != null && durSec > 0.0 && durSec.isFinite()) {
+                        totalDurationSec += durSec
+                    }
+                }
                 line.startsWith("#EXT-X-KEY:") -> {
                     val method = extractHlsAttr(line, "METHOD").uppercase(Locale.US).ifBlank { "NONE" }
                     if (method != "NONE" && method != "AES-128") {
@@ -319,7 +328,12 @@ object WatchOfflinePolicy {
         if (segments.isEmpty()) {
             return HlsPlaylistParseResult.Unsupported("No video segments found in stream.")
         }
-        return HlsPlaylistParseResult.MediaPlaylist(segments = segments, isFmp4 = isFmp4)
+        val totalDurationMs = (totalDurationSec * 1000.0).toLong().coerceAtLeast(0L)
+        return HlsPlaylistParseResult.MediaPlaylist(
+            segments = segments,
+            isFmp4 = isFmp4,
+            totalDurationMs = totalDurationMs
+        )
     }
 
     private fun extractHlsAttr(line: String, name: String): String {

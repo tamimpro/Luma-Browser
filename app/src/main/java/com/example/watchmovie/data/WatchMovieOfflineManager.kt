@@ -7,8 +7,11 @@ import com.example.watchmovie.model.WatchMediaItem
 import com.example.watchmovie.model.WatchMediaType
 import com.example.watchmovie.model.WatchSeason
 import com.example.watchmovie.model.WatchStreamSource
+import com.example.watchmovie.model.WatchSubtitleSource
 import com.example.watchmovie.source.SafeUrlValidator
 import com.example.watchmovie.source.StreamLinkResolver
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +44,7 @@ class WatchMovieOfflineManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val offlineRootDir: File = File(appContext.filesDir, WatchOfflinePolicy.OFFLINE_DIR_NAME).apply { mkdirs() }
     private val thumbsDir: File = File(offlineRootDir, WatchOfflinePolicy.THUMBS_DIR_NAME).apply { mkdirs() }
+    private val subsDir: File = File(offlineRootDir, WatchOfflinePolicy.SUBS_DIR_NAME).apply { mkdirs() }
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pauseFlags = ConcurrentHashMap<String, AtomicBoolean>()
@@ -111,7 +115,8 @@ class WatchMovieOfflineManager(
     suspend fun enqueueMovie(
         item: WatchMediaItem,
         stream: WatchStreamSource,
-        durationMs: Long = 0L
+        durationMs: Long = 0L,
+        subtitles: List<WatchSubtitleSource> = emptyList()
     ): Result<String> {
         if (!SafeUrlValidator.isSafeHttpsUrl(stream.url)) {
             return Result.failure(IllegalArgumentException("Only secure HTTPS streams can be saved offline."))
@@ -159,6 +164,9 @@ class WatchMovieOfflineManager(
         dao.upsertOfflineVideo(entity)
         pauseFlags[key]?.set(false)
         cancelFlags[key]?.set(false)
+        if (subtitles.isNotEmpty()) {
+            scope.launch { saveOfflineSubtitles(key, targetFile.absolutePath, subtitles, stream.headers) }
+        }
         pumpQueue()
         return Result.success(key)
     }
@@ -167,7 +175,8 @@ class WatchMovieOfflineManager(
         item: WatchMediaItem,
         season: WatchSeason,
         episode: WatchEpisode,
-        stream: WatchStreamSource
+        stream: WatchStreamSource,
+        subtitles: List<WatchSubtitleSource> = episode.subtitles
     ): Result<String> {
         if (!SafeUrlValidator.isSafeHttpsUrl(stream.url)) {
             return Result.failure(IllegalArgumentException("Only secure HTTPS streams can be saved offline."))
@@ -219,6 +228,9 @@ class WatchMovieOfflineManager(
         dao.upsertOfflineVideo(entity)
         pauseFlags[key]?.set(false)
         cancelFlags[key]?.set(false)
+        if (subtitles.isNotEmpty()) {
+            scope.launch { saveOfflineSubtitles(key, targetFile.absolutePath, subtitles, stream.headers) }
+        }
         pumpQueue()
         return Result.success(key)
     }
@@ -357,9 +369,98 @@ class WatchMovieOfflineManager(
         }
     }
 
+    fun loadOfflineSubtitles(entity: MovieOfflineVideoEntity): List<WatchSubtitleSource> {
+        if (entity.localFilePath.isBlank()) return emptyList()
+        val sidecar = File("${entity.localFilePath}.subs.json")
+        if (!sidecar.exists() || !sidecar.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(sidecar.readText(Charsets.UTF_8))
+            val subsRootCanonical = subsDir.canonicalFile.path + File.separator
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val path = obj.optString("path", "")
+                    if (path.isBlank()) continue
+                    val subFile = File(path).canonicalFile
+                    if (!subFile.path.startsWith(subsRootCanonical) || !subFile.exists() || subFile.length() <= 0L) continue
+                    val mime = obj.optString("mimeType", "text/vtt").ifBlank { "text/vtt" }
+                    add(
+                        WatchSubtitleSource(
+                            label = obj.optString("label", "Subtitle").ifBlank { "Subtitle" },
+                            language = obj.optString("language", "en").ifBlank { "en" },
+                            url = subFile.toURI().toString(),
+                            mimeType = mime
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveOfflineSubtitles(
+        offlineKey: String,
+        localVideoPath: String,
+        subtitles: List<WatchSubtitleSource>,
+        headers: Map<String, String>
+    ) {
+        val safeSubs = subtitles.filter { SafeUrlValidator.isSafeHttpsUrl(it.url) }.take(8)
+        if (safeSubs.isEmpty()) return
+        runCatching {
+            subsDir.mkdirs()
+            val stem = WatchOfflinePolicy.buildSafeFileStem(offlineKey)
+            val savedArr = JSONArray()
+            safeSubs.forEachIndexed { idx, sub ->
+                val isSrt = sub.mimeType.contains("subrip", ignoreCase = true) || sub.url.lowercase().contains(".srt")
+                val ext = if (isSrt) "srt" else "vtt"
+                val outFile = File(subsDir, "${stem}_$idx.$ext")
+                val conn = openHttpConnection(sub.url, headers, 0L)
+                val ok = try {
+                    if (conn.responseCode in 200..299) {
+                        conn.inputStream.use { input ->
+                            FileOutputStream(outFile).use { out ->
+                                input.copyTo(out)
+                            }
+                        }
+                        outFile.exists() && outFile.length() > 0L
+                    } else {
+                        false
+                    }
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    conn.disconnect()
+                }
+                if (ok) {
+                    savedArr.put(
+                        JSONObject().apply {
+                            put("label", sub.label)
+                            put("language", sub.language)
+                            put("mimeType", if (isSrt) "application/x-subrip" else "text/vtt")
+                            put("path", outFile.absolutePath)
+                        }
+                    )
+                }
+            }
+            if (savedArr.length() > 0) {
+                File("$localVideoPath.subs.json").writeText(savedArr.toString(), Charsets.UTF_8)
+            }
+        }
+    }
+
     private fun deleteFilesForEntity(entity: MovieOfflineVideoEntity) {
         runCatching {
             if (entity.localFilePath.isNotBlank()) {
+                val sidecar = File("${entity.localFilePath}.subs.json")
+                if (sidecar.exists()) {
+                    runCatching {
+                        val arr = JSONArray(sidecar.readText(Charsets.UTF_8))
+                        for (i in 0 until arr.length()) {
+                            val path = arr.optJSONObject(i)?.optString("path", "").orEmpty()
+                            if (path.isNotBlank()) File(path).delete()
+                        }
+                    }
+                    sidecar.delete()
+                }
                 File(entity.localFilePath).delete()
                 File("${entity.localFilePath}.part").delete()
             }
@@ -704,11 +805,13 @@ class WatchMovieOfflineManager(
                     partFile.delete()
                 }
                 val finalSize = (finalFile.length() - LumaOfflineVault.HEADER_SIZE).coerceAtLeast(0L)
+                val finalDurationMs = if (parseResult.totalDurationMs > 0L) parseResult.totalDurationMs else initial.durationMs
                 dao.upsertOfflineVideo(
                     initial.copy(
                         localFilePath = finalFile.absolutePath,
                         quality = qualityLabel,
                         formatHint = if (parseResult.isFmp4) "FMP4" else "TS",
+                        durationMs = finalDurationMs,
                         fileSizeBytes = finalSize,
                         downloadedBytes = finalSize,
                         totalBytes = finalSize,

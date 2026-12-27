@@ -260,7 +260,8 @@ data class WatchPlaybackRequest(
     val skipSegments: List<WatchSkipSegment> = emptyList(),
     val allSeasons: List<WatchSeason> = emptyList(),
     val fallbackStreams: List<WatchStreamSource> = emptyList(),
-    val isOfflineLocal: Boolean = false
+    val isOfflineLocal: Boolean = false,
+    val fallbackDurationMs: Long = 0L
 ) {
     val progressKey: String
         get() = if (episode != null) {
@@ -283,7 +284,8 @@ data class WatchPlayerTrackOption(
     val detail: String = "",
     val heightPx: Int = 0,
     val bitrateBps: Int = 0,
-    val isSelected: Boolean = false
+    val isSelected: Boolean = false,
+    val isSupported: Boolean = true
 )
 
 object WatchLanguageUtils {

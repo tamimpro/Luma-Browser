@@ -8,6 +8,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,12 +31,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.CircularProgressIndicator
@@ -119,6 +130,7 @@ fun WatchMovieRoot(
     val resolvingTitle by watchViewModel.resolvingPlaybackTitle.collectAsStateWithLifecycle()
     val showDirectUrlDialog by watchViewModel.showDirectUrlDialog.collectAsStateWithLifecycle()
     val toastMessage by watchViewModel.statusToast.collectAsStateWithLifecycle()
+    val downloadBanner by watchViewModel.downloadBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -466,6 +478,114 @@ fun WatchMovieRoot(
                             .testTag("watch_resolving_cancel_button")
                     ) {
                         Text("Cancel", color = Color.White)
+                    }
+                }
+            }
+        }
+
+        // Top-screen download status banner so users immediately see when a download starts.
+        AnimatedVisibility(
+            visible = downloadBanner != null,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(220)),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 10.dp, start = 14.dp, end = 14.dp)
+                .widthIn(max = 520.dp)
+        ) {
+            val banner = downloadBanner
+            if (banner != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = WatchColors.SurfaceElevated.copy(alpha = 0.96f),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (banner.isError) WatchColors.AccentRed.copy(alpha = 0.7f) else WatchColors.AccentRedGlow.copy(alpha = 0.55f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .testTag("watch_download_top_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            if (banner.isError) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = "Download error",
+                                    tint = WatchColors.AccentRedGlow,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = WatchColors.AccentRedGlow,
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Download started",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = banner.title,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = banner.subtitle,
+                                color = WatchColors.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!banner.isError) {
+                            TextButton(
+                                onClick = {
+                                    watchViewModel.dismissDownloadBanner()
+                                    watchViewModel.openOfflineTab()
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("watch_download_top_banner_view")
+                            ) {
+                                Text(
+                                    text = "View",
+                                    color = WatchColors.AccentRedGlow,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { watchViewModel.dismissDownloadBanner() },
+                            modifier = Modifier.testTag("watch_download_top_banner_close")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss download notice",
+                                tint = WatchColors.TextSecondary
+                            )
+                        }
                     }
                 }
             }

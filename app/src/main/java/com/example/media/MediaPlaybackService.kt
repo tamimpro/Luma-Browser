@@ -185,7 +185,8 @@ object MediaPlaybackBridge {
 
     private fun sanitize(info: ActiveMediaInfo): ActiveMediaInfo = info.copy(
         title = LumaBrandPolicy.sanitizeUserVisibleBrand(info.title),
-        artist = LumaBrandPolicy.sanitizeUserVisibleBrand(info.artist)
+        artist = LumaBrandPolicy.sanitizeUserVisibleBrand(info.artist),
+        artwork = info.artwork?.takeIf { !it.isRecycled }
     )
 
     fun updateMedia(info: ActiveMediaInfo) {
@@ -535,85 +536,89 @@ class MediaPlaybackService : Service() {
                 networkCallbackRegistered = true
             }
         }
-        mediaSession = MediaSession(this, "LumaMediaSession").apply {
-            setCallback(object : MediaSession.Callback() {
-                override fun onPlay() {
-                    userExplicitlyPaused = false
-                    MediaPlaybackBridge.userExplicitlyStopped = false
-                    requestAudioFocus()
-                    syncWakeLock(MediaPlaybackBridge.mediaInfo.value.copy(isPlaying = true, isActive = true))
-                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPlayCommand?.invoke() }
-                }
-
-                override fun onPause() {
-                    userExplicitlyPaused = true
-                    releaseWakeLock()
-                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
-                }
-
-                override fun onSkipToNext() {
-                    userExplicitlyPaused = false
-                    MediaPlaybackBridge.userExplicitlyStopped = false
-                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
-                }
-
-                override fun onSkipToPrevious() {
-                    userExplicitlyPaused = false
-                    MediaPlaybackBridge.userExplicitlyStopped = false
-                    SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPreviousCommand?.invoke() }
-                }
-
-                override fun onSeekTo(pos: Long) {
-                    SafeUtils.safeRun("MediaService") {
-                        MediaPlaybackBridge.onSeekToCommand?.invoke((pos.coerceAtLeast(0L)) / 1000.0)
+        SafeUtils.safeRun("MediaService") {
+            mediaSession = MediaSession(this, "LumaMediaSession").apply {
+                setCallback(object : MediaSession.Callback() {
+                    override fun onPlay() {
+                        userExplicitlyPaused = false
+                        MediaPlaybackBridge.userExplicitlyStopped = false
+                        requestAudioFocus()
+                        syncWakeLock(MediaPlaybackBridge.mediaInfo.value.copy(isPlaying = true, isActive = true))
+                        SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPlayCommand?.invoke() }
                     }
-                }
 
-                override fun onStop() {
-                    stopPlaybackAndService(invokeBridgeStop = true)
-                }
-
-                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
-                    val event = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    override fun onPause() {
+                        userExplicitlyPaused = true
+                        releaseWakeLock()
+                        SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
                     }
-                    if (event != null && event.action == KeyEvent.ACTION_DOWN) {
-                        when (event.keyCode) {
-                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                            KeyEvent.KEYCODE_HEADSETHOOK -> {
-                                if (MediaPlaybackBridge.mediaInfo.value.isPlaying) onPause() else onPlay()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                onPlay()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                                onPause()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                                onSkipToNext()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                                onSkipToPrevious()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_STOP -> {
-                                onStop()
-                                return true
-                            }
+
+                    override fun onSkipToNext() {
+                        userExplicitlyPaused = false
+                        MediaPlaybackBridge.userExplicitlyStopped = false
+                        SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
+                    }
+
+                    override fun onSkipToPrevious() {
+                        userExplicitlyPaused = false
+                        MediaPlaybackBridge.userExplicitlyStopped = false
+                        SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPreviousCommand?.invoke() }
+                    }
+
+                    override fun onSeekTo(pos: Long) {
+                        SafeUtils.safeRun("MediaService") {
+                            MediaPlaybackBridge.onSeekToCommand?.invoke((pos.coerceAtLeast(0L)) / 1000.0)
                         }
                     }
-                    return super.onMediaButtonEvent(mediaButtonIntent)
-                }
-            })
-            isActive = true
+
+                    override fun onStop() {
+                        stopPlaybackAndService(invokeBridgeStop = true)
+                    }
+
+                    override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                        val event = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                        }
+                        if (event != null && event.action == KeyEvent.ACTION_DOWN) {
+                            when (event.keyCode) {
+                                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                                KeyEvent.KEYCODE_HEADSETHOOK -> {
+                                    if (MediaPlaybackBridge.mediaInfo.value.isPlaying) onPause() else onPlay()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                    onPlay()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                    onPause()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                                    onSkipToNext()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                                    onSkipToPrevious()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                    onStop()
+                                    return true
+                                }
+                            }
+                        }
+                        return super.onMediaButtonEvent(mediaButtonIntent)
+                    }
+                })
+                isActive = true
+            }
         }
+        // Promote immediately in onCreate so startForegroundService never times out on slow starts or ACTION_STOP.
+        promoteToForeground(MediaPlaybackBridge.mediaInfo.value, mediaSession)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -629,11 +634,12 @@ class MediaPlaybackService : Service() {
             }
         }
 
-        // Call startForeground immediately on cold start so Android 12+ never throws ForegroundServiceDidNotStartInTimeException.
+        // Call startForeground synchronously outside metadata/artwork error handling.
         var postedForegroundInThisStart = false
         val initialInfo = MediaPlaybackBridge.mediaInfo.value
         if (!isForeground) {
-            updateSessionAndNotification(initialInfo)
+            promoteToForeground(initialInfo, mediaSession)
+            updateMediaSessionState(initialInfo, mediaSession)
             postedForegroundInThisStart = true
         }
 
@@ -760,52 +766,96 @@ class MediaPlaybackService : Service() {
     }
 
     private fun updateSessionAndNotification(info: ActiveMediaInfo) {
-        SafeUtils.safeRun("MediaService") {
-            val session = mediaSession
-            if (session != null) {
-                val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-                var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP
-                if (info.canSeek) {
-                    actions = actions or PlaybackState.ACTION_SEEK_TO
-                }
-                val speed = if (info.isPlaying) info.playbackRate.coerceIn(0.25f, 3.0f) else 0f
-                session.setPlaybackState(
-                    PlaybackState.Builder()
-                        .setActions(actions)
-                        .setState(stateCode, info.positionMs, speed)
-                        .build()
-                )
-                val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
-                val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
-                session.setMetadata(
-                    MediaMetadata.Builder()
-                        .putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle)
-                        .putString(MediaMetadata.METADATA_KEY_ARTIST, safeArtist)
-                        .apply {
-                            if (info.durationMs > 0L) {
-                                putLong(MediaMetadata.METADATA_KEY_DURATION, info.durationMs)
-                            }
-                            info.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ART, it) }
-                        }
-                        .build()
-                )
-            }
+        val session = mediaSession
+        updateMediaSessionState(info, session)
+        promoteToForeground(info, session)
+    }
 
-            // Always post startForeground immediately even if MediaSession failed to allocate.
-            val notification = buildNotification(info, session)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
+    private fun updateMediaSessionState(info: ActiveMediaInfo, session: MediaSession?) {
+        if (session == null) return
+        SafeUtils.safeRun("MediaService") {
+            val stateCode = if (info.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+            var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP
+            if (info.canSeek) {
+                actions = actions or PlaybackState.ACTION_SEEK_TO
             }
+            val speed = if (info.isPlaying) info.playbackRate.coerceIn(0.25f, 3.0f) else 0f
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(stateCode, info.positionMs, speed)
+                    .build()
+            )
+            val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
+            val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
+            val safeArtwork = info.artwork?.takeIf { !it.isRecycled }
+            session.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, safeArtist)
+                    .apply {
+                        if (info.durationMs > 0L) {
+                            putLong(MediaMetadata.METADATA_KEY_DURATION, info.durationMs)
+                        }
+                        if (safeArtwork != null) {
+                            putBitmap(MediaMetadata.METADATA_KEY_ART, safeArtwork)
+                        }
+                    }
+                    .build()
+            )
+        }
+    }
+
+    private fun promoteToForeground(info: ActiveMediaInfo, session: MediaSession?) {
+        SafeUtils.safeRun("MediaService") {
+            createNotificationChannel()
+        }
+        val notification = try {
+            buildNotification(info, session)
+        } catch (_: Throwable) {
+            buildMinimalNotification(info)
+        }
+        val started = SafeUtils.safeCall("MediaService", false) {
+            callStartForegroundCompat(notification)
+            true
+        }
+        if (!started) {
+            val fallbackNotification = buildMinimalNotification(info)
+            SafeUtils.safeRun("MediaService") {
+                callStartForegroundCompat(fallbackNotification)
+                isForeground = true
+            }
+        } else {
             isForeground = true
         }
+    }
+
+    private fun callStartForegroundCompat(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildMinimalNotification(info: ActiveMediaInfo): Notification {
+        val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
+        val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(safeTitle)
+            .setContentText(safeArtist)
+            .setSmallIcon(R.drawable.ic_stat_luma)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(info.isPlaying)
+            .setOnlyAlertOnce(true)
+            .build()
     }
 
     private fun buildNotification(info: ActiveMediaInfo, session: MediaSession?): Notification {
@@ -874,12 +924,13 @@ class MediaPlaybackService : Service() {
 
         val safeTitle = LumaBrandPolicy.resolveMediaNotificationTitle(info.title)
         val safeArtist = LumaBrandPolicy.resolveMediaNotificationSubtitle(info.artist, LumaBrandPolicy.APP_FULL_NAME)
+        val safeArtwork = info.artwork?.takeIf { !it.isRecycled }
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSubText(LumaBrandPolicy.APP_BRAND_NAME)
             .setContentTitle(safeTitle)
             .setContentText(safeArtist)
             .setSmallIcon(R.drawable.ic_stat_luma)
-            .setLargeIcon(info.artwork)
+            .setLargeIcon(safeArtwork)
             .setContentIntent(openIntent)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)

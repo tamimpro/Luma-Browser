@@ -136,11 +136,7 @@ object Pd2PayloadParser {
             )
         }
 
-        val isSeries = rawEpisodes.size > 1 || rawEpisodes.any { ep ->
-            val num = (ep["number"] as? JsonPrimitive)?.intOrNull ?: 0
-            val label = ep.stringField("label")
-            num > 0 || (label.isNotBlank() && !label.equals("Movie", ignoreCase = true))
-        }
+        val isSeries = rawEpisodes.size > 1
 
         if (!isSeries) {
             val ep0 = rawEpisodes.first()
@@ -203,7 +199,7 @@ object Pd2PayloadParser {
             movieStreams = emptyList(),
             subtitles = topSubs,
             seasons = seasons,
-            isSeries = seasons.isNotEmpty()
+            isSeries = seasons.sumOf { it.episodes.size } > 1
         )
     }
 

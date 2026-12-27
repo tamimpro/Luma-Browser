@@ -780,10 +780,13 @@ fun WatchPlayerScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val subLine = request.episode?.let { "${it.codeLabel} \u00B7 ${it.title}" }
-                                ?: listOf(request.stream.qualityLabel, request.item.language)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" \u00B7 ")
+                            val subLine = buildList {
+                                if (request.isOfflineLocal) add("Offline")
+                                request.episode?.let { add("${it.codeLabel} \u00B7 ${it.title}") } ?: run {
+                                    if (request.stream.qualityLabel.isNotBlank()) add(request.stream.qualityLabel)
+                                    if (request.item.language.isNotBlank()) add(request.item.language)
+                                }
+                            }.joinToString(" \u00B7 ")
                             if (subLine.isNotBlank()) {
                                 Text(
                                     text = subLine,
@@ -1128,7 +1131,12 @@ fun WatchPlayerScreen(
                                 }
                             }
                             PlayerSheet.AUDIO_SUB -> {
-                                Text("Audio Tracks", color = WatchColors.AccentRed, style = MaterialTheme.typography.labelLarge)
+                                val audioHeader = if (uiState.audioTracks.size > 1) {
+                                    "Audio Tracks (${uiState.audioTracks.size})"
+                                } else {
+                                    "Audio Tracks"
+                                }
+                                Text(audioHeader, color = WatchColors.AccentRed, style = MaterialTheme.typography.labelLarge)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 if (uiState.audioTracks.isEmpty()) {
                                     Text(

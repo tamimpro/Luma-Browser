@@ -297,7 +297,7 @@ fun WatchMovieDetailScreen(
 
                 val movieOffline = offlineMap[item.id]
                 val movieLive = offlineLiveProgress[item.id]
-                if (seasons.isEmpty()) {
+                if (!isMultiEpisodeSeries) {
                     Spacer(modifier = Modifier.height(8.dp))
                     MovieOfflineActionButton(
                         offline = movieOffline,
@@ -374,7 +374,7 @@ fun WatchMovieDetailScreen(
             }
         }
 
-        if (seasons.isNotEmpty() && activeSeason != null) {
+        if (isMultiEpisodeSeries && activeSeason != null) {
             item {
                 Spacer(modifier = Modifier.height(18.dp))
                 HorizontalDivider(color = WatchColors.Outline)

@@ -17,14 +17,14 @@ class Round40FixesTest {
 
     @Test
     fun versionBumpedOnceTo1_1_38_vc40_andAppIdUnchanged() {
-        assertEquals(44, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.41", BuildConfig.VERSION_NAME)
+        assertEquals(45, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.42", BuildConfig.VERSION_NAME)
         val gradle = readProjectFile("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 44"))
-        assertTrue(gradle.contains("""versionName = "1.2.41""""))
+        assertTrue(gradle.contains("versionCode = 45"))
+        assertTrue(gradle.contains("""versionName = "1.2.42""""))
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
         val flm = readProjectFile("app/src/main/java/com/example/data/FilterListManager.kt")
-        assertTrue(flm.contains("LumaBrowser/1.2.41"))
+        assertTrue(flm.contains("LumaBrowser/1.2.42"))
     }
 
     @Test
