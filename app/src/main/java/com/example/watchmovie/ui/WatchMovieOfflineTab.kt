@@ -447,7 +447,7 @@ private fun OfflineStorageHeaderCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${summary.completedMovies} movies \u00B7 ${summary.completedEpisodes} episodes",
+                                text = "${summary.completedMovies} movies \u00B7 ${summary.completedEpisodes} episodes \u00B7 App-only",
                                 color = WatchColors.TextSecondary,
                                 fontSize = 11.sp
                             )
@@ -502,7 +502,10 @@ private fun OfflineStorageHeaderCard(
                     if (summary.pausedCount > 0 || summary.failedCount > 0) {
                         Button(
                             onClick = onResumeAll,
-                            colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = WatchColors.AccentRed,
+                                contentColor = Color.White
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -721,7 +724,10 @@ private fun OfflineQueueCard(
                     }
                     isPaused -> Button(
                         onClick = onResume,
-                        colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WatchColors.AccentRed,
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -733,7 +739,10 @@ private fun OfflineQueueCard(
                     }
                     isFailed -> Button(
                         onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WatchColors.AccentRed,
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -1138,7 +1147,10 @@ private fun OfflineEmptyState(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onBrowseHome,
-                    colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WatchColors.AccentRed,
+                        contentColor = Color.White
+                    ),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Browse Movies", fontWeight = FontWeight.Bold)

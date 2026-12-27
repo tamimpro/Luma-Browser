@@ -98,6 +98,18 @@ fun WatchMovieRoot(
     val myListSubTab by watchViewModel.myListSubTab.collectAsStateWithLifecycle()
     val offlineVideos by watchViewModel.offlineVideos.collectAsStateWithLifecycle()
     val offlineLiveProgress by watchViewModel.offlineLiveProgress.collectAsStateWithLifecycle()
+    val activeOfflineItems = remember(offlineVideos) {
+        offlineVideos.filter {
+            it.status == com.example.watchmovie.data.WatchOfflineStatus.DOWNLOADING ||
+                it.status == com.example.watchmovie.data.WatchOfflineStatus.QUEUED
+        }
+    }
+    val activeOfflineProgress = remember(activeOfflineItems) {
+        if (activeOfflineItems.isEmpty()) -1f
+        else activeOfflineItems.sumOf {
+            com.example.watchmovie.data.WatchOfflinePolicy.progressFraction(it).toDouble()
+        }.toFloat() / activeOfflineItems.size.toFloat()
+    }
     val combinedProgressMap by watchViewModel.combinedProgressMap.collectAsStateWithLifecycle()
     val continueWatching by watchViewModel.continueWatching.collectAsStateWithLifecycle()
     val history by watchViewModel.history.collectAsStateWithLifecycle()
@@ -166,9 +178,9 @@ fun WatchMovieRoot(
                                 selected = selected,
                                 onClick = { watchViewModel.selectTab(tab) },
                                 icon = {
-                                    Icon(
-                                        imageVector = tabIcon(tab),
-                                        contentDescription = tabLabel(tab)
+                                    WatchTabIconWithProgress(
+                                        tab = tab,
+                                        activeOfflineProgress = if (tab == WatchMovieTab.MY_LIST) activeOfflineProgress else -1f
                                     )
                                 },
                                 label = { Text(tabLabel(tab), maxLines = 1) },
@@ -204,7 +216,12 @@ fun WatchMovieRoot(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { watchViewModel.selectTab(tab) },
-                                icon = { Icon(tabIcon(tab), contentDescription = tabLabel(tab)) },
+                                icon = {
+                                    WatchTabIconWithProgress(
+                                        tab = tab,
+                                        activeOfflineProgress = if (tab == WatchMovieTab.MY_LIST) activeOfflineProgress else -1f
+                                    )
+                                },
                                 label = { Text(tabLabel(tab)) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = WatchColors.AccentRed,
@@ -474,6 +491,42 @@ private fun routeContentKey(route: WatchMovieRoute): String = when (route) {
     is WatchMovieRoute.Main -> "main_${route.tab.name}"
     is WatchMovieRoute.Detail -> "detail_${route.item.id}"
     is WatchMovieRoute.Player -> "player"
+}
+
+@Composable
+private fun WatchTabIconWithProgress(
+    tab: WatchMovieTab,
+    activeOfflineProgress: Float
+) {
+    if (activeOfflineProgress >= 0f) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(28.dp)) {
+            if (activeOfflineProgress > 0.01f) {
+                CircularProgressIndicator(
+                    progress = { activeOfflineProgress },
+                    color = WatchColors.AccentRedGlow,
+                    trackColor = Color.White.copy(alpha = 0.22f),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CircularProgressIndicator(
+                    color = WatchColors.AccentRedGlow,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Icon(
+                imageVector = tabIcon(tab),
+                contentDescription = tabLabel(tab),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    } else {
+        Icon(
+            imageVector = tabIcon(tab),
+            contentDescription = tabLabel(tab)
+        )
+    }
 }
 
 private fun tabLabel(tab: WatchMovieTab) = when (tab) {

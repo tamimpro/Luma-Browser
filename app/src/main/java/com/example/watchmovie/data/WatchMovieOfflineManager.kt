@@ -20,12 +20,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class WatchMovieOfflineManager(
     context: Context,
@@ -43,6 +48,8 @@ class WatchMovieOfflineManager(
 
     private val _liveProgress = MutableStateFlow<Map<String, WatchOfflineLiveProgress>>(emptyMap())
     val liveProgress: StateFlow<Map<String, WatchOfflineLiveProgress>> = _liveProgress.asStateFlow()
+
+    private val masterVaultKey: ByteArray = LumaOfflineVault.ensureNoMediaAndKey(offlineRootDir)
 
     init {
         scope.launch {
@@ -115,8 +122,7 @@ class WatchMovieOfflineManager(
             return Result.success(key)
         }
         val now = System.currentTimeMillis()
-        val ext = WatchOfflinePolicy.inferVideoExtension(stream.url, stream.formatHint)
-        val targetFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.$ext")
+        val targetFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.${LumaOfflineVault.VAULT_EXTENSION}")
         val mergedHeaders = WatchOfflinePolicy.serializeHeaders(
             buildMap {
                 putAll(stream.headers)
@@ -172,8 +178,7 @@ class WatchMovieOfflineManager(
             return Result.success(key)
         }
         val now = System.currentTimeMillis()
-        val ext = WatchOfflinePolicy.inferVideoExtension(stream.url, stream.formatHint)
-        val targetFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.$ext")
+        val targetFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.${LumaOfflineVault.VAULT_EXTENSION}")
         val mergedHeaders = WatchOfflinePolicy.serializeHeaders(
             buildMap {
                 putAll(stream.headers)
@@ -440,22 +445,42 @@ class WatchMovieOfflineManager(
         cancelFlag: AtomicBoolean
     ) {
         val key = initial.offlineKey
-        val finalFile = File(initial.localFilePath)
-        val partFile = File("${initial.localFilePath}.part")
-        var downloaded = if (partFile.exists()) partFile.length() else 0L
+        val finalFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.${LumaOfflineVault.VAULT_EXTENSION}")
+        val partFile = File("${finalFile.absolutePath}.part")
+
+        var existingSalt = LumaOfflineVault.readSaltIfVaultFile(partFile)
+        var downloaded = if (existingSalt != null) {
+            (partFile.length() - LumaOfflineVault.HEADER_SIZE).coerceAtLeast(0L)
+        } else {
+            if (partFile.exists()) partFile.delete()
+            0L
+        }
 
         val conn = openHttpConnection(initial.remoteUrl, headers, rangeStartBytes = downloaded)
         try {
             val code = conn.responseCode
-            if (code == 416 && downloaded > 0L) {
-                // Server reports range already complete.
+            val resolvedUrl = conn.url?.toString().orEmpty()
+            val mime = conn.contentType.orEmpty().lowercase()
+            if (mime.contains("mpegurl") || mime.contains("m3u8") || resolvedUrl.lowercase().contains(".m3u8")) {
+                conn.disconnect()
+                runHlsDownload(
+                    initial.copy(remoteUrl = resolvedUrl.ifBlank { initial.remoteUrl }, formatHint = "HLS"),
+                    headers,
+                    pauseFlag,
+                    cancelFlag
+                )
+                return
+            }
+            if (code == 416 && downloaded > 0L && existingSalt != null) {
+                if (finalFile.exists()) finalFile.delete()
                 partFile.renameTo(finalFile)
+                val plainSize = (finalFile.length() - LumaOfflineVault.HEADER_SIZE).coerceAtLeast(0L)
                 dao.upsertOfflineVideo(
                     initial.copy(
                         localFilePath = finalFile.absolutePath,
-                        fileSizeBytes = finalFile.length(),
-                        downloadedBytes = finalFile.length(),
-                        totalBytes = finalFile.length(),
+                        fileSizeBytes = plainSize,
+                        downloadedBytes = plainSize,
+                        totalBytes = plainSize,
                         status = WatchOfflineStatus.COMPLETED,
                         errorMessage = "",
                         updatedAt = System.currentTimeMillis()
@@ -466,17 +491,20 @@ class WatchMovieOfflineManager(
             if (code !in 200..299) {
                 throw IllegalStateException("Server returned HTTP $code")
             }
-            val append = code == HttpURLConnection.HTTP_PARTIAL && downloaded > 0L
+            val append = code == HttpURLConnection.HTTP_PARTIAL && downloaded > 0L && existingSalt != null
             if (!append) {
                 downloaded = 0L
+                existingSalt = LumaOfflineVault.randomSalt()
             }
+            val salt = existingSalt!!
+            val fileKey = LumaOfflineVault.deriveFileKey(masterVaultKey, salt)
+
             val contentLength = conn.contentLengthLong
             val totalBytes = when {
                 append && contentLength > 0L -> downloaded + contentLength
                 !append && contentLength > 0L -> contentLength
                 else -> initial.totalBytes
             }
-            val mime = conn.contentType.orEmpty().lowercase()
             if (mime.contains("text/html")) {
                 throw IllegalStateException("Stream link expired. Open the title and try saving again.")
             }
@@ -487,6 +515,9 @@ class WatchMovieOfflineManager(
             val buffer = ByteArray(32 * 1024)
 
             FileOutputStream(partFile, append).use { out ->
+                if (!append) {
+                    out.write(LumaOfflineVault.buildVaultHeader(salt))
+                }
                 conn.inputStream.use { input ->
                     while (true) {
                         if (cancelFlag.get()) {
@@ -496,6 +527,7 @@ class WatchMovieOfflineManager(
                         if (pauseFlag.get() || !kotlin.coroutines.coroutineContext.isActive) {
                             dao.upsertOfflineVideo(
                                 initial.copy(
+                                    localFilePath = finalFile.absolutePath,
                                     downloadedBytes = downloaded,
                                     totalBytes = totalBytes,
                                     status = WatchOfflineStatus.PAUSED,
@@ -506,6 +538,7 @@ class WatchMovieOfflineManager(
                         }
                         val read = input.read(buffer)
                         if (read <= 0) break
+                        LumaOfflineVault.xorCtr(fileKey, salt, downloaded, buffer, 0, read)
                         out.write(buffer, 0, read)
                         downloaded += read
 
@@ -519,6 +552,7 @@ class WatchMovieOfflineManager(
                             if (!pauseFlag.get() && !cancelFlag.get()) {
                                 dao.upsertOfflineVideo(
                                     initial.copy(
+                                        localFilePath = finalFile.absolutePath,
                                         downloadedBytes = downloaded,
                                         totalBytes = totalBytes,
                                         status = WatchOfflineStatus.DOWNLOADING,
@@ -536,7 +570,7 @@ class WatchMovieOfflineManager(
                 partFile.copyTo(finalFile, overwrite = true)
                 partFile.delete()
             }
-            val finalSize = finalFile.length()
+            val finalSize = (finalFile.length() - LumaOfflineVault.HEADER_SIZE).coerceAtLeast(0L)
             dao.upsertOfflineVideo(
                 initial.copy(
                     localFilePath = finalFile.absolutePath,
@@ -567,7 +601,7 @@ class WatchMovieOfflineManager(
         var parseResult: HlsPlaylistParseResult
         var hops = 0
         while (true) {
-            if (hops++ > 3) throw IllegalStateException("Too many playlist redirects.")
+            if (hops++ > 4) throw IllegalStateException("Too many playlist redirects.")
             val body = fetchText(playlistUrl, headers)
             parseResult = WatchOfflinePolicy.parseHlsPlaylist(playlistUrl, body, preferredHeight)
             if (parseResult is HlsPlaylistParseResult.MasterPlaylist) {
@@ -581,21 +615,34 @@ class WatchMovieOfflineManager(
             is HlsPlaylistParseResult.Unsupported -> throw IllegalStateException(parseResult.reason)
             is HlsPlaylistParseResult.MasterPlaylist -> throw IllegalStateException("Could not resolve media playlist.")
             is HlsPlaylistParseResult.MediaPlaylist -> {
-                val segments = parseResult.segmentUrls
-                val finalFile = File(initial.localFilePath.replace(Regex("\\.[a-z0-9]+$"), ".ts"))
+                val segments = parseResult.segments
+                val finalFile = File(offlineRootDir, "${WatchOfflinePolicy.buildSafeFileStem(key)}.${LumaOfflineVault.VAULT_EXTENSION}")
                 val partFile = File("${finalFile.absolutePath}.part")
-                val resumeIdx = if (partFile.exists() && initial.downloadedSegments in 1 until segments.size && initial.totalSegments == segments.size) {
-                    initial.downloadedSegments
-                } else {
+
+                val existingSalt = LumaOfflineVault.readSaltIfVaultFile(partFile)
+                val canResume = existingSalt != null &&
+                    initial.downloadedSegments in 1 until segments.size &&
+                    initial.totalSegments == segments.size
+                val resumeIdx = if (canResume) initial.downloadedSegments else 0
+                val salt = if (canResume) existingSalt!! else {
                     if (partFile.exists()) partFile.delete()
-                    0
+                    LumaOfflineVault.randomSalt()
                 }
-                var downloadedBytes = if (partFile.exists()) partFile.length() else 0L
+                val fileKey = LumaOfflineVault.deriveFileKey(masterVaultKey, salt)
+
+                var downloadedBytes = if (canResume) {
+                    (partFile.length() - LumaOfflineVault.HEADER_SIZE).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
                 val startTs = System.currentTimeMillis()
                 val startBytes = downloadedBytes
-                val buffer = ByteArray(16 * 1024)
+                val keyCache = HashMap<String, ByteArray>()
 
-                FileOutputStream(partFile, resumeIdx > 0).use { out ->
+                FileOutputStream(partFile, canResume).use { out ->
+                    if (!canResume) {
+                        out.write(LumaOfflineVault.buildVaultHeader(salt))
+                    }
                     for (idx in resumeIdx until segments.size) {
                         if (cancelFlag.get()) {
                             partFile.delete()
@@ -615,21 +662,12 @@ class WatchMovieOfflineManager(
                             )
                             return
                         }
-                        val segConn = openHttpConnection(segments[idx], headers, rangeStartBytes = 0L)
-                        try {
-                            if (segConn.responseCode !in 200..299) {
-                                throw IllegalStateException("Segment ${idx + 1} failed (HTTP ${segConn.responseCode})")
-                            }
-                            segConn.inputStream.use { input ->
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read <= 0) break
-                                    out.write(buffer, 0, read)
-                                    downloadedBytes += read
-                                }
-                            }
-                        } finally {
-                            segConn.disconnect()
+                        val seg = segments[idx]
+                        val segBytes = downloadHlsSegmentBytes(seg, headers, keyCache)
+                        if (segBytes.isNotEmpty()) {
+                            LumaOfflineVault.xorCtr(fileKey, salt, downloadedBytes, segBytes, 0, segBytes.size)
+                            out.write(segBytes)
+                            downloadedBytes += segBytes.size
                         }
 
                         if (!pauseFlag.get() && !cancelFlag.get()) {
@@ -646,6 +684,7 @@ class WatchMovieOfflineManager(
                                     initial.copy(
                                         localFilePath = finalFile.absolutePath,
                                         quality = qualityLabel,
+                                        formatHint = if (parseResult.isFmp4) "FMP4" else "TS",
                                         downloadedBytes = downloadedBytes,
                                         totalBytes = estTotal,
                                         downloadedSegments = completedSegs,
@@ -664,11 +703,12 @@ class WatchMovieOfflineManager(
                     partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
                 }
-                val finalSize = finalFile.length()
+                val finalSize = (finalFile.length() - LumaOfflineVault.HEADER_SIZE).coerceAtLeast(0L)
                 dao.upsertOfflineVideo(
                     initial.copy(
                         localFilePath = finalFile.absolutePath,
                         quality = qualityLabel,
+                        formatHint = if (parseResult.isFmp4) "FMP4" else "TS",
                         fileSizeBytes = finalSize,
                         downloadedBytes = finalSize,
                         totalBytes = finalSize,
@@ -681,6 +721,79 @@ class WatchMovieOfflineManager(
                 )
             }
         }
+    }
+
+    private fun downloadHlsSegmentBytes(
+        seg: HlsSegmentSpec,
+        headers: Map<String, String>,
+        keyCache: MutableMap<String, ByteArray>
+    ): ByteArray {
+        val conn = openHttpConnection(
+            rawUrl = seg.url,
+            headers = headers,
+            rangeStartBytes = if (seg.byteRangeStart >= 0L) seg.byteRangeStart else 0L,
+            rangeEndBytes = seg.byteRangeEnd
+        )
+        val rawBytes = try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("Segment failed (HTTP ${conn.responseCode})")
+            }
+            conn.inputStream.use { input ->
+                val baos = ByteArrayOutputStream(64 * 1024)
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    baos.write(buf, 0, r)
+                }
+                baos.toByteArray()
+            }
+        } finally {
+            conn.disconnect()
+        }
+
+        if (seg.keyMethod.equals("AES-128", ignoreCase = true) && seg.keyUri.isNotBlank()) {
+            val aesKey = keyCache.getOrPut(seg.keyUri) {
+                val keyConn = openHttpConnection(seg.keyUri, headers, 0L)
+                try {
+                    if (keyConn.responseCode !in 200..299) {
+                        throw IllegalStateException("Failed to fetch stream key (HTTP ${keyConn.responseCode})")
+                    }
+                    val bytes = keyConn.inputStream.use { it.readBytes() }
+                    if (bytes.size != 16) {
+                        throw IllegalStateException("Invalid AES-128 key size (${bytes.size} bytes)")
+                    }
+                    bytes
+                } finally {
+                    keyConn.disconnect()
+                }
+            }
+            val iv = buildHlsAesIv(seg.keyIvHex, seg.mediaSequence)
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
+            return cipher.doFinal(rawBytes)
+        }
+        return rawBytes
+    }
+
+    private fun buildHlsAesIv(ivHex: String, mediaSequence: Long): ByteArray {
+        val iv = ByteArray(16)
+        val cleanHex = ivHex.trim().removePrefix("0x").removePrefix("0X")
+        if (cleanHex.isNotEmpty()) {
+            val parsed = runCatching { BigInteger(cleanHex, 16).toByteArray() }.getOrNull()
+            if (parsed != null) {
+                val srcStart = (parsed.size - 16).coerceAtLeast(0)
+                val copyLen = parsed.size - srcStart
+                System.arraycopy(parsed, srcStart, iv, 16 - copyLen, copyLen)
+                return iv
+            }
+        }
+        var seq = mediaSequence
+        for (i in 15 downTo 8) {
+            iv[i] = (seq and 0xFFL).toByte()
+            seq = seq ushr 8
+        }
+        return iv
     }
 
     private fun downloadThumbnailIfAvailable(entity: MovieOfflineVideoEntity): String {
@@ -710,7 +823,8 @@ class WatchMovieOfflineManager(
     private fun openHttpConnection(
         rawUrl: String,
         headers: Map<String, String>,
-        rangeStartBytes: Long
+        rangeStartBytes: Long,
+        rangeEndBytes: Long = -1L
     ): HttpURLConnection {
         val conn = URL(rawUrl).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
@@ -722,8 +836,13 @@ class WatchMovieOfflineManager(
                 conn.setRequestProperty(k, v)
             }
         }
-        if (rangeStartBytes > 0L) {
-            conn.setRequestProperty("Range", "bytes=$rangeStartBytes-")
+        when {
+            rangeStartBytes >= 0L && rangeEndBytes >= rangeStartBytes -> {
+                conn.setRequestProperty("Range", "bytes=$rangeStartBytes-$rangeEndBytes")
+            }
+            rangeStartBytes > 0L -> {
+                conn.setRequestProperty("Range", "bytes=$rangeStartBytes-")
+            }
         }
         return conn
     }

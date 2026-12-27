@@ -62,6 +62,9 @@
     var nativeMiniPlayerActive = false;
     var lastYtmUiEmitTs = 0;
     var lastYtmBarSyncTs = 0;
+    var ytmPostClickDeadlineTs = 0;
+    var ytmPostClickLastStepTs = 0;
+    var ytmPostClickRafActive = false;
     var lastYtmPageOpenVal = "";
     var lastAdSkipClickTs = 0;
     var lastAdSkipBtnRef = null;
@@ -955,7 +958,7 @@
     function emitYtMusicPlayerUiState(force) {
       if (!isMusicYoutubeHost()) return;
       var now = Date.now();
-      if (!force && now - lastYtmUiEmitTs < 1500) return;
+      if (!force && now - lastYtmUiEmitTs < 700) return;
       lastYtmUiEmitTs = now;
       try {
         var snap = readYtMusicTrackSnapshot();
@@ -1019,10 +1022,23 @@
     }
 
     function isYtMusicPlayerPageOpen() {
-      return !!(document.querySelector && document.querySelector(
-        "ytmusic-player-page[player-page-open_], ytmusic-player-page[player-ui-state='PLAYER_PAGE_OPEN'], " +
-        "ytmusic-app-layout[player-page-open_], ytmusic-app[player-ui-state='PLAYER_PAGE_OPEN']"
-      ));
+      try {
+        if (!document.querySelector) return false;
+        var page = document.querySelector("ytmusic-player-page");
+        if (page) {
+          if (page.hasAttribute && page.hasAttribute("hidden")) return false;
+          var uiState = page.getAttribute ? String(page.getAttribute("player-ui-state") || "").toUpperCase() : "";
+          if (uiState === "MINIPLAYER" || uiState === "INACTIVE") return false;
+          if (uiState === "PLAYER_PAGE_OPEN") return true;
+          if (page.hasAttribute && page.hasAttribute("player-page-open_")) return true;
+          return false;
+        }
+        return !!document.querySelector(
+          "ytmusic-app-layout[player-page-open_], ytmusic-app[player-ui-state='PLAYER_PAGE_OPEN']"
+        );
+      } catch (_) {
+        return false;
+      }
     }
 
     function findYtMusicControl(selectors, requireUsable) {
@@ -1100,6 +1116,32 @@
       }
     }
 
+    function scheduleYtMusicPostClickSync() {
+      if (!isMusicYoutubeHost()) return;
+      var now = Date.now();
+      ytmPostClickDeadlineTs = now + 900;
+      ytmPostClickLastStepTs = now;
+      scheduleYtMusicPlayerBarSync(true);
+      if (ytmPostClickRafActive || typeof window.requestAnimationFrame !== "function") return;
+      ytmPostClickRafActive = true;
+      var tick = function () {
+        var t = Date.now();
+        if (t >= ytmPostClickDeadlineTs) {
+          ytmPostClickRafActive = false;
+          clearStuckYtMusicOverlays(false);
+          syncYtMusicPlayerBarState(true);
+          return;
+        }
+        if (t - ytmPostClickLastStepTs >= 250) {
+          ytmPostClickLastStepTs = t;
+          clearStuckYtMusicOverlays(false);
+          syncYtMusicPlayerBarState(true);
+        }
+        window.requestAnimationFrame(tick);
+      };
+      window.requestAnimationFrame(tick);
+    }
+
     function initListeners() {
       injectStyle();
       syncYtMusicPlayerBarState();
@@ -1142,6 +1184,7 @@
         resetCrossfade("navigation");
       }
       initListeners();
+      if (isMusicYoutubeHost()) scheduleYtMusicPostClickSync();
       if (standaloneAppMode) scheduleOpenAppSweep();
     }, { passive: true });
     window.addEventListener("scroll", scheduleScrollMetrics, { passive: true, capture: true });
@@ -1478,8 +1521,13 @@
       captureAvSwitchIntentIfApplicable(tgt);
       if (isMusicYoutubeHost() && tgt) {
         var clickEl = tgt.nodeType === 1 ? tgt : tgt.parentElement;
-        if (clickEl && clickEl.closest && clickEl.closest("ytmusic-player-bar, .toggle-player-page-button, ytmusic-player-page, ytmusic-player-queue-item, ytmusic-responsive-list-item-renderer")) {
-          scheduleYtMusicPlayerBarSync(false);
+        if (clickEl && clickEl.closest && clickEl.closest(
+          "ytmusic-player-bar, .toggle-player-page-button, ytmusic-player-page, " +
+          "ytmusic-player-queue-item, ytmusic-responsive-list-item-renderer, " +
+          "ytmusic-two-row-item-renderer, ytmusic-play-button-renderer, " +
+          "ytmusic-av-toggle, ytmusic-pivot-bar-item-renderer, ytmusic-card-shelf-renderer, a[href*='watch']"
+        )) {
+          scheduleYtMusicPostClickSync();
         }
       }
       if (isFullscreenToggleClick(tgt)) {
@@ -2016,19 +2064,24 @@
         scheduleYtMusicPlayerBarSync(true);
         return;
       }
+      if (target !== boundVideoEl) {
+        bindActiveVideoListeners();
+      }
       if (e.type === "timeupdate") {
         var now = Date.now();
         if (now - lastAdCheckTs < 250) return;
         lastAdCheckTs = now;
+        if (isMusicYoutubeHost()) emitYtMusicPlayerUiState(false);
         if (!isShortsPage() && !ytmAdSessionActive && !adSavedMediaState.has(target)) {
           var player = doc.querySelector(".ad-showing, .ad-interrupting");
           if (!player) return;
         }
       }
-      if (e.type === "loadedmetadata" || e.type === "canplay" || e.type === "playing") {
+      if (e.type === "play" || e.type === "loadedmetadata" || e.type === "canplay" || e.type === "playing") {
         maybeRestoreAfterAvSwitch(target);
         clearStuckYtMusicOverlays(false);
-        scheduleYtMusicPlayerBarSync(false);
+        var forceUi = (e.type === "play" || e.type === "playing" || e.type === "loadedmetadata");
+        scheduleYtMusicPlayerBarSync(forceUi);
       }
       handlePotentialAdVideo(target);
     }
@@ -2154,6 +2207,10 @@
       if (cfg && typeof cfg.standaloneAppMode === "boolean") {
         applyStandaloneFlag(cfg.standaloneAppMode);
       }
+      if (cfg && typeof cfg.ytmNativeMiniActive === "boolean") {
+        nativeMiniPlayerActive = cfg.ytmNativeMiniActive;
+        syncYtMusicPlayerBarState(true);
+      }
     }
 
     if (detectDisplayModeStandalone()) {
@@ -2213,7 +2270,13 @@
           if (msg.command === "ytm_open_player") {
             var openHandled = false;
             if (!isYtMusicPlayerPageOpen()) {
-              var toggleOpen = findYtMusicControl([".toggle-player-page-button", ".middle-controls .content-info-wrapper", ".middle-controls"], true);
+              var toggleOpen = findYtMusicControl([
+                ".toggle-player-page-button",
+                ".middle-controls .content-info-wrapper",
+                ".thumbnail-image-wrapper",
+                ".middle-controls",
+                "ytmusic-player-bar"
+              ], true);
               if (toggleOpen && typeof toggleOpen.click === "function") {
                 toggleOpen.click();
                 openHandled = true;
@@ -2221,7 +2284,7 @@
             } else {
               openHandled = true;
             }
-            scheduleYtMusicPlayerBarSync(true);
+            scheduleYtMusicPostClickSync();
             sendAck(msg.command, openHandled);
             return;
           }
@@ -2236,7 +2299,7 @@
             } else {
               closeHandled = true;
             }
-            scheduleYtMusicPlayerBarSync(true);
+            scheduleYtMusicPostClickSync();
             sendAck(msg.command, closeHandled);
             return;
           }
@@ -2244,6 +2307,7 @@
             var prevBtn = findYtMusicControl([".previous-button", "tp-yt-paper-icon-button.previous-button", "button[aria-label*='Previous' i]"], true);
             var prevHandled = !!(prevBtn && typeof prevBtn.click === "function");
             if (prevHandled) prevBtn.click();
+            scheduleYtMusicPostClickSync();
             sendAck(msg.command, prevHandled);
             return;
           }
@@ -2251,6 +2315,7 @@
             var nextBtnCmd = findYtMusicNextButton();
             var nextHandled = !!(nextBtnCmd && typeof nextBtnCmd.click === "function");
             if (nextHandled) nextBtnCmd.click();
+            scheduleYtMusicPostClickSync();
             sendAck(msg.command, nextHandled);
             return;
           }
@@ -2258,6 +2323,7 @@
             var playBtn = findYtMusicControl([".play-pause-button", "#play-pause-button"], true);
             if (playBtn && typeof playBtn.click === "function") {
               playBtn.click();
+              scheduleYtMusicPostClickSync();
               sendAck(msg.command, true);
               return;
             }

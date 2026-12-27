@@ -430,7 +430,10 @@ fun SourceStatusBanner(
                     }
                     Button(
                         onClick = onOpenDirectUrl,
-                        colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WatchColors.AccentRed,
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -487,7 +490,10 @@ fun DirectStreamUrlDialog(
             Button(
                 onClick = { onPlay(url, title) },
                 enabled = url.trim().startsWith("https://", ignoreCase = true),
-                colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WatchColors.AccentRed,
+                    contentColor = Color.White
+                ),
                 modifier = Modifier.testTag("watch_direct_url_play_button")
             ) {
                 Text("Play")

@@ -20,7 +20,9 @@ import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.example.watchmovie.data.LumaOfflineDataSource
 import com.example.watchmovie.data.WatchMoviePrefsState
+import com.example.watchmovie.data.WatchOfflinePolicy
 import com.example.watchmovie.model.StreamKind
 import com.example.watchmovie.model.WatchLanguageUtils
 import com.example.watchmovie.model.WatchPlaybackRequest
@@ -119,7 +121,31 @@ class WatchPlayerController(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
+        val offlineRootDir = File(appContext.filesDir, WatchOfflinePolicy.OFFLINE_DIR_NAME)
+        val offlineFactory = LumaOfflineDataSource.Factory(offlineRootDir)
+        val httpDefaultFactory = DefaultDataSource.Factory(appContext, httpFactory)
+        val dataSourceFactory = androidx.media3.datasource.DataSource.Factory {
+            object : androidx.media3.datasource.DataSource {
+                private var active: androidx.media3.datasource.DataSource? = null
+                override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {}
+                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    val chosen = if (dataSpec.uri.scheme == "file" || dataSpec.uri.scheme == "lumaoff") {
+                        offlineFactory.createDataSource()
+                    } else {
+                        httpDefaultFactory.createDataSource()
+                    }
+                    active = chosen
+                    return chosen.open(dataSpec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+                override fun getUri(): Uri? = active?.uri
+                override fun close() {
+                    active?.close()
+                    active = null
+                }
+            }
+        }
 
         exoPlayer = ExoPlayer.Builder(appContext)
             .setTrackSelector(trackSelector)
@@ -185,9 +211,9 @@ class WatchPlayerController(
     fun load(request: WatchPlaybackRequest, autoPlay: Boolean = true) {
         val isLocal = request.stream.kind == StreamKind.LOCAL_FILE || request.isOfflineLocal
         if (isLocal) {
-            val rawPath = request.stream.url.removePrefix("file://")
+            val rawPath = Uri.parse(request.stream.url).path ?: request.stream.url.removePrefix("file://").removePrefix("lumaoff://")
             val localFile = File(rawPath)
-            if (!localFile.exists() || !localFile.isFile || localFile.length() <= 0L) {
+            if (!localFile.exists() || !localFile.isFile || !com.example.watchmovie.data.LumaOfflineVault.isPlayableVaultFile(localFile)) {
                 _uiState.value = _uiState.value.copy(
                     isBuffering = false,
                     errorMessage = "Offline video file is missing. Re-download it from My List."

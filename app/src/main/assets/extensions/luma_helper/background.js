@@ -178,6 +178,7 @@ const DOWNLOAD_FILE_EXT_RE = /\.(apk|apks|xapk|zip|rar|7z|tar|gz|tgz|bz2|xz|pdf|
 let backgroundPlayEnabled = true;
 let crossfadeEnabled = true;
 let crossfadeSeconds = 5;
+let ytmNativeMiniActive = false;
 const standaloneAppHosts = new Set();
 const VIDEO_AD_TAG_RE = /(\/(?:ima3\.js|vast(?:\.xml|\.php|\/|_tag|$)|vmap(?:\.xml|\/|$)|vpaid|preroll|midroll|postroll|pause[-_]?ad|adtag|gampad\/ads|get_midroll_info)|[?&](?:vast|vmap|ad_tag|adtag|correlator|gdfp_req)=)/i;
 
@@ -819,9 +820,10 @@ try {
         host: h
       });
     } else if (msg.action === "apply_ytm_native_mini") {
+      ytmNativeMiniActive = !!msg.active;
       sendToActiveTabs({
         action: "apply_ytm_native_mini",
-        active: !!msg.active
+        active: ytmNativeMiniActive
       });
     } else if (msg.action === "close_player_overlay") {
       sendToActiveTabs({ action: "close_player_overlay" });
@@ -873,7 +875,8 @@ try {
           backgroundPlayEnabled: backgroundPlayEnabled,
           crossfadeEnabled: crossfadeEnabled,
           crossfadeSeconds: crossfadeSeconds,
-          standaloneAppMode: isStandalone
+          standaloneAppMode: isStandalone,
+          ytmNativeMiniActive: ytmNativeMiniActive
         });
         return false;
       }

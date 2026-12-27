@@ -580,7 +580,10 @@ fun WatchPlayerScreen(
                         OutlinedButton(onClick = onExit) { Text("Back", color = Color.White) }
                         Button(
                             onClick = { controller.retryFromCurrentPosition() },
-                            colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = WatchColors.AccentRed,
+                                contentColor = Color.White
+                            )
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -709,7 +712,10 @@ fun WatchPlayerScreen(
                             nextEpisodeCountdown = null
                             onNextEpisode()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = WatchColors.AccentRed)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WatchColors.AccentRed,
+                            contentColor = Color.White
+                        )
                     ) {
                         Text("Play now")
                     }

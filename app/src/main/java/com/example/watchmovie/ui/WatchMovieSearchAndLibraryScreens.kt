@@ -74,6 +74,7 @@ import com.example.watchmovie.data.MovieMyListEntity
 import com.example.watchmovie.data.MovieOfflineVideoEntity
 import com.example.watchmovie.data.MovieProgressEntity
 import com.example.watchmovie.data.WatchOfflineLiveProgress
+import com.example.watchmovie.data.WatchOfflinePolicy
 import com.example.watchmovie.data.WatchOfflineStatus
 import com.example.watchmovie.data.WatchOfflineStorageSummary
 import com.example.watchmovie.data.toMediaItem
@@ -312,9 +313,13 @@ fun WatchMovieMyListScreen(
     onBrowseHome: () -> Unit = {},
     onOpenSearch: () -> Unit = {}
 ) {
-    val activeOfflineCount = offlineVideos.count {
+    val activeOfflineItems = offlineVideos.filter {
         it.status == WatchOfflineStatus.DOWNLOADING || it.status == WatchOfflineStatus.QUEUED
     }
+    val activeOfflineCount = activeOfflineItems.size
+    val activeOfflineAvgProgress = if (activeOfflineItems.isNotEmpty()) {
+        activeOfflineItems.sumOf { WatchOfflinePolicy.progressFraction(it).toDouble() }.toFloat() / activeOfflineItems.size.toFloat()
+    } else 0f
     val completedOfflineCount = offlineVideos.count { it.status == WatchOfflineStatus.COMPLETED }
 
     Column(
@@ -349,7 +354,21 @@ fun WatchMovieMyListScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        PulsingRedDot()
+                        if (activeOfflineAvgProgress > 0.01f) {
+                            CircularProgressIndicator(
+                                progress = { activeOfflineAvgProgress },
+                                color = WatchColors.AccentRedGlow,
+                                trackColor = Color.White.copy(alpha = 0.22f),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                color = WatchColors.AccentRedGlow,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Text(
                             text = "$activeOfflineCount saving",
                             color = Color.White,
@@ -373,6 +392,7 @@ fun WatchMovieMyListScreen(
                 count = myList.size,
                 selected = selectedSubTab == WatchMyListSubTab.SAVED,
                 showActiveDot = false,
+                activeProgress = -1f,
                 icon = Icons.Rounded.Bookmark,
                 onClick = { onSelectSubTab(WatchMyListSubTab.SAVED) },
                 modifier = Modifier
@@ -384,6 +404,7 @@ fun WatchMovieMyListScreen(
                 count = completedOfflineCount,
                 selected = selectedSubTab == WatchMyListSubTab.OFFLINE,
                 showActiveDot = activeOfflineCount > 0,
+                activeProgress = if (activeOfflineCount > 0) activeOfflineAvgProgress else -1f,
                 icon = Icons.Rounded.DownloadForOffline,
                 onClick = { onSelectSubTab(WatchMyListSubTab.OFFLINE) },
                 modifier = Modifier
@@ -450,6 +471,7 @@ private fun MyListSubTabButton(
     count: Int,
     selected: Boolean,
     showActiveDot: Boolean,
+    activeProgress: Float = -1f,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -469,12 +491,38 @@ private fun MyListSubTabButton(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.padding(horizontal = 10.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) WatchColors.AccentRedGlow else WatchColors.TextSecondary,
-                modifier = Modifier.size(18.dp)
-            )
+            if (activeProgress >= 0f) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(18.dp)) {
+                    if (activeProgress > 0.01f) {
+                        CircularProgressIndicator(
+                            progress = { activeProgress },
+                            color = WatchColors.AccentRedGlow,
+                            trackColor = Color.White.copy(alpha = 0.2f),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = WatchColors.AccentRedGlow,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) Color.White else WatchColors.TextSecondary,
+                        modifier = Modifier.size(10.dp)
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) WatchColors.AccentRedGlow else WatchColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
             Text(
                 text = if (count > 0) "$label ($count)" else label,
                 color = if (selected) Color.White else WatchColors.TextSecondary,
@@ -483,7 +531,7 @@ private fun MyListSubTabButton(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (showActiveDot) {
+            if (showActiveDot && activeProgress < 0f) {
                 PulsingRedDot()
             }
         }

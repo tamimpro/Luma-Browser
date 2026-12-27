@@ -408,6 +408,19 @@ fun WatchMovieDetailScreen(
                         val k = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, ep.seasonNumber, ep.episodeNumber)
                         offlineMap[k]?.status == WatchOfflineStatus.COMPLETED
                     }
+                    val activeInSeason = activeSeason.episodes.filter { ep ->
+                        val k = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, ep.seasonNumber, ep.episodeNumber)
+                        val st = offlineMap[k]?.status
+                        st == WatchOfflineStatus.DOWNLOADING || st == WatchOfflineStatus.QUEUED
+                    }
+                    val seasonDownloading = activeInSeason.isNotEmpty()
+                    val seasonAvgProgress = if (activeSeason.episodes.isNotEmpty()) {
+                        activeSeason.episodes.sumOf { ep ->
+                            val k = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, ep.seasonNumber, ep.episodeNumber)
+                            val row = offlineMap[k]
+                            if (row == null) 0.0 else WatchOfflinePolicy.progressFraction(row).toDouble()
+                        }.toFloat() / activeSeason.episodes.size.toFloat()
+                    } else 0f
                     val allSavedInSeason = activeSeason.episodes.isNotEmpty() && savedInSeason == activeSeason.episodes.size
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -437,11 +450,15 @@ fun WatchMovieDetailScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                if (allSavedInSeason) onOpenOfflineTab() else onDownloadSeason(item, activeSeason)
+                                if (allSavedInSeason || seasonDownloading) onOpenOfflineTab() else onDownloadSeason(item, activeSeason)
                             },
                             border = BorderStroke(
                                 1.dp,
-                                if (allSavedInSeason) WatchColors.SuccessGreen.copy(alpha = 0.65f) else WatchColors.Outline
+                                when {
+                                    allSavedInSeason -> WatchColors.SuccessGreen.copy(alpha = 0.65f)
+                                    seasonDownloading -> WatchColors.AccentRed.copy(alpha = 0.7f)
+                                    else -> WatchColors.Outline
+                                }
                             ),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = if (allSavedInSeason) WatchColors.SuccessGreen else Color.White
@@ -451,14 +468,36 @@ fun WatchMovieDetailScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("watch_detail_download_season_button")
                         ) {
-                            Icon(
-                                imageVector = if (allSavedInSeason) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            if (seasonDownloading) {
+                                if (seasonAvgProgress > 0.01f) {
+                                    CircularProgressIndicator(
+                                        progress = { seasonAvgProgress },
+                                        color = WatchColors.AccentRedGlow,
+                                        trackColor = Color.White.copy(alpha = 0.22f),
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        color = WatchColors.AccentRedGlow,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = if (allSavedInSeason) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (allSavedInSeason) "Saved" else "Save Season",
+                                text = when {
+                                    allSavedInSeason -> "Saved"
+                                    seasonDownloading -> "Saving ${(seasonAvgProgress * 100f).toInt()}%"
+                                    else -> "Save Season"
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
@@ -685,12 +724,34 @@ private fun MovieOfflineActionButton(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val speedStr = live?.let { WatchOfflinePolicy.formatSpeed(it.speedBytesPerSec) }.orEmpty()
-                    val label = buildString {
-                        append(if (offline.status == WatchOfflineStatus.QUEUED) "Queued for offline" else "Downloading $pct%")
-                        if (speedStr.isNotBlank()) append(" \u00B7 $speedStr")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(22.dp)) {
+                            if (frac > 0f) {
+                                CircularProgressIndicator(
+                                    progress = { frac },
+                                    color = WatchColors.AccentRedGlow,
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    strokeWidth = 2.2.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = WatchColors.AccentRedGlow,
+                                    strokeWidth = 2.2.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        val speedStr = live?.let { WatchOfflinePolicy.formatSpeed(it.speedBytesPerSec) }.orEmpty()
+                        val label = buildString {
+                            append(if (offline.status == WatchOfflineStatus.QUEUED) "Queued for offline" else "Downloading $pct%")
+                            if (speedStr.isNotBlank()) append(" \u00B7 $speedStr")
+                        }
+                        Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     }
-                    Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(Icons.Rounded.Pause, contentDescription = "Pause download", tint = WatchColors.AccentRedGlow, modifier = Modifier.size(16.dp))
                         Text("Pause", color = WatchColors.AccentRedGlow, fontSize = 11.sp, fontWeight = FontWeight.Bold)

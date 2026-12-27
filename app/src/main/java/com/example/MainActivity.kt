@@ -1797,10 +1797,14 @@ private fun LumaBrowserRoot(
                         val isYtmActiveTab = com.example.core.YouTubeMusicPolicy.isYouTubeMusicUrl(
                             activeTab?.url.orEmpty()
                         )
-                        LaunchedEffect(isYtmActiveTab, showNativeMiniPlayer) {
-                            com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(
-                                isYtmActiveTab && showNativeMiniPlayer
-                            )
+                        LaunchedEffect(isYtmActiveTab, showNativeMiniPlayer, activeTab?.url) {
+                            if (isYtmActiveTab) {
+                                com.example.engine.GeckoEngineManager.forceNotifyYtmNativeMiniState(
+                                    showNativeMiniPlayer
+                                )
+                            } else {
+                                com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(false)
+                            }
                         }
                         if (showNativeMiniPlayer) {
                             com.example.ui.components.YouTubeMusicMiniPlayerBar(

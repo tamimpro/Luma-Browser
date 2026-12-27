@@ -1411,9 +1411,9 @@ private fun WebAppStandaloneContent(
             isFullscreenVideo = isFullscreen,
             isOfflineLocalOwner = mediaInfo.isOfflineLocalOwner
         )
-        LaunchedEffect(isYtmStandalone, showMini) {
+        LaunchedEffect(isYtmStandalone, showMini, currentUrl) {
             if (isYtmStandalone) {
-                com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(showMini)
+                com.example.engine.GeckoEngineManager.forceNotifyYtmNativeMiniState(showMini)
             } else {
                 com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(false)
             }

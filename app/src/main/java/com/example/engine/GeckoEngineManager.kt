@@ -1029,6 +1029,11 @@ object GeckoEngineManager {
         }
     }
 
+    fun forceNotifyYtmNativeMiniState(active: Boolean) {
+        lastSentYtmNativeMini = null
+        notifyYtmNativeMiniState(active)
+    }
+
     fun fetchUrlForDownload(
         context: Context,
         settings: BrowserSettings,
@@ -1337,6 +1342,8 @@ object GeckoEngineManager {
                                                                 val paused = obj.optBoolean("paused", !cur.isPlaying)
                                                                 val nextPosMs = if (currentSec.isFinite() && currentSec >= 0.0) (currentSec * 1000.0).toLong() else cur.positionMs
                                                                 val nextDurMs = if (durationSec.isFinite() && durationSec > 0.0) (durationSec * 1000.0).toLong() else cur.durationMs
+                                                                val nextArtworkUrl = artworkUrl.ifBlank { cur.artworkUrl }
+                                                                val nextArtwork = if (artworkUrl.isNotBlank() && artworkUrl != cur.artworkUrl) null else cur.artwork
                                                                 com.example.media.MediaPlaybackBridge.updateMedia(
                                                                     cur.copy(
                                                                         pageUrl = pageUrl.ifBlank { cur.pageUrl },
@@ -1344,7 +1351,8 @@ object GeckoEngineManager {
                                                                         isAdPlaying = isAdPlaying,
                                                                         title = title.ifBlank { cur.title },
                                                                         artist = artist.ifBlank { cur.artist },
-                                                                        artworkUrl = artworkUrl.ifBlank { cur.artworkUrl },
+                                                                        artwork = nextArtwork,
+                                                                        artworkUrl = nextArtworkUrl,
                                                                         positionMs = nextPosMs,
                                                                         durationMs = nextDurMs,
                                                                         isPlaying = if (hasBar || cur.isActive) !paused else cur.isPlaying,

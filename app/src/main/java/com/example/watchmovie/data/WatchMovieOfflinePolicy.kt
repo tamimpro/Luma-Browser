@@ -23,9 +23,25 @@ data class WatchOfflineStorageSummary(
     val failedCount: Int = 0
 )
 
+data class HlsSegmentSpec(
+    val url: String,
+    val byteRangeStart: Long = -1L,
+    val byteRangeEnd: Long = -1L,
+    val keyMethod: String = "",
+    val keyUri: String = "",
+    val keyIvHex: String = "",
+    val mediaSequence: Long = 0L,
+    val isInitSegment: Boolean = false
+)
+
 sealed interface HlsPlaylistParseResult {
     data class MasterPlaylist(val bestVariantUrl: String, val qualityLabel: String) : HlsPlaylistParseResult
-    data class MediaPlaylist(val segmentUrls: List<String>) : HlsPlaylistParseResult
+    data class MediaPlaylist(
+        val segments: List<HlsSegmentSpec>,
+        val isFmp4: Boolean = false
+    ) : HlsPlaylistParseResult {
+        val segmentUrls: List<String> get() = segments.map { it.url }
+    }
     data class Unsupported(val reason: String) : HlsPlaylistParseResult
 }
 
@@ -77,8 +93,7 @@ object WatchOfflinePolicy {
             val rootCanonical = offlineRootDir.canonicalFile
             val targetCanonical = File(filePath).canonicalFile
             targetCanonical.path.startsWith(rootCanonical.path + File.separator) &&
-                targetCanonical.isFile &&
-                targetCanonical.length() > 0L
+                LumaOfflineVault.isPlayableVaultFile(targetCanonical)
         }.getOrDefault(false)
     }
 
@@ -202,28 +217,126 @@ object WatchOfflinePolicy {
             return HlsPlaylistParseResult.MasterPlaylist(chosen.url, chosen.label)
         }
 
-        // Media playlist: reject DRM/encrypted or live streams honestly.
-        if (lines.any { it.startsWith("#EXT-X-KEY") && !it.contains("METHOD=NONE", ignoreCase = true) }) {
-            return HlsPlaylistParseResult.Unsupported("This stream is encrypted and cannot be saved offline.")
-        }
-        if (lines.none { it.startsWith("#EXT-X-ENDLIST") }) {
+        // Media playlist: reject only live streams and hardware DRM (SAMPLE-AES / Widevine).
+        val isVod = lines.any { it.startsWith("#EXT-X-ENDLIST") } ||
+            lines.any { it.equals("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true) }
+        if (!isVod) {
             return HlsPlaylistParseResult.Unsupported("Live streams cannot be saved for offline viewing.")
         }
-        if (lines.any { it.startsWith("#EXT-X-MAP") }) {
-            return HlsPlaylistParseResult.Unsupported("Segmented fMP4 streams are not yet supported offline.")
-        }
 
-        val segments = lines
-            .filter { !it.startsWith("#") }
-            .mapNotNull { rel ->
-                runCatching { baseUri.resolve(rel).toString() }.getOrNull()
-                    ?.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+        var currentKeyMethod = "NONE"
+        var currentKeyUri = ""
+        var currentKeyIvHex = ""
+        var mediaSequence = lines.firstOrNull { it.startsWith("#EXT-X-MEDIA-SEQUENCE:") }
+            ?.substringAfter(":")
+            ?.trim()
+            ?.toLongOrNull() ?: 0L
+        var pendingRangeStart = -1L
+        var pendingRangeEnd = -1L
+        var lastRangeEndByUrl = mutableMapOf<String, Long>()
+        var isFmp4 = false
+        val segments = mutableListOf<HlsSegmentSpec>()
+
+        for (line in lines) {
+            when {
+                line.startsWith("#EXT-X-KEY:") -> {
+                    val method = extractHlsAttr(line, "METHOD").uppercase(Locale.US).ifBlank { "NONE" }
+                    if (method != "NONE" && method != "AES-128") {
+                        return HlsPlaylistParseResult.Unsupported("DRM-protected streams ($method) cannot be saved offline.")
+                    }
+                    currentKeyMethod = method
+                    val rawKeyUri = extractHlsAttr(line, "URI")
+                    currentKeyUri = if (method == "AES-128" && rawKeyUri.isNotBlank()) {
+                        runCatching { baseUri.resolve(rawKeyUri).toString() }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                    currentKeyIvHex = extractHlsAttr(line, "IV")
+                }
+                line.startsWith("#EXT-X-MAP:") -> {
+                    val rawUri = extractHlsAttr(line, "URI")
+                    val resolved = runCatching { baseUri.resolve(rawUri).toString() }.getOrNull().orEmpty()
+                    if (resolved.startsWith("https://", ignoreCase = true) || resolved.startsWith("http://", ignoreCase = true)) {
+                        isFmp4 = true
+                        val brSpec = extractHlsAttr(line, "BYTERANGE")
+                        val (s, e) = parseByteRange(brSpec, lastRangeEndByUrl[resolved] ?: -1L)
+                        if (e >= 0L) lastRangeEndByUrl[resolved] = e
+                        segments.add(
+                            HlsSegmentSpec(
+                                url = resolved,
+                                byteRangeStart = s,
+                                byteRangeEnd = e,
+                                keyMethod = currentKeyMethod,
+                                keyUri = currentKeyUri,
+                                keyIvHex = currentKeyIvHex,
+                                mediaSequence = mediaSequence,
+                                isInitSegment = true
+                            )
+                        )
+                    }
+                }
+                line.startsWith("#EXT-X-BYTERANGE:") -> {
+                    val spec = line.substringAfter(":").trim()
+                    val (s, e) = parseByteRange(spec, -1L)
+                    pendingRangeStart = s
+                    pendingRangeEnd = e
+                }
+                !line.startsWith("#") -> {
+                    val resolved = runCatching { baseUri.resolve(line).toString() }.getOrNull().orEmpty()
+                    if (resolved.startsWith("https://", ignoreCase = true) || resolved.startsWith("http://", ignoreCase = true)) {
+                        val hasExplicitStart = pendingRangeStart >= 0L
+                        val start = when {
+                            hasExplicitStart -> pendingRangeStart
+                            pendingRangeEnd >= 0L -> (lastRangeEndByUrl[resolved]?.plus(1L) ?: 0L)
+                            else -> -1L
+                        }
+                        val end = when {
+                            start >= 0L && pendingRangeEnd >= start -> pendingRangeEnd
+                            start >= 0L && pendingRangeEnd < 0L -> -1L
+                            else -> -1L
+                        }
+                        if (end >= 0L) lastRangeEndByUrl[resolved] = end
+                        segments.add(
+                            HlsSegmentSpec(
+                                url = resolved,
+                                byteRangeStart = start,
+                                byteRangeEnd = end,
+                                keyMethod = currentKeyMethod,
+                                keyUri = currentKeyUri,
+                                keyIvHex = currentKeyIvHex,
+                                mediaSequence = mediaSequence,
+                                isInitSegment = false
+                            )
+                        )
+                        mediaSequence++
+                        pendingRangeStart = -1L
+                        pendingRangeEnd = -1L
+                    }
+                }
             }
+        }
 
         if (segments.isEmpty()) {
             return HlsPlaylistParseResult.Unsupported("No video segments found in stream.")
         }
-        return HlsPlaylistParseResult.MediaPlaylist(segments)
+        return HlsPlaylistParseResult.MediaPlaylist(segments = segments, isFmp4 = isFmp4)
+    }
+
+    private fun extractHlsAttr(line: String, name: String): String {
+        val quoted = Regex("""\b$name="([^"]*)"""", RegexOption.IGNORE_CASE).find(line)
+        if (quoted != null) return quoted.groupValues[1]
+        val unquoted = Regex("""\b$name=([^,\s]+)""", RegexOption.IGNORE_CASE).find(line)
+        return unquoted?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun parseByteRange(spec: String, previousEnd: Long): Pair<Long, Long> {
+        if (spec.isBlank()) return -1L to -1L
+        val parts = spec.split("@")
+        val length = parts.getOrNull(0)?.trim()?.toLongOrNull() ?: return -1L to -1L
+        if (length <= 0L) return -1L to -1L
+        val explicitOffset = parts.getOrNull(1)?.trim()?.toLongOrNull()
+        val start = explicitOffset ?: if (previousEnd >= 0L) previousEnd + 1L else 0L
+        return start to (start + length - 1L)
     }
 
     fun buildMediaItemFromOffline(entity: MovieOfflineVideoEntity): WatchMediaItem = WatchMediaItem(
