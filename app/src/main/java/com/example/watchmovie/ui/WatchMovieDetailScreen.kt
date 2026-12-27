@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -85,6 +87,7 @@ import com.example.watchmovie.model.WatchPlaybackRequest
 import com.example.watchmovie.model.WatchSeason
 import com.example.watchmovie.model.WatchStreamSource
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WatchMovieDetailScreen(
     baseItem: WatchMediaItem,
@@ -131,6 +134,13 @@ fun WatchMovieDetailScreen(
     val firstEp = activeSeason?.episodes?.firstOrNull()
     val firstPlayable = detail?.directPlayableStreams?.firstOrNull()
         ?: activeSeason?.episodes?.firstNotNullOfOrNull { ep -> ep.streams.firstOrNull { it.kind == StreamKind.DIRECT_PLAYABLE } }
+    val posterUrl = item.posterUrl.ifBlank { item.backdropUrl }
+    val backdropUrl = item.backdropUrl.ifBlank { item.posterUrl }
+    val typeBadgeLabel = when {
+        isMultiEpisodeSeries -> "SERIES"
+        totalEpisodeCount == 1 -> "MOVIE \u00B7 1 EP"
+        else -> "MOVIE"
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -143,32 +153,38 @@ fun WatchMovieDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(270.dp)
             ) {
-                val imgUrl = item.backdropUrl.ifBlank { item.posterUrl }
-                if (imgUrl.isNotBlank()) {
-                    SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context).data(imgUrl).crossfade(true).build(),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        loading = { ShimmerBox(Modifier.fillMaxSize()) },
-                        error = { PosterFallback(item.title) },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    PosterFallback(item.title)
-                }
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.65f),
-                                0.5f to Color.Transparent,
-                                1f to WatchColors.Background
-                            )
+                        .fillMaxWidth()
+                        .height(236.dp)
+                ) {
+                    if (backdropUrl.isNotBlank()) {
+                        SubcomposeAsyncImage(
+                            model = ImageRequest.Builder(context).data(backdropUrl).crossfade(true).build(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            loading = { ShimmerBox(Modifier.fillMaxSize()) },
+                            error = { PosterFallback(item.title) },
+                            modifier = Modifier.fillMaxSize()
                         )
-                )
+                    } else {
+                        PosterFallback(item.title)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = 0.68f),
+                                    0.38f to Color.Black.copy(alpha = 0.25f),
+                                    0.82f to WatchColors.Background.copy(alpha = 0.90f),
+                                    1f to WatchColors.Background
+                                )
+                            )
+                    )
+                }
+
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
@@ -176,54 +192,106 @@ fun WatchMovieDetailScreen(
                         .padding(12.dp)
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
                         .testTag("watch_detail_back_button")
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 128.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = WatchColors.SurfaceCard,
+                        shadowElevation = 10.dp,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier
+                            .width(104.dp)
+                            .height(156.dp)
+                            .testTag("watch_detail_poster")
+                    ) {
+                        if (posterUrl.isNotBlank()) {
+                            SubcomposeAsyncImage(
+                                model = ImageRequest.Builder(context).data(posterUrl).crossfade(true).build(),
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                loading = { ShimmerBox(Modifier.fillMaxSize()) },
+                                error = { PosterFallback(item.title) },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            PosterFallback(item.title)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BadgePill(text = typeBadgeLabel, containerColor = WatchColors.AccentRedSoft, contentColor = WatchColors.AccentRedGlow)
+                            if (item.isBanglaContent) {
+                                BadgePill(text = "BANGLA", containerColor = WatchColors.AccentRed)
+                            }
+                        }
+                        Text(
+                            text = item.title,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (item.rating.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(end = 2.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Star, contentDescription = null, tint = WatchColors.Gold, modifier = Modifier.size(14.dp))
+                                    Text(item.rating, color = WatchColors.Gold, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            listOf(
+                                item.year,
+                                detail?.runtime.orEmpty(),
+                                item.quality,
+                                item.language,
+                                item.ottPlatform
+                            ).filter { it.isNotBlank() }.forEach { tag ->
+                                BadgePill(text = tag, containerColor = WatchColors.SurfaceElevated)
+                            }
+                        }
+                        if (item.genres.isNotEmpty()) {
+                            Text(
+                                text = item.genres.joinToString(" \u00B7 "),
+                                color = WatchColors.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
 
         item {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(
-                    text = item.title,
-                    color = Color.White,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Black
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (item.rating.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Icon(Icons.Rounded.Star, contentDescription = null, tint = WatchColors.Gold, modifier = Modifier.size(14.dp))
-                            Text(item.rating, color = WatchColors.Gold, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    listOf(
-                        item.year,
-                        detail?.runtime.orEmpty(),
-                        item.quality,
-                        item.language,
-                        item.ottPlatform
-                    ).filter { it.isNotBlank() }.forEach { tag ->
-                        BadgePill(text = tag, containerColor = WatchColors.SurfaceElevated)
-                    }
-                }
-
-                if (item.genres.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = item.genres.joinToString(" \u00B7 "),
-                        color = WatchColors.TextSecondary,
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Button(
                     onClick = {
@@ -603,7 +671,7 @@ fun WatchMovieDetailScreen(
             }
         }
 
-        if (detail != null && detail.streams.isNotEmpty() && seasons.isEmpty()) {
+        if (detail != null && detail.streams.isNotEmpty() && !isMultiEpisodeSeries) {
             item {
                 Spacer(modifier = Modifier.height(18.dp))
                 HorizontalDivider(color = WatchColors.Outline)
@@ -811,7 +879,7 @@ private fun MovieOfflineActionButton(
         ) {
             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Download for Offline", fontWeight = FontWeight.SemiBold)
+            Text("Save for Offline", fontWeight = FontWeight.SemiBold)
         }
     }
 }

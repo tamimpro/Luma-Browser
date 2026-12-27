@@ -232,7 +232,7 @@ class Round16WatchMoviePlayerTest {
         assertTrue(rootSource.contains("watchViewModel.selectEpisodeFromPlayer"))
         assertTrue(rootSource.contains("watch_resolving_playback_overlay"))
 
-        assertTrue(catalogSource.contains("onPlayItem(movie)"))
+        assertTrue(catalogSource.contains("onOpenDetail(movie)"))
         assertTrue(catalogSource.contains("onResumeProgress(entry)"))
 
         listOf(playerSource, controllerSource, rootSource, catalogSource, vmSource).forEach { src ->

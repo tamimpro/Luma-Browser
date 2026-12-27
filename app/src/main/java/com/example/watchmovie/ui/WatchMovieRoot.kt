@@ -290,7 +290,7 @@ fun WatchMovieRoot(
                                     onSelectLanguage = { watchViewModel.setSearchLanguage(it) },
                                     onSelectGenre = { watchViewModel.setSearchGenre(it) },
                                     onClearRecentSearches = { watchViewModel.clearRecentSearches() },
-                                    onOpenDetail = { watchViewModel.playFromCard(it) }
+                                    onOpenDetail = { watchViewModel.openDetail(it) }
                                 )
                                 WatchMovieTab.MY_LIST -> WatchMovieMyListScreen(
                                     myList = myList,
@@ -302,7 +302,7 @@ fun WatchMovieRoot(
                                     },
                                     progressMap = combinedProgressMap,
                                     onSelectSubTab = { watchViewModel.selectMyListSubTab(it) },
-                                    onOpenDetail = { watchViewModel.playFromCard(it) },
+                                    onOpenDetail = { watchViewModel.openDetail(it) },
                                     onPlayOffline = { watchViewModel.playOfflineVideo(it) },
                                     onPauseOffline = { watchViewModel.pauseOffline(it) },
                                     onResumeOffline = { watchViewModel.resumeOffline(it) },
@@ -317,7 +317,7 @@ fun WatchMovieRoot(
                                 )
                                 WatchMovieTab.HISTORY -> WatchMovieHistoryScreen(
                                     history = history,
-                                    onOpenDetail = { watchViewModel.playFromCard(it) },
+                                    onOpenDetail = { watchViewModel.openDetail(it) },
                                     onDeleteItem = { watchViewModel.deleteHistoryItem(it) },
                                     onClearAll = { watchViewModel.clearHistory() }
                                 )

@@ -922,20 +922,28 @@ class WatchMovieViewModel(
             showDownloadBanner("Preparing download", item.title)
             val targetDetail = detail?.takeIf { it.item.id == item.id }
                 ?: source.fetchDetail(item).getOrNull()
+            val singleEp = targetDetail?.seasons?.flatMap { it.episodes }?.singleOrNull()
             val direct = targetDetail?.let { findFirstDirectStream(it.directPlayableStreams) }
+                ?: singleEp?.let { findFirstDirectStream(it.streams) }
             val resolvedStream = direct ?: run {
-                val candidates = targetDetail?.streams.orEmpty()
-                if (candidates.isEmpty()) null
-                else source.resolvePlayableStream(candidates, pageReferer = item.detailUrl)?.stream
+                val candidates = targetDetail?.streams.orEmpty().ifEmpty { singleEp?.streams.orEmpty() }
+                if (candidates.isNotEmpty()) {
+                    source.resolvePlayableStream(candidates, pageReferer = item.detailUrl)?.stream
+                } else if (singleEp != null) {
+                    resolveEpisodeStream(item.id, item.detailUrl, singleEp)?.stream
+                } else {
+                    null
+                }
             }
             if (resolvedStream == null) {
                 showDownloadBanner("Download failed", "No downloadable stream found for ${item.title}.", isError = true)
                 return@launch
             }
+            val mergedSubs = (targetDetail?.subtitles.orEmpty() + singleEp?.subtitles.orEmpty()).distinctBy { it.url }
             manager.enqueueMovie(
                 item = item,
                 stream = resolvedStream,
-                subtitles = targetDetail?.subtitles.orEmpty()
+                subtitles = mergedSubs
             ).fold(
                 onSuccess = {
                     showDownloadBanner("Download started", item.title)

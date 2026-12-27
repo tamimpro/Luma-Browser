@@ -31,7 +31,9 @@ data class HlsSegmentSpec(
     val keyUri: String = "",
     val keyIvHex: String = "",
     val mediaSequence: Long = 0L,
-    val isInitSegment: Boolean = false
+    val isInitSegment: Boolean = false,
+    val durationSec: Double = 0.0,
+    val isDiscontinuity: Boolean = false
 )
 
 sealed interface HlsPlaylistParseResult {
@@ -238,14 +240,20 @@ object WatchOfflinePolicy {
         var lastRangeEndByUrl = mutableMapOf<String, Long>()
         var isFmp4 = false
         var totalDurationSec = 0.0
+        var pendingDurationSec = 0.0
+        var pendingDiscontinuity = false
         val segments = mutableListOf<HlsSegmentSpec>()
 
         for (line in lines) {
             when {
+                line.equals("#EXT-X-DISCONTINUITY", ignoreCase = true) -> {
+                    pendingDiscontinuity = true
+                }
                 line.startsWith("#EXTINF:") -> {
                     val durSec = line.substringAfter("#EXTINF:").substringBefore(',').trim().toDoubleOrNull()
                     if (durSec != null && durSec > 0.0 && durSec.isFinite()) {
                         totalDurationSec += durSec
+                        pendingDurationSec = durSec
                     }
                 }
                 line.startsWith("#EXT-X-KEY:") -> {
@@ -314,12 +322,16 @@ object WatchOfflinePolicy {
                                 keyUri = currentKeyUri,
                                 keyIvHex = currentKeyIvHex,
                                 mediaSequence = mediaSequence,
-                                isInitSegment = false
+                                isInitSegment = false,
+                                durationSec = pendingDurationSec,
+                                isDiscontinuity = pendingDiscontinuity
                             )
                         )
                         mediaSequence++
                         pendingRangeStart = -1L
                         pendingRangeEnd = -1L
+                        pendingDurationSec = 0.0
+                        pendingDiscontinuity = false
                     }
                 }
             }

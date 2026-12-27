@@ -463,6 +463,8 @@ class WatchMovieOfflineManager(
                 }
                 File(entity.localFilePath).delete()
                 File("${entity.localFilePath}.part").delete()
+                OfflineSeekIndexBuilder.playlistFileFor(File(entity.localFilePath)).delete()
+                OfflineSeekIndexBuilder.segmentMetaFileFor(File(entity.localFilePath)).delete()
             }
             if (entity.localThumbPath.isNotBlank()) {
                 File(entity.localThumbPath).delete()
@@ -739,6 +741,11 @@ class WatchMovieOfflineManager(
                 val startTs = System.currentTimeMillis()
                 val startBytes = downloadedBytes
                 val keyCache = HashMap<String, ByteArray>()
+                val partEntries = if (canResume) {
+                    OfflineSeekIndexBuilder.readSegmentMeta(partFile).toMutableList()
+                } else {
+                    mutableListOf()
+                }
 
                 FileOutputStream(partFile, canResume).use { out ->
                     if (!canResume) {
@@ -747,9 +754,11 @@ class WatchMovieOfflineManager(
                     for (idx in resumeIdx until segments.size) {
                         if (cancelFlag.get()) {
                             partFile.delete()
+                            OfflineSeekIndexBuilder.segmentMetaFileFor(partFile).delete()
                             return
                         }
                         if (pauseFlag.get() || !kotlin.coroutines.coroutineContext.isActive) {
+                            OfflineSeekIndexBuilder.writeSegmentMeta(partFile, partEntries)
                             dao.upsertOfflineVideo(
                                 initial.copy(
                                     localFilePath = finalFile.absolutePath,
@@ -766,9 +775,19 @@ class WatchMovieOfflineManager(
                         val seg = segments[idx]
                         val segBytes = downloadHlsSegmentBytes(seg, headers, keyCache)
                         if (segBytes.isNotEmpty()) {
+                            val segOffset = downloadedBytes
                             LumaOfflineVault.xorCtr(fileKey, salt, downloadedBytes, segBytes, 0, segBytes.size)
                             out.write(segBytes)
                             downloadedBytes += segBytes.size
+                            partEntries.add(
+                                OfflineSegmentEntry(
+                                    offset = segOffset,
+                                    length = segBytes.size.toLong(),
+                                    durationSec = seg.durationSec,
+                                    isInitSegment = seg.isInitSegment,
+                                    isDiscontinuity = seg.isDiscontinuity
+                                )
+                            )
                         }
 
                         if (!pauseFlag.get() && !cancelFlag.get()) {
@@ -804,6 +823,9 @@ class WatchMovieOfflineManager(
                     partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
                 }
+                OfflineSeekIndexBuilder.segmentMetaFileFor(partFile).delete()
+                OfflineSeekIndexBuilder.writeSegmentMeta(finalFile, partEntries)
+                OfflineSeekIndexBuilder.writeLocalHlsPlaylist(finalFile, partEntries, isFmp4 = parseResult.isFmp4)
                 val finalSize = (finalFile.length() - LumaOfflineVault.HEADER_SIZE).coerceAtLeast(0L)
                 val finalDurationMs = if (parseResult.totalDurationMs > 0L) parseResult.totalDurationMs else initial.durationMs
                 dao.upsertOfflineVideo(

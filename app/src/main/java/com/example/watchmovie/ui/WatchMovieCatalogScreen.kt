@@ -229,7 +229,7 @@ fun WatchMovieCatalogScreen(
                 ) {
                     items(myList.take(15), key = { "ml_${it.itemId}" }) { saved ->
                         val item = saved.toMediaItem()
-                        MoviePosterCard(item = item, onClick = { onPlayItem(item) })
+                        MoviePosterCard(item = item, onClick = { onOpenDetail(item) })
                     }
                 }
                 Spacer(modifier = Modifier.height(20.dp))
@@ -282,7 +282,7 @@ fun WatchMovieCatalogScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(list, key = { "${category.id}_${it.id}" }) { movie ->
-                                MoviePosterCard(item = movie, onClick = { onPlayItem(movie) })
+                                MoviePosterCard(item = movie, onClick = { onOpenDetail(movie) })
                             }
                         }
                         Spacer(modifier = Modifier.height(22.dp))

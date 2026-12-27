@@ -240,7 +240,7 @@ class WatchMovieEpisodeUxTest {
         val loadIdx = playerSrc.indexOf("controller.load(request, autoPlay = true)")
         val orientIdx = playerSrc.indexOf("orientationHost.requestWatchMovieLandscape(\"watch_episode_switch_enter\")")
         assertTrue("Orientation reset must happen before controller.load", orientIdx in 0 until loadIdx)
-        assertTrue(detailSrc.contains("seasons.isEmpty()"))
+        assertTrue(detailSrc.contains("!isMultiEpisodeSeries"))
         assertTrue(detailSrc.contains("Play \${firstEp.codeLabel}"))
         assertTrue(vmSrc.contains("shouldShowEpisodeListBeforePlayback"))
 

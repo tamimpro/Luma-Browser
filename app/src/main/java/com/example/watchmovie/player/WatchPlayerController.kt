@@ -24,6 +24,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.ts.TsExtractor
 import com.example.watchmovie.data.LumaOfflineDataSource
+import com.example.watchmovie.data.OfflineSeekIndexBuilder
 import com.example.watchmovie.data.WatchMoviePrefsState
 import com.example.watchmovie.data.WatchOfflinePolicy
 import com.example.watchmovie.model.StreamKind
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class WatchPlayerUiState(
     val isPlaying: Boolean = false,
@@ -93,6 +95,8 @@ class WatchPlayerController(
     private var activeCandidateIndex: Int = 0
     private var progressJob: Job? = null
     private var recoveryJob: Job? = null
+    private var localIndexJob: Job? = null
+    private val offlineRootDir = File(appContext.filesDir, WatchOfflinePolicy.OFFLINE_DIR_NAME)
     private var lastSavedAtMs: Long = 0L
 
     init {
@@ -126,7 +130,6 @@ class WatchPlayerController(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        val offlineRootDir = File(appContext.filesDir, WatchOfflinePolicy.OFFLINE_DIR_NAME)
         val offlineFactory = LumaOfflineDataSource.Factory(offlineRootDir)
         val httpDefaultFactory = DefaultDataSource.Factory(appContext, httpFactory)
         val dataSourceFactory = androidx.media3.datasource.DataSource.Factory {
@@ -222,25 +225,30 @@ class WatchPlayerController(
 
     fun load(request: WatchPlaybackRequest, autoPlay: Boolean = true) {
         val isLocal = request.stream.kind == StreamKind.LOCAL_FILE || request.isOfflineLocal
-        if (isLocal) {
+        val localFile: File? = if (isLocal) {
             val rawPath = Uri.parse(request.stream.url).path ?: request.stream.url.removePrefix("file://").removePrefix("lumaoff://")
-            val localFile = File(rawPath)
-            if (!localFile.exists() || !localFile.isFile || !com.example.watchmovie.data.LumaOfflineVault.isPlayableVaultFile(localFile)) {
+            val candidate = File(rawPath)
+            if (!candidate.exists() || !candidate.isFile || !com.example.watchmovie.data.LumaOfflineVault.isPlayableVaultFile(candidate)) {
                 _uiState.value = _uiState.value.copy(
                     isBuffering = false,
                     errorMessage = "Offline video file is missing. Re-download it from My List."
                 )
                 return
             }
-        } else if (!SafeUrlValidator.isSafeHttpsUrl(request.stream.url)) {
-            _uiState.value = _uiState.value.copy(
-                isBuffering = false,
-                errorMessage = "Stream URL must use HTTPS."
-            )
-            return
+            candidate
+        } else {
+            if (!SafeUrlValidator.isSafeHttpsUrl(request.stream.url)) {
+                _uiState.value = _uiState.value.copy(
+                    isBuffering = false,
+                    errorMessage = "Stream URL must use HTTPS."
+                )
+                return
+            }
+            null
         }
         saveProgressNow()
         recoveryJob?.cancel()
+        localIndexJob?.cancel()
         currentRequest = request
 
         val prefs = prefsProvider()
@@ -274,24 +282,68 @@ class WatchPlayerController(
         activeCandidateIndex = 0
         val activeStream = candidateStreams[activeCandidateIndex]
 
-        if (!isLocal) {
-            applyStreamHeaders(activeStream.headers)
-        } else {
-            httpFactory.setDefaultRequestProperties(emptyMap())
-        }
-        val mediaItem = buildMediaItem(activeStream, request.subtitles, isOfflineLocal = isLocal)
+        val startPos = request.startPositionMs.coerceAtLeast(0L)
         exoPlayer.setPlaybackSpeed(prefs.rememberedPlaybackSpeed)
-        exoPlayer.setMediaItem(mediaItem, request.startPositionMs.coerceAtLeast(0L))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = autoPlay
         _uiState.value = WatchPlayerUiState(
             isBuffering = true,
-            positionMs = request.startPositionMs.coerceAtLeast(0L),
+            positionMs = startPos,
             durationMs = effectiveDurationMs(),
             playbackSpeed = prefs.rememberedPlaybackSpeed,
             selectedQualityHeight = prefs.preferredQualityHeight,
             subtitlesDisabled = !prefs.subtitlesEnabledByDefault
         )
+
+        if (isLocal && localFile != null) {
+            httpFactory.setDefaultRequestProperties(emptyMap())
+            val existingPlaylist = OfflineSeekIndexBuilder.playlistFileFor(localFile)
+            if (existingPlaylist.exists() && existingPlaylist.length() > 32L) {
+                val indexedStream = activeStream.copy(
+                    url = existingPlaylist.toURI().toString(),
+                    formatHint = "HLS"
+                )
+                candidateStreams = listOf(indexedStream)
+                prepareMediaItem(indexedStream, request.subtitles, isOfflineLocal = true, startPos = startPos, autoPlay = autoPlay)
+            } else {
+                localIndexJob = scope.launch {
+                    val generatedPlaylist = withContext(Dispatchers.IO) {
+                        OfflineSeekIndexBuilder.ensureSeekIndexForExistingFile(
+                            videoFile = localFile,
+                            formatHint = activeStream.formatHint,
+                            offlineRootDir = offlineRootDir,
+                            fallbackDurationMs = request.fallbackDurationMs
+                        )
+                    }
+                    if (currentRequest !== request) return@launch
+                    val finalStream = if (generatedPlaylist != null && generatedPlaylist.exists() && generatedPlaylist.length() > 32L) {
+                        activeStream.copy(
+                            url = generatedPlaylist.toURI().toString(),
+                            formatHint = "HLS"
+                        )
+                    } else {
+                        activeStream
+                    }
+                    candidateStreams = listOf(finalStream)
+                    prepareMediaItem(finalStream, request.subtitles, isOfflineLocal = true, startPos = startPos, autoPlay = autoPlay)
+                }
+            }
+            return
+        }
+
+        applyStreamHeaders(activeStream.headers)
+        prepareMediaItem(activeStream, request.subtitles, isOfflineLocal = false, startPos = startPos, autoPlay = autoPlay)
+    }
+
+    private fun prepareMediaItem(
+        stream: WatchStreamSource,
+        subtitles: List<WatchSubtitleSource>,
+        isOfflineLocal: Boolean,
+        startPos: Long,
+        autoPlay: Boolean
+    ) {
+        val mediaItem = buildMediaItem(stream, subtitles, isOfflineLocal = isOfflineLocal)
+        exoPlayer.setMediaItem(mediaItem, startPos)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = autoPlay
     }
 
     fun togglePlayPause() {
@@ -394,8 +446,13 @@ class WatchPlayerController(
 
     fun retryFromCurrentPosition() {
         val req = currentRequest ?: return
+        val isLocal = req.stream.kind == StreamKind.LOCAL_FILE || req.isOfflineLocal
         val activeStream = candidateStreams.getOrNull(activeCandidateIndex) ?: req.stream
-        applyStreamHeaders(activeStream.headers)
+        if (!isLocal) {
+            applyStreamHeaders(activeStream.headers)
+        } else {
+            httpFactory.setDefaultRequestProperties(emptyMap())
+        }
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(req.startPositionMs)
         _uiState.value = _uiState.value.copy(
             errorMessage = null,
@@ -403,9 +460,7 @@ class WatchPlayerController(
             isBuffering = true,
             recoveryAttempt = 0
         )
-        exoPlayer.setMediaItem(buildMediaItem(activeStream, req.subtitles), resumePos)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        prepareMediaItem(activeStream, req.subtitles, isOfflineLocal = isLocal, startPos = resumePos, autoPlay = true)
     }
 
     private fun applyStreamHeaders(rawHeaders: Map<String, String>) {
@@ -437,6 +492,7 @@ class WatchPlayerController(
         saveProgressNow()
         progressJob?.cancel()
         recoveryJob?.cancel()
+        localIndexJob?.cancel()
         exoPlayer.release()
         scope.cancel()
     }
