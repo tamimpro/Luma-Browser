@@ -68,6 +68,7 @@
     var lastYtmPageOpenVal = "";
     var lastAdSkipClickTs = 0;
     var lastAdSkipBtnRef = null;
+    var lastYoutubeVideoKey = "";
     var YTM_MAX_AD_DURATION_SEC = 120;
     var YTM_SKIP_BUTTON_SEL = "button.ytp-ad-skip-button, button.ytp-ad-skip-button-modern, button.ytp-skip-ad-button, .ytp-ad-skip-button-slot button, [class*='ytp-skip-ad'], .ytp-ad-survey button";
     var YTM_AD_UI_MARKER_SEL = ".ytp-ad-player-overlay, .ytp-ad-preview-container, .ytp-ad-text, .ytp-ad-duration-remaining, .ytp-ad-skip-button-slot, .ytp-ad-badge, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button";
@@ -241,6 +242,29 @@
         "html[data-luma-ytm-ad='1'] .ad-showing .html5-video-container, " +
         "html[data-luma-ytm-ad='1'] .ad-interrupting .html5-video-container " +
         "{ opacity: 0 !important; visibility: hidden !important; }" +
+        // Scoped opaque video surface + stale poster/thumbnail suppression ONLY inside the player box
+        // so previous video thumbnails never bleed through behind or above the active video.
+        "ytm-player, #player-container-id, #movie_player, .html5-video-player:not(.ytp-embed-error) { " +
+        "background-color: #000000 !important; isolation: isolate; " +
+        "}" +
+        ".html5-video-container, video.html5-main-video, #movie_player video, ytm-player video { " +
+        "background-color: #000000 !important; " +
+        "}" +
+        ".html5-video-player.playing-mode .ytp-cued-thumbnail-overlay, " +
+        ".html5-video-player.playing-mode .ytp-cued-thumbnail-overlay-image, " +
+        ".html5-video-player.playing-mode .ytp-thumbnail-overlay, " +
+        ".html5-video-player.buffering-mode .ytp-cued-thumbnail-overlay, " +
+        ".html5-video-player.buffering-mode .ytp-cued-thumbnail-overlay-image, " +
+        ".html5-video-player.buffering-mode .ytp-thumbnail-overlay, " +
+        ".html5-video-player[data-luma-video-started='1'] .ytp-cued-thumbnail-overlay, " +
+        ".html5-video-player[data-luma-video-started='1'] .ytp-cued-thumbnail-overlay-image, " +
+        ".html5-video-player[data-luma-video-started='1'] .ytp-thumbnail-overlay, " +
+        ".html5-video-player[data-luma-video-started='1'] .ytp-thumbnail-overlay-image, " +
+        "ytm-player[data-luma-video-started='1'] .player-poster, " +
+        "ytm-player[data-luma-video-started='1'] .video-thumbnail-overlay, " +
+        "ytm-player[data-luma-video-started='1'] .player-thumbnail-overlay, " +
+        "ytm-player[data-luma-video-started='1'] .ytm-media-item-thumbnail " +
+        "{ display: none !important; opacity: 0 !important; visibility: hidden !important; background-image: none !important; }" +
         // Suppressed upsell dialogs and orphaned backdrops must never remain as invisible touch blockers.
         "tp-yt-iron-overlay-backdrop[data-luma-dismissed-backdrop='1'], " +
         "tp-yt-paper-dialog[data-luma-dismissed-upsell='1'] " +
@@ -1186,9 +1210,77 @@
       }
     }
 
+    function currentYoutubeVideoKey() {
+      try {
+        var u = new URL(window.location.href || "");
+        var v = u.searchParams ? u.searchParams.get("v") : "";
+        if (v) return "v:" + v;
+        return String(u.pathname || "");
+      } catch (_) {
+        return String(window.location.href || "");
+      }
+    }
+
+    function clearStaleVideoPosters(video, resetStarted) {
+      if (isMusicYoutubeHost()) return;
+      try {
+        var players = doc.querySelectorAll(".html5-video-player, ytm-player");
+        for (var i = 0; i < players.length; i++) {
+          var p = players[i];
+          if (!p) continue;
+          if (resetStarted) {
+            if (p.removeAttribute) p.removeAttribute("data-luma-video-started");
+            var overlays = p.querySelectorAll
+              ? p.querySelectorAll(".ytp-cued-thumbnail-overlay-image, .ytp-thumbnail-overlay-image, .player-poster")
+              : [];
+            for (var j = 0; j < overlays.length; j++) {
+              var ov = overlays[j];
+              if (ov && ov.style && ov.style.backgroundImage) {
+                ov.style.backgroundImage = "none";
+              }
+            }
+          }
+        }
+        var activeVideo = video || findMainVideo();
+        if (activeVideo) {
+          if (resetStarted || activeVideo.readyState >= 1 || (!activeVideo.paused && !activeVideo.ended)) {
+            if (activeVideo.hasAttribute && activeVideo.hasAttribute("poster")) {
+              activeVideo.removeAttribute("poster");
+            }
+          }
+          if (!resetStarted && (activeVideo.readyState >= 2 || (!activeVideo.paused && !activeVideo.ended))) {
+            var owner = activeVideo.closest ? activeVideo.closest(".html5-video-player, ytm-player") : null;
+            if (owner && owner.setAttribute && owner.getAttribute("data-luma-video-started") !== "1") {
+              owner.setAttribute("data-luma-video-started", "1");
+            }
+            var mPlayer = activeVideo.closest ? activeVideo.closest("ytm-player") : null;
+            if (mPlayer && mPlayer.setAttribute && mPlayer.getAttribute("data-luma-video-started") !== "1") {
+              mPlayer.setAttribute("data-luma-video-started", "1");
+            }
+            var staleImgs = owner && owner.querySelectorAll
+              ? owner.querySelectorAll(".ytp-cued-thumbnail-overlay-image, .ytp-thumbnail-overlay-image, .player-poster")
+              : [];
+            for (var s = 0; s < staleImgs.length; s++) {
+              var si = staleImgs[s];
+              if (si && si.style && si.style.backgroundImage && si.style.backgroundImage !== "none") {
+                si.style.backgroundImage = "none";
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     window.addEventListener("yt-navigate-finish", function () {
       var nextUrl = window.location.href || "";
       lastAdSeekedSrc = "";
+      var nextKey = currentYoutubeVideoKey();
+      if (nextKey !== lastYoutubeVideoKey) {
+        lastYoutubeVideoKey = nextKey;
+        clearStaleVideoPosters(null, true);
+      } else {
+        clearStaleVideoPosters(null, false);
+      }
       if (isShortsPage() || isMusicYoutubeHost()) {
         resetCrossfade(isMusicYoutubeHost() ? "music_native_queue" : "shorts_page");
       } else if (crossfadeNavTriggeredForUrl && nextUrl.indexOf("watch") !== -1 && nextUrl !== crossfadeSourceUrl) {
@@ -1585,7 +1677,9 @@
     function handleYoutubeFullscreenChange() {
       if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
         reportOverlayState(false);
+        clearStaleVideoPosters(findMainVideo(), false);
       } else {
+        clearStaleVideoPosters(findMainVideo(), false);
         emitVideoAspectIfAvailable();
       }
     }
@@ -2080,6 +2174,7 @@
         if (pendingAvSwitch) {
           pendingAvSwitch.sawLoadStart = true;
         }
+        clearStaleVideoPosters(target, true);
         restoreAdSavedState(target);
         if (!crossfadeFadeInActive) {
           restoreVolume(target);
@@ -2102,6 +2197,7 @@
         }
       }
       if (e.type === "play" || e.type === "loadedmetadata" || e.type === "canplay" || e.type === "playing") {
+        clearStaleVideoPosters(target, false);
         maybeRestoreAfterAvSwitch(target);
         clearStuckYtMusicOverlays(false);
         var forceUi = (e.type === "play" || e.type === "playing" || e.type === "loadedmetadata");
@@ -2293,21 +2389,86 @@
           };
           if (msg.command === "ytm_open_player") {
             var openHandled = false;
-            if (!isYtMusicPlayerPageOpen()) {
-              var toggleOpen = findYtMusicControl([
-                ".toggle-player-page-button",
-                ".middle-controls .content-info-wrapper",
-                ".thumbnail-image-wrapper",
-                ".middle-controls",
-                "ytmusic-player-bar"
-              ], true);
-              if (toggleOpen && typeof toggleOpen.click === "function") {
-                toggleOpen.click();
+            try {
+              var rootOpen = document.documentElement;
+              // Clear stuck backdrops/inert locks first and temporarily reveal collapsed bar so Polymer accepts clicks.
+              clearStuckYtMusicOverlays(false);
+              if (!isYtMusicPlayerPageOpen()) {
+                var prevMiniAttr = rootOpen ? rootOpen.getAttribute("data-luma-native-mini") : null;
+                if (rootOpen && prevMiniAttr === "1") {
+                  rootOpen.setAttribute("data-luma-native-mini", "0");
+                }
+                var triggerComposedClick = function (el) {
+                  if (!el) return false;
+                  try {
+                    if (typeof el.click === "function") el.click();
+                    if (!isYtMusicPlayerPageOpen() && typeof MouseEvent === "function" && typeof el.dispatchEvent === "function") {
+                      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }));
+                    }
+                    return true;
+                  } catch (_) {
+                    return false;
+                  }
+                };
+                var barEl = document.querySelector("ytmusic-player-bar");
+                var toggleTargets = [
+                  findYtMusicControl([".toggle-player-page-button"], false),
+                  findYtMusicControl([".middle-controls .content-info-wrapper"], false),
+                  findYtMusicControl([".thumbnail-image-wrapper"], false),
+                  findYtMusicControl([".middle-controls"], false),
+                  barEl
+                ];
+                for (var ti = 0; ti < toggleTargets.length; ti++) {
+                  var tgtOpen = toggleTargets[ti];
+                  if (!tgtOpen) continue;
+                  if (triggerComposedClick(tgtOpen)) {
+                    openHandled = true;
+                  }
+                  if (isYtMusicPlayerPageOpen()) break;
+                }
+                if (!isYtMusicPlayerPageOpen()) {
+                  var pageEl = document.querySelector("ytmusic-player-page");
+                  var layoutEl = document.querySelector("ytmusic-app-layout");
+                  var appEl = document.querySelector("ytmusic-app");
+                  var rawBar = barEl && barEl.wrappedJSObject ? barEl.wrappedJSObject : barEl;
+                  if (rawBar && typeof rawBar.togglePlayerPage === "function") {
+                    try { rawBar.togglePlayerPage(); openHandled = true; } catch (_) {}
+                  }
+                  if (!isYtMusicPlayerPageOpen() && pageEl) {
+                    var rawPage = pageEl.wrappedJSObject ? pageEl.wrappedJSObject : pageEl;
+                    try {
+                      if (typeof rawPage.open === "function") {
+                        rawPage.open();
+                        openHandled = true;
+                      } else if (typeof rawPage.onTogglePlayerPage_ === "function") {
+                        rawPage.onTogglePlayerPage_();
+                        openHandled = true;
+                      } else {
+                        pageEl.removeAttribute("hidden");
+                        pageEl.setAttribute("player-page-open_", "");
+                        pageEl.setAttribute("player-ui-state", "PLAYER_PAGE_OPEN");
+                        if (layoutEl) layoutEl.setAttribute("player-page-open_", "");
+                        if (appEl) appEl.setAttribute("player-ui-state", "PLAYER_PAGE_OPEN");
+                        if (barEl) barEl.setAttribute("player-page-open_", "");
+                        openHandled = true;
+                      }
+                    } catch (_) {}
+                  }
+                }
+                if (isYtMusicPlayerPageOpen()) {
+                  if (rootOpen) {
+                    rootOpen.setAttribute("data-luma-ytm-player-open", "1");
+                    rootOpen.setAttribute("data-luma-native-mini", "0");
+                  }
+                } else if (rootOpen && prevMiniAttr === "1") {
+                  // Restore native-mini state only if player page genuinely failed to open.
+                  rootOpen.setAttribute("data-luma-native-mini", "1");
+                }
+              } else {
                 openHandled = true;
               }
-            } else {
-              openHandled = true;
-            }
+            } catch (_) {}
+            syncYtMusicPlayerBarState(true);
             scheduleYtMusicPostClickSync();
             sendAck(msg.command, openHandled);
             return;

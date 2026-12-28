@@ -147,6 +147,47 @@ fun resolveAdjacentEpisode(
     return flattened.getOrNull(idx + offset)
 }
 
+internal fun buildOfflineLocalStream(entity: MovieOfflineVideoEntity): WatchStreamSource =
+    WatchStreamSource(
+        id = "offline_${entity.offlineKey}",
+        label = "Offline",
+        url = File(entity.localFilePath).toURI().toString(),
+        kind = StreamKind.LOCAL_FILE,
+        qualityLabel = entity.quality,
+        formatHint = entity.formatHint
+    )
+
+internal fun buildOfflineSeasonsForSeries(
+    entities: List<MovieOfflineVideoEntity>,
+    isPlayable: (MovieOfflineVideoEntity) -> Boolean
+): List<WatchSeason> {
+    val episodesBySeason = entities
+        .filter { it.episodeNumber > 0 && isPlayable(it) }
+        .distinctBy { it.offlineKey }
+        .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        .groupBy { it.seasonNumber }
+    return episodesBySeason.entries
+        .sortedBy { it.key }
+        .map { (seasonNumber, items) ->
+            WatchSeason(
+                seasonNumber = seasonNumber,
+                title = "Season $seasonNumber",
+                episodes = items.map { offline ->
+                    WatchEpisode(
+                        id = offline.offlineKey,
+                        seasonNumber = offline.seasonNumber,
+                        episodeNumber = offline.episodeNumber,
+                        title = offline.episodeTitle.ifBlank { "Episode ${offline.episodeNumber}" },
+                        thumbnailUrl = offline.thumbnailUrl,
+                        episodeUrl = offline.detailUrl,
+                        durationMs = offline.durationMs,
+                        streams = listOf(buildOfflineLocalStream(offline))
+                    )
+                }
+            )
+        }
+}
+
 class WatchMovieViewModel(
     private val repository: WatchMovieRepository,
     private val source: MovieSource = MovieLinkBdSource(repository)
@@ -564,7 +605,9 @@ class WatchMovieViewModel(
 
     private fun preResolveNextEpisode(current: WatchPlaybackRequest) {
         preResolveJob?.cancel()
+        if (current.isOfflineLocal) return
         val (_, nextEp) = resolveAdjacentEpisode(current.allSeasons, current.episode, +1) ?: return
+        if (nextEp.streams.any { it.kind == StreamKind.LOCAL_FILE }) return
         val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(current.item.id, nextEp.seasonNumber, nextEp.episodeNumber)
         if (resolvedStreamCache.containsKey(cacheKey) || findFirstDirectStream(nextEp.streams) != null) return
         preResolveJob = viewModelScope.launch {
@@ -779,31 +822,76 @@ class WatchMovieViewModel(
         targetEp: WatchEpisode
     ) {
         episodeSwitchJob?.cancel()
-        val fastDirect = findFirstDirectStream(targetEp.streams)
-        if (fastDirect != null) {
-            val fallbacks = targetEp.streams.filter {
-                it.kind == StreamKind.DIRECT_PLAYABLE &&
-                    SafeUrlValidator.isSafeHttpsUrl(it.url) &&
-                    it.url != fastDirect.url
-            }
-            switchPlayerEpisodeInPlace(current, targetSeason, targetEp, ResolvedMediaStream(fastDirect, targetEp.subtitles, fallbacks))
-            return
-        }
         val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(
             current.item.id,
             targetEp.seasonNumber,
             targetEp.episodeNumber
         )
-        resolvedStreamCache[cacheKey]?.let { cached ->
-            switchPlayerEpisodeInPlace(current, targetSeason, targetEp, cached)
-            return
-        }
         _isSwitchingEpisode.value = true
         episodeSwitchJob = viewModelScope.launch {
             try {
+                // Always prefer a verified downloaded offline copy for the target episode first.
+                val offlineCopy = repository.findOfflineVideo(cacheKey)
+                if (offlineCopy != null && repository.isPlayableOfflineFile(offlineCopy)) {
+                    val localSubs = repository.offlineManager?.loadOfflineSubtitles(offlineCopy).orEmpty()
+                    val localStream = buildOfflineLocalStream(offlineCopy)
+                    switchPlayerEpisodeInPlace(
+                        current = current,
+                        targetSeason = targetSeason,
+                        targetEp = targetEp,
+                        resolved = ResolvedMediaStream(localStream, localSubs, emptyList()),
+                        fallbackDurationMs = offlineCopy.durationMs
+                    )
+                    return@launch
+                }
+
+                // Never switch an offline playback request to an HTTPS stream while keeping isOfflineLocal = true.
+                if (current.isOfflineLocal) {
+                    _statusToast.value = if (offlineCopy != null) {
+                        "${targetEp.codeLabel} offline file is missing. Re-download it from My List."
+                    } else {
+                        "${targetEp.codeLabel} is not downloaded for offline playback."
+                    }
+                    return@launch
+                }
+
+                val fastDirect = findFirstDirectStream(targetEp.streams)
+                if (fastDirect != null) {
+                    val fallbacks = targetEp.streams.filter {
+                        it.kind == StreamKind.DIRECT_PLAYABLE &&
+                            SafeUrlValidator.isSafeHttpsUrl(it.url) &&
+                            it.url != fastDirect.url
+                    }
+                    switchPlayerEpisodeInPlace(
+                        current = current,
+                        targetSeason = targetSeason,
+                        targetEp = targetEp,
+                        resolved = ResolvedMediaStream(fastDirect, targetEp.subtitles, fallbacks),
+                        fallbackDurationMs = 0L
+                    )
+                    return@launch
+                }
+
+                resolvedStreamCache[cacheKey]?.let { cached ->
+                    switchPlayerEpisodeInPlace(
+                        current = current,
+                        targetSeason = targetSeason,
+                        targetEp = targetEp,
+                        resolved = cached,
+                        fallbackDurationMs = 0L
+                    )
+                    return@launch
+                }
+
                 val resolved = resolveEpisodeStream(current.item.id, current.item.detailUrl, targetEp)
                 if (resolved != null) {
-                    switchPlayerEpisodeInPlace(current, targetSeason, targetEp, resolved)
+                    switchPlayerEpisodeInPlace(
+                        current = current,
+                        targetSeason = targetSeason,
+                        targetEp = targetEp,
+                        resolved = resolved,
+                        fallbackDurationMs = 0L
+                    )
                 } else {
                     _statusToast.value = "${targetEp.codeLabel} is temporarily unavailable. Please try another episode."
                 }
@@ -819,9 +907,11 @@ class WatchMovieViewModel(
         current: WatchPlaybackRequest,
         targetSeason: WatchSeason,
         targetEp: WatchEpisode,
-        resolved: ResolvedMediaStream
+        resolved: ResolvedMediaStream,
+        fallbackDurationMs: Long = 0L
     ) {
         viewModelScope.launch {
+            val isLocal = resolved.stream.kind == StreamKind.LOCAL_FILE
             val key = WatchPlaybackRequest.buildEpisodeProgressKey(
                 current.item.id,
                 targetEp.seasonNumber,
@@ -832,23 +922,36 @@ class WatchMovieViewModel(
             val resolvedList = listOf(resolved.stream) + resolved.fallbackStreams
             val updatedSeasons = applyResolvedStreamsToSeason(current.allSeasons, targetEp, resolvedList)
             val mergedEpStreams = (resolvedList + targetEp.streams).distinctBy { it.url }
+            val nextSubs = if (isLocal) {
+                resolved.subtitles
+            } else {
+                (targetEp.subtitles + resolved.subtitles).distinctBy { it.url }.ifEmpty { current.subtitles }
+            }
             val nextReq = current.copy(
                 stream = resolved.stream,
                 season = updatedSeasons.firstOrNull { it.seasonNumber == targetSeason.seasonNumber } ?: targetSeason,
                 episode = targetEp.copy(
                     streams = mergedEpStreams,
-                    subtitles = (targetEp.subtitles + resolved.subtitles).distinctBy { it.url }
+                    subtitles = if (isLocal) resolved.subtitles else (targetEp.subtitles + resolved.subtitles).distinctBy { it.url }
                 ),
                 startPositionMs = resumeMs,
-                subtitles = (targetEp.subtitles + resolved.subtitles).ifEmpty { current.subtitles },
+                subtitles = nextSubs,
                 skipSegments = targetEp.skipSegments,
                 allSeasons = updatedSeasons,
-                fallbackStreams = mergedEpStreams.filter {
-                    it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) && it.url != resolved.stream.url
-                }
+                fallbackStreams = if (isLocal) {
+                    emptyList()
+                } else {
+                    mergedEpStreams.filter {
+                        it.kind == StreamKind.DIRECT_PLAYABLE && SafeUrlValidator.isSafeHttpsUrl(it.url) && it.url != resolved.stream.url
+                    }
+                },
+                isOfflineLocal = isLocal,
+                fallbackDurationMs = if (isLocal) fallbackDurationMs else 0L
             )
             _route.value = WatchMovieRoute.Player(nextReq)
-            preResolveNextEpisode(nextReq)
+            if (!isLocal) {
+                preResolveNextEpisode(nextReq)
+            }
         }
     }
 
@@ -861,10 +964,10 @@ class WatchMovieViewModel(
         val current = (_route.value as? WatchMovieRoute.Player)?.request ?: return false
         val (_, nextEp) = resolveAdjacentEpisode(current.allSeasons, current.episode, +1) ?: return false
         val cacheKey = WatchPlaybackRequest.buildEpisodeProgressKey(current.item.id, nextEp.seasonNumber, nextEp.episodeNumber)
-        return findFirstDirectStream(nextEp.streams) != null ||
+        return nextEp.streams.any { it.kind == StreamKind.LOCAL_FILE } ||
+            findFirstDirectStream(nextEp.streams) != null ||
             resolvedStreamCache.containsKey(cacheKey) ||
-            nextEp.streams.isNotEmpty() ||
-            SafeUrlValidator.isSafeHttpsUrl(nextEp.episodeUrl)
+            (!current.isOfflineLocal && (nextEp.streams.isNotEmpty() || SafeUrlValidator.isSafeHttpsUrl(nextEp.episodeUrl)))
     }
 
     fun onPlayerProgressTick(
@@ -1075,45 +1178,60 @@ class WatchMovieViewModel(
             val saved = repository.findProgress(entity.offlineKey)
             val startPos = if (saved != null && !saved.completed) saved.positionMs else 0L
             val item = WatchOfflinePolicy.buildMediaItemFromOffline(entity)
-            val episode = if (entity.episodeNumber > 0) {
-                WatchEpisode(
-                    id = entity.offlineKey,
-                    seasonNumber = entity.seasonNumber,
-                    episodeNumber = entity.episodeNumber,
-                    title = entity.episodeTitle.ifBlank { "Episode ${entity.episodeNumber}" },
-                    thumbnailUrl = entity.thumbnailUrl,
-                    episodeUrl = entity.detailUrl,
-                    durationMs = entity.durationMs
-                )
-            } else {
-                null
-            }
-            val season = if (episode != null) {
-                WatchSeason(
-                    seasonNumber = entity.seasonNumber,
-                    title = "Season ${entity.seasonNumber}",
-                    episodes = listOf(episode)
-                )
-            } else {
-                null
-            }
+            val localStream = buildOfflineLocalStream(entity)
             val localSubs = repository.offlineManager?.loadOfflineSubtitles(entity).orEmpty()
-            val localStream = WatchStreamSource(
-                id = "offline_${entity.offlineKey}",
-                label = "Offline",
-                url = File(entity.localFilePath).toURI().toString(),
-                kind = StreamKind.LOCAL_FILE,
-                qualityLabel = entity.quality,
-                formatHint = entity.formatHint
-            )
+
+            val allSeasons: List<WatchSeason>
+            val activeSeason: WatchSeason?
+            val activeEpisode: WatchEpisode?
+            if (entity.episodeNumber > 0) {
+                val seriesOffline = repository.listOfflineVideosForItem(entity.itemId)
+                val builtSeasons = buildOfflineSeasonsForSeries(
+                    entities = (seriesOffline + entity).distinctBy { it.offlineKey },
+                    isPlayable = { repository.isPlayableOfflineFile(it) }
+                )
+                val matchedSeason = builtSeasons.firstOrNull { it.seasonNumber == entity.seasonNumber }
+                val matchedEpisode = matchedSeason?.episodes?.firstOrNull {
+                    it.seasonNumber == entity.seasonNumber && it.episodeNumber == entity.episodeNumber
+                }
+                if (matchedSeason != null && matchedEpisode != null) {
+                    allSeasons = builtSeasons
+                    activeSeason = matchedSeason
+                    activeEpisode = matchedEpisode
+                } else {
+                    val fallbackEp = WatchEpisode(
+                        id = entity.offlineKey,
+                        seasonNumber = entity.seasonNumber,
+                        episodeNumber = entity.episodeNumber,
+                        title = entity.episodeTitle.ifBlank { "Episode ${entity.episodeNumber}" },
+                        thumbnailUrl = entity.thumbnailUrl,
+                        episodeUrl = entity.detailUrl,
+                        durationMs = entity.durationMs,
+                        streams = listOf(localStream)
+                    )
+                    val fallbackSeason = WatchSeason(
+                        seasonNumber = entity.seasonNumber,
+                        title = "Season ${entity.seasonNumber}",
+                        episodes = listOf(fallbackEp)
+                    )
+                    allSeasons = listOf(fallbackSeason)
+                    activeSeason = fallbackSeason
+                    activeEpisode = fallbackEp
+                }
+            } else {
+                allSeasons = emptyList()
+                activeSeason = null
+                activeEpisode = null
+            }
+
             val req = WatchPlaybackRequest(
                 item = item,
                 stream = localStream,
                 subtitles = localSubs,
-                season = season,
-                episode = episode,
+                season = activeSeason,
+                episode = activeEpisode,
                 startPositionMs = startPos,
-                allSeasons = season?.let { listOf(it) }.orEmpty(),
+                allSeasons = allSeasons,
                 isOfflineLocal = true,
                 fallbackDurationMs = entity.durationMs
             )

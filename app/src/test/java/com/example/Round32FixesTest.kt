@@ -32,13 +32,13 @@ class Round32FixesTest {
     @Test
     fun versionIs1_1_30Code32WithUnchangedAppId() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.44", BuildConfig.VERSION_NAME)
+        assertEquals(48, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.45", BuildConfig.VERSION_NAME)
 
         val gradle = readProjectFile("app/build.gradle.kts")
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 47"))
-        assertTrue(gradle.contains("""versionName = "1.2.44""""))
+        assertTrue(gradle.contains("versionCode = 48"))
+        assertTrue(gradle.contains("""versionName = "1.2.45""""))
     }
 
     // -------------------------------------------------------------------------
@@ -444,7 +444,7 @@ class Round32FixesTest {
         assertTrue(service.contains("ConnectivityManager.NetworkCallback"))
         assertTrue(service.contains("AUDIOFOCUS_REQUEST_DELAYED"))
         assertTrue(service.contains("stopPlaybackAndService"))
-        assertTrue(service.contains("if (!isForeground)"))
+        assertTrue(service.contains("if (!isForeground"))
 
         val webAppAct = readProjectFile("app/src/main/java/com/example/webapp/WebAppActivity.kt")
         assertTrue(webAppAct.contains("MediaPlaybackBridge.onDuckCommand"))

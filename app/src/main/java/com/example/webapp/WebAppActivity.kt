@@ -1418,31 +1418,60 @@ private fun WebAppStandaloneContent(
                 com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(false)
             }
         }
-        if (showMini) {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            val powerSave = remember(ctx) {
-                (ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
-            }
-            val reducedMotion = com.example.ui.components.rememberReducedMotion()
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val powerSave = remember(ctx) {
+            (ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+        }
+        val reducedMotion = com.example.ui.components.rememberReducedMotion()
+        var cachedMiniInfo by remember { mutableStateOf(mediaInfo) }
+        if (showMini && mediaInfo.isActive) {
+            cachedMiniInfo = mediaInfo
+        }
+        val miniDisplayInfo = if (showMini) mediaInfo else cachedMiniInfo
+        val miniAnimDuration = if (reducedMotion) 0 else 220
+        AnimatedVisibility(
+            visible = showMini,
+            enter = androidx.compose.animation.slideInVertically(
+                animationSpec = androidx.compose.animation.core.tween(miniAnimDuration),
+                initialOffsetY = { it }
+            ) + fadeIn(animationSpec = androidx.compose.animation.core.tween(miniAnimDuration)),
+            exit = androidx.compose.animation.slideOutVertically(
+                animationSpec = androidx.compose.animation.core.tween(miniAnimDuration),
+                targetOffsetY = { it / 2 }
+            ) + fadeOut(animationSpec = androidx.compose.animation.core.tween(miniAnimDuration)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+        ) {
             com.example.ui.components.YouTubeMusicMiniPlayerBar(
-                mediaInfo = mediaInfo,
+                mediaInfo = miniDisplayInfo,
                 isAppForeground = true,
                 isPowerSaveMode = powerSave,
                 isReducedMotion = reducedMotion,
-                onOpenPlayer = { com.example.media.MediaPlaybackBridge.onOpenPlayerCommand?.invoke() },
+                onOpenPlayer = {
+                    val openCmd = com.example.media.MediaPlaybackBridge.onOpenPlayerCommand
+                    if (openCmd != null) {
+                        openCmd.invoke()
+                    } else {
+                        com.example.engine.GeckoEngineManager.sendVideoCommand("ytm_open_player")
+                    }
+                },
                 onPrevious = { com.example.media.MediaPlaybackBridge.onPreviousCommand?.invoke() },
                 onTogglePlayPause = {
-                    if (mediaInfo.isPlaying) {
+                    if (miniDisplayInfo.isPlaying) {
                         com.example.media.MediaPlaybackBridge.onPauseCommand?.invoke()
                     } else {
                         com.example.media.MediaPlaybackBridge.onPlayCommand?.invoke()
                     }
                 },
                 onNext = { com.example.media.MediaPlaybackBridge.onNextCommand?.invoke() },
-                onCloseStop = { com.example.media.MediaPlaybackBridge.onStopCommand?.invoke() },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                onCloseStop = {
+                    val stopCmd = com.example.media.MediaPlaybackBridge.onStopCommand
+                    if (stopCmd != null) {
+                        stopCmd.invoke()
+                    }
+                    com.example.media.MediaPlaybackBridge.stopService(ctx)
+                }
             )
         }
 

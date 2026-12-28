@@ -108,6 +108,8 @@ object MediaPlaybackBridge {
     @Volatile
     var isServiceRunning: Boolean = false
     @Volatile
+    var pendingForegroundStart: Boolean = false
+    @Volatile
     var userExplicitlyStopped: Boolean = false
 
     private val bridgeMainHandler = Handler(Looper.getMainLooper())
@@ -228,14 +230,39 @@ object MediaPlaybackBridge {
                         context.startService(intent) != null
                     }
                     if (!started) {
-                        ContextCompat.startForegroundService(context, intent)
+                        pendingForegroundStart = true
+                        val fgsOk = SafeUtils.safeCall("MediaPlaybackBridge", false) {
+                            ContextCompat.startForegroundService(context, intent)
+                            true
+                        }
+                        if (!fgsOk) pendingForegroundStart = false
                     }
                 } else {
-                    ContextCompat.startForegroundService(context, intent)
+                    pendingForegroundStart = true
+                    val fgsOk = SafeUtils.safeCall("MediaPlaybackBridge", false) {
+                        ContextCompat.startForegroundService(context, intent)
+                        true
+                    }
+                    if (!fgsOk) pendingForegroundStart = false
                 }
             } else {
-                isServiceRunning = false
-                context.stopService(Intent(context, MediaPlaybackService::class.java))
+                userExplicitlyStopped = true
+                if (pendingForegroundStart) {
+                    // Let the queued startForegroundService complete startForeground() first and self-stop cleanly.
+                    return@safeRun
+                }
+                if (isServiceRunning) {
+                    val stopIntent = Intent(context, MediaPlaybackService::class.java).apply {
+                        action = MediaPlaybackService.ACTION_STOP
+                    }
+                    val delivered = SafeUtils.safeCall("MediaPlaybackBridge", false) {
+                        context.startService(stopIntent) != null
+                    }
+                    if (!delivered) {
+                        isServiceRunning = false
+                        context.stopService(Intent(context, MediaPlaybackService::class.java))
+                    }
+                }
             }
         }
     }
@@ -243,12 +270,30 @@ object MediaPlaybackBridge {
     fun stopService(context: Context) {
         clearTrackTransition()
         resetDispatchCache()
+        val wasPendingFgs = pendingForegroundStart
+        val wasRunning = isServiceRunning
         userExplicitlyStopped = true
-        isServiceRunning = false
         _mediaInfo.value = ActiveMediaInfo()
         MediaPlaybackService.clearCheckpoint(context)
+        if (wasPendingFgs) {
+            // Do NOT call stopService() before the queued startForegroundService() calls startForeground().
+            // onCreate/onStartCommand will promote synchronously, observe userExplicitlyStopped, and self-stop.
+            return
+        }
+        if (!wasRunning) {
+            return
+        }
         SafeUtils.safeRun("MediaPlaybackBridge") {
-            context.stopService(Intent(context, MediaPlaybackService::class.java))
+            val stopIntent = Intent(context, MediaPlaybackService::class.java).apply {
+                action = MediaPlaybackService.ACTION_STOP
+            }
+            val delivered = SafeUtils.safeCall("MediaPlaybackBridge", false) {
+                context.startService(stopIntent) != null
+            }
+            if (!delivered) {
+                isServiceRunning = false
+                context.stopService(Intent(context, MediaPlaybackService::class.java))
+            }
         }
     }
 }
@@ -349,6 +394,7 @@ class MediaPlaybackService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hasAudioFocus = false
     private var isForeground = false
+    private var isStopping = false
     private var userExplicitlyPaused = false
     private var needsResumeAfterNetwork = false
     private var savedNetworkPositionMs = 0L
@@ -489,8 +535,12 @@ class MediaPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isStopping = false
         MediaPlaybackBridge.isServiceRunning = true
         createNotificationChannel()
+        // Call startForeground immediately as the first work in onCreate before any MediaSession,
+        // AudioManager, receiver, network callback, or player setup to avoid Android 12+ timeouts.
+        promoteToForeground(MediaPlaybackBridge.mediaInfo.value, null)
         audioManager = getSystemService(AudioManager::class.java)
         connectivityManager = getSystemService(ConnectivityManager::class.java)
         AudioOutputController.ensureInitialized(this)
@@ -617,11 +667,21 @@ class MediaPlaybackService : Service() {
                 isActive = true
             }
         }
-        // Promote immediately in onCreate so startForegroundService never times out on slow starts or ACTION_STOP.
-        promoteToForeground(MediaPlaybackBridge.mediaInfo.value, mediaSession)
+        // Upgrade the initial foreground notification with the MediaSession token when still active.
+        if (!isStopping && !MediaPlaybackBridge.userExplicitlyStopped && mediaSession != null) {
+            updateSessionAndNotification(MediaPlaybackBridge.mediaInfo.value)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Guarantee startForeground runs synchronously as the first work in onStartCommand
+        // for every startForegroundService() delivery before any metadata, action, or stop work.
+        var postedForegroundInThisStart = false
+        val initialInfo = MediaPlaybackBridge.mediaInfo.value
+        if (!isForeground || MediaPlaybackBridge.pendingForegroundStart) {
+            promoteToForeground(initialInfo, mediaSession)
+            postedForegroundInThisStart = true
+        }
         // Restore lightweight playback metadata after an OS START_STICKY restart so we keep the
         // notification alive instead of self-stopping with blank in-memory state.
         if (intent == null &&
@@ -633,14 +693,8 @@ class MediaPlaybackService : Service() {
                 MediaPlaybackBridge.updateMedia(restored)
             }
         }
-
-        // Call startForeground synchronously outside metadata/artwork error handling.
-        var postedForegroundInThisStart = false
-        val initialInfo = MediaPlaybackBridge.mediaInfo.value
-        if (!isForeground) {
-            promoteToForeground(initialInfo, mediaSession)
-            updateMediaSessionState(initialInfo, mediaSession)
-            postedForegroundInThisStart = true
+        if (postedForegroundInThisStart) {
+            updateMediaSessionState(MediaPlaybackBridge.mediaInfo.value, mediaSession)
         }
 
         when (intent?.action) {
@@ -726,8 +780,16 @@ class MediaPlaybackService : Service() {
     }
 
     private fun stopPlaybackAndService(invokeBridgeStop: Boolean) {
+        if (isStopping) return
+        isStopping = true
+        if (!isForeground || MediaPlaybackBridge.pendingForegroundStart) {
+            promoteToForeground(MediaPlaybackBridge.mediaInfo.value, mediaSession)
+        }
         MediaPlaybackBridge.userExplicitlyStopped = true
+        MediaPlaybackBridge.pendingForegroundStart = false
         MediaPlaybackBridge.isServiceRunning = false
+        MediaPlaybackBridge.clearTrackTransition()
+        MediaPlaybackBridge.resetDispatchCache()
         clearCheckpoint(this)
         userExplicitlyPaused = true
         needsResumeAfterNetwork = false
@@ -823,12 +885,26 @@ class MediaPlaybackService : Service() {
         }
         if (!started) {
             val fallbackNotification = buildMinimalNotification(info)
-            SafeUtils.safeRun("MediaService") {
+            val fallbackStarted = SafeUtils.safeCall("MediaService", false) {
                 callStartForegroundCompat(fallbackNotification)
+                true
+            }
+            if (fallbackStarted) {
                 isForeground = true
+                MediaPlaybackBridge.pendingForegroundStart = false
+            } else {
+                val untypedStarted = SafeUtils.safeCall("MediaService", false) {
+                    startForeground(NOTIFICATION_ID, fallbackNotification)
+                    true
+                }
+                if (untypedStarted) {
+                    isForeground = true
+                    MediaPlaybackBridge.pendingForegroundStart = false
+                }
             }
         } else {
             isForeground = true
+            MediaPlaybackBridge.pendingForegroundStart = false
         }
     }
 
@@ -1007,9 +1083,11 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        MediaPlaybackBridge.pendingForegroundStart = false
         MediaPlaybackBridge.isServiceRunning = false
         MediaPlaybackBridge.resetDispatchCache()
         isForeground = false
+        isStopping = false
         releaseWakeLock()
         mainHandler.removeCallbacksAndMessages(null)
         if (networkCallbackRegistered) {

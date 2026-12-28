@@ -68,6 +68,9 @@ interface WatchMovieDao {
     @Query("SELECT * FROM watch_offline_videos WHERE itemId = :itemId ORDER BY seasonNumber ASC, episodeNumber ASC")
     fun observeOfflineVideosForItem(itemId: String): Flow<List<MovieOfflineVideoEntity>>
 
+    @Query("SELECT * FROM watch_offline_videos WHERE itemId = :itemId ORDER BY seasonNumber ASC, episodeNumber ASC")
+    suspend fun listOfflineVideosForItem(itemId: String): List<MovieOfflineVideoEntity>
+
     @Query("SELECT * FROM watch_offline_videos WHERE offlineKey = :offlineKey LIMIT 1")
     suspend fun findOfflineVideo(offlineKey: String): MovieOfflineVideoEntity?
 

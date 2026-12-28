@@ -24,13 +24,13 @@ class Round45FixesTest {
 
     @Test
     fun versionIsBumpedTo1242Code45() {
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.44", BuildConfig.VERSION_NAME)
+        assertEquals(48, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.45", BuildConfig.VERSION_NAME)
         val gradle = readProjectFile("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 47"))
-        assertTrue(gradle.contains("""versionName = "1.2.44""""))
+        assertTrue(gradle.contains("versionCode = 48"))
+        assertTrue(gradle.contains("""versionName = "1.2.45""""))
         val flm = readProjectFile("app/src/main/java/com/example/data/FilterListManager.kt")
-        assertTrue(flm.contains("LumaBrowser/1.2.44"))
+        assertTrue(flm.contains("LumaBrowser/1.2.45"))
     }
 
     @Test

@@ -249,11 +249,11 @@ fun GeckoSurfaceContainer(
                 }
             }
 
-            // Ensure WebView always reflows and clears any black bars/stale sizing after exiting fullscreen.
+            // Ensure GeckoView compositor always reflows and clears stale frames/strips on fullscreen enter and exit.
             var wasFullscreen by remember { mutableStateOf(isFullscreen) }
             LaunchedEffect(isFullscreen) {
                 val gv = mountedGeckoView
-                if (wasFullscreen && !isFullscreen && gv != null) {
+                if (wasFullscreen != isFullscreen && gv != null) {
                     SafeUtils.safeRun("GeckoSurfaceReflow") {
                         gv.post {
                             gv.requestApplyInsets()
@@ -262,7 +262,7 @@ fun GeckoSurfaceContainer(
                         }
                     }
                     kotlinx.coroutines.delay(220L)
-                    if (!isFullscreen) {
+                    if (wasFullscreen != isFullscreen) {
                         SafeUtils.safeRun("GeckoSurfaceReflow") {
                             gv.post {
                                 gv.requestApplyInsets()
@@ -271,13 +271,15 @@ fun GeckoSurfaceContainer(
                             }
                         }
                     }
-                    kotlinx.coroutines.delay(280L)
                     if (!isFullscreen) {
-                        SafeUtils.safeRun("GeckoSurfaceReflow") {
-                            gv.post {
-                                gv.requestApplyInsets()
-                                gv.requestLayout()
-                                gv.invalidate()
+                        kotlinx.coroutines.delay(280L)
+                        if (!isFullscreen) {
+                            SafeUtils.safeRun("GeckoSurfaceReflow") {
+                                gv.post {
+                                    gv.requestApplyInsets()
+                                    gv.requestLayout()
+                                    gv.invalidate()
+                                }
                             }
                         }
                     }
@@ -287,7 +289,9 @@ fun GeckoSurfaceContainer(
 
             AndroidView(
                 factory = { ctx ->
-                    val host = LumaGeckoTouchHost(ctx)
+                    val host = LumaGeckoTouchHost(ctx).apply {
+                        setBackgroundColor(bgArgb)
+                    }
                     val gv = GeckoView(ctx).apply {
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,

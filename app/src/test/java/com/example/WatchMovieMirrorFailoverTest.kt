@@ -65,6 +65,7 @@ class WatchMovieMirrorFailoverTest {
         }
         override fun observeOfflineVideos(): Flow<List<com.example.watchmovie.data.MovieOfflineVideoEntity>> = emptyFlow()
         override fun observeOfflineVideosForItem(itemId: String): Flow<List<com.example.watchmovie.data.MovieOfflineVideoEntity>> = emptyFlow()
+        override suspend fun listOfflineVideosForItem(itemId: String): List<com.example.watchmovie.data.MovieOfflineVideoEntity> = emptyList()
         override suspend fun findOfflineVideo(offlineKey: String): com.example.watchmovie.data.MovieOfflineVideoEntity? = null
         override suspend fun listAllOfflineVideos(): List<com.example.watchmovie.data.MovieOfflineVideoEntity> = emptyList()
         override suspend fun upsertOfflineVideo(entity: com.example.watchmovie.data.MovieOfflineVideoEntity) {}

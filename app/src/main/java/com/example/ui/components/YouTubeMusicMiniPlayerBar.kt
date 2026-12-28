@@ -13,12 +13,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,8 +52,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,6 +145,7 @@ fun YouTubeMusicMiniPlayerBar(
 
     val barShape = RoundedCornerShape(18.dp)
     val baseSurface = MaterialTheme.colorScheme.surfaceContainerHigh
+    val swipeUpThresholdPx = with(LocalDensity.current) { 28.dp.toPx() }
 
     Surface(
         shape = barShape,
@@ -154,6 +162,32 @@ fun YouTubeMusicMiniPlayerBar(
                 color = accentColor.copy(alpha = if (animateVfx) 0.48f else 0.24f),
                 shape = barShape
             )
+            .pointerInput(onOpenPlayer, swipeUpThresholdPx) {
+                var dragAccum = 0f
+                var triggered = false
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        dragAccum = 0f
+                        triggered = false
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        if (triggered) return@detectVerticalDragGestures
+                        dragAccum += dragAmount
+                        if (dragAccum <= -swipeUpThresholdPx) {
+                            triggered = true
+                            onOpenPlayer()
+                        }
+                    },
+                    onDragEnd = {
+                        dragAccum = 0f
+                        triggered = false
+                    },
+                    onDragCancel = {
+                        dragAccum = 0f
+                        triggered = false
+                    }
+                )
+            }
             .testTag("ytm_native_mini_player")
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -236,13 +270,15 @@ fun YouTubeMusicMiniPlayerBar(
                     modifier = Modifier.fillMaxSize(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Reserved album art + text tap zone to expand full player
+                    // Full-height reserved album art + text tap zone to expand full player
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenPlayer)
-                            .padding(end = 4.dp, top = 4.dp, bottom = 4.dp)
+                            .semantics { contentDescription = "Expand player" }
+                            .clickable(role = Role.Button, onClick = onOpenPlayer)
+                            .padding(end = 6.dp, top = 4.dp, bottom = 4.dp)
                             .testTag("mini_player_open_button"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

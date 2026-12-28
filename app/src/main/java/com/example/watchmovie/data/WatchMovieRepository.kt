@@ -26,6 +26,7 @@ class WatchMovieRepository(
     fun observeIsInMyList(itemId: String): Flow<Boolean> = dao.observeIsInMyList(itemId)
     fun observeProgressForItem(itemId: String): Flow<List<MovieProgressEntity>> = dao.observeProgressForItem(itemId)
     fun observeOfflineVideosForItem(itemId: String): Flow<List<MovieOfflineVideoEntity>> = dao.observeOfflineVideosForItem(itemId)
+    suspend fun listOfflineVideosForItem(itemId: String): List<MovieOfflineVideoEntity> = dao.listOfflineVideosForItem(itemId)
     suspend fun findOfflineVideo(offlineKey: String): MovieOfflineVideoEntity? = dao.findOfflineVideo(offlineKey)
     fun isPlayableOfflineFile(entity: MovieOfflineVideoEntity): Boolean =
         offlineManager?.isPlayableLocalFile(entity) == true

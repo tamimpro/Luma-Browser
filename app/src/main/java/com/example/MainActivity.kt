@@ -1854,22 +1854,47 @@ private fun LumaBrowserRoot(
                                 com.example.engine.GeckoEngineManager.notifyYtmNativeMiniState(false)
                             }
                         }
-                        if (showNativeMiniPlayer) {
+                        var cachedMiniInfo by remember { mutableStateOf(activeMediaInfo) }
+                        if (showNativeMiniPlayer && activeMediaInfo.isActive) {
+                            cachedMiniInfo = activeMediaInfo
+                        }
+                        val miniDisplayInfo = if (showNativeMiniPlayer) activeMediaInfo else cachedMiniInfo
+                        val miniAnimDuration = if (reducedMotion) 0 else 220
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showNativeMiniPlayer,
+                            enter = androidx.compose.animation.slideInVertically(
+                                animationSpec = androidx.compose.animation.core.tween(miniAnimDuration),
+                                initialOffsetY = { it }
+                            ) + androidx.compose.animation.fadeIn(
+                                animationSpec = androidx.compose.animation.core.tween(miniAnimDuration)
+                            ),
+                            exit = androidx.compose.animation.slideOutVertically(
+                                animationSpec = androidx.compose.animation.core.tween(miniAnimDuration),
+                                targetOffsetY = { it / 2 }
+                            ) + androidx.compose.animation.fadeOut(
+                                animationSpec = androidx.compose.animation.core.tween(miniAnimDuration)
+                            )
+                        ) {
                             com.example.ui.components.YouTubeMusicMiniPlayerBar(
-                                mediaInfo = activeMediaInfo,
+                                mediaInfo = miniDisplayInfo,
                                 isAppForeground = true,
                                 isPowerSaveMode = isPowerSaveMode,
                                 isReducedMotion = reducedMotion,
                                 onOpenPlayer = {
-                                    if (activeMediaInfo.isOfflineLocalOwner) {
+                                    if (miniDisplayInfo.isOfflineLocalOwner) {
                                         viewModel.setActivePanel(ActivePanel.OfflineLibrary)
                                     } else {
-                                        com.example.media.MediaPlaybackBridge.onOpenPlayerCommand?.invoke()
+                                        val openCmd = com.example.media.MediaPlaybackBridge.onOpenPlayerCommand
+                                        if (openCmd != null) {
+                                            openCmd.invoke()
+                                        } else {
+                                            com.example.engine.GeckoEngineManager.sendVideoCommand("ytm_open_player")
+                                        }
                                     }
                                 },
                                 onPrevious = { com.example.media.MediaPlaybackBridge.onPreviousCommand?.invoke() },
                                 onTogglePlayPause = {
-                                    if (activeMediaInfo.isPlaying) {
+                                    if (miniDisplayInfo.isPlaying) {
                                         com.example.media.MediaPlaybackBridge.onPauseCommand?.invoke()
                                     } else {
                                         com.example.media.MediaPlaybackBridge.onPlayCommand?.invoke()
@@ -1877,10 +1902,14 @@ private fun LumaBrowserRoot(
                                 },
                                 onNext = { com.example.media.MediaPlaybackBridge.onNextCommand?.invoke() },
                                 onCloseStop = {
-                                    if (activeMediaInfo.isOfflineLocalOwner) {
+                                    if (miniDisplayInfo.isOfflineLocalOwner) {
                                         com.example.media.OfflineMediaRepository.stopOfflinePlayback(context)
                                     } else {
-                                        com.example.media.MediaPlaybackBridge.onStopCommand?.invoke()
+                                        val stopCmd = com.example.media.MediaPlaybackBridge.onStopCommand
+                                        if (stopCmd != null) {
+                                            stopCmd.invoke()
+                                        }
+                                        com.example.media.MediaPlaybackBridge.stopService(context)
                                     }
                                 }
                             )
