@@ -208,7 +208,7 @@ fun WatchMovieCatalogScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(continueWatching, key = { it.progressKey }) { entry ->
+                    items(continueWatching.distinctBy { it.progressKey }, key = { it.progressKey }) { entry ->
                         ContinueWatchingCard(
                             progress = entry,
                             onResume = { onResumeProgress(entry) },
@@ -227,7 +227,7 @@ fun WatchMovieCatalogScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(myList.take(15), key = { "ml_${it.itemId}" }) { saved ->
+                    items(myList.distinctBy { it.itemId }.take(15), key = { "ml_${it.itemId}" }) { saved ->
                         val item = saved.toMediaItem()
                         MoviePosterCard(item = item, onClick = { onOpenDetail(item) })
                     }
@@ -281,7 +281,7 @@ fun WatchMovieCatalogScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(list, key = { "${category.id}_${it.id}" }) { movie ->
+                            items(list.distinctBy { it.id }, key = { "${category.id}_${it.id}" }) { movie ->
                                 MoviePosterCard(item = movie, onClick = { onOpenDetail(movie) })
                             }
                         }

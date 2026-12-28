@@ -283,7 +283,7 @@ fun WatchMovieSearchScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                items(filtered, key = { it.id }) { item ->
+                items(filtered.distinctBy { it.id }, key = { it.id }) { item ->
                     MoviePosterCard(item = item, onClick = { onOpenDetail(item) }, width = 120.dp)
                 }
             }

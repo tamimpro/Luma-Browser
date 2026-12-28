@@ -24,16 +24,16 @@ class Round42FixesTest {
 
     @Test
     fun versionAndFilterListUserAgentAreBumpedTo1239() {
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.43", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.44", BuildConfig.VERSION_NAME)
         val gradle = File("build.gradle.kts").takeIf { it.exists() }
             ?: File("app/build.gradle.kts")
         val text = gradle.readText()
-        assertTrue(text.contains("versionCode = 46"))
-        assertTrue(text.contains("""versionName = "1.2.43""""))
+        assertTrue(text.contains("versionCode = 47"))
+        assertTrue(text.contains("""versionName = "1.2.44""""))
         val flm = File("src/main/java/com/example/data/FilterListManager.kt").takeIf { it.exists() }
             ?: File("app/src/main/java/com/example/data/FilterListManager.kt")
-        assertTrue(flm.readText().contains("LumaBrowser/1.2.43"))
+        assertTrue(flm.readText().contains("LumaBrowser/1.2.44"))
     }
 
     @Test
@@ -244,7 +244,7 @@ class Round42FixesTest {
         assertEquals(52428800L, newRelease.sizeBytes)
         assertEquals(listOf("Faster mini player VFX", "Launcher shortcuts"), newRelease.whatsNew)
 
-        val fallbackJson = """{"versionCode":46,"versionName":"1.2.43","sizeBytes":41943040,"apk":"https://github.com/tamimpro/Luma-Browser/releases/download/latest/lumabrowser-debug.apk","releaseNotes":"- Line one\n- Line two"}"""
+        val fallbackJson = """{"versionCode":47,"versionName":"1.2.44","sizeBytes":41943040,"apk":"https://github.com/tamimpro/Luma-Browser/releases/download/latest/lumabrowser-debug.apk","releaseNotes":"- Line one\n- Line two"}"""
         val fbRes = AppUpdater.parseAndEvaluateVersionJson(fallbackJson, installedVersionCode = 42)
         assertTrue(fbRes is ReleaseCheckOutcome.Success)
         val fbRelease = (fbRes as ReleaseCheckOutcome.Success).release

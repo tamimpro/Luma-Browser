@@ -30,11 +30,8 @@ object BatteryOptimizationHelper {
         }
     }
 
-    fun readBackgroundPermissionSnapshot(
-        context: Context,
-        channelId: String = MediaPlaybackService.CHANNEL_ID
-    ): BackgroundPermissionSnapshot {
-        val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    fun hasNotificationPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             SafeUtils.safeCall("BatteryOpt", false) {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                     PackageManager.PERMISSION_GRANTED
@@ -42,6 +39,13 @@ object BatteryOptimizationHelper {
         } else {
             true
         }
+    }
+
+    fun readBackgroundPermissionSnapshot(
+        context: Context,
+        channelId: String = MediaPlaybackService.CHANNEL_ID
+    ): BackgroundPermissionSnapshot {
+        val runtimeGranted = hasNotificationPermission(context)
         val nm = SafeUtils.safeCall("BatteryOpt", null) {
             context.getSystemService(NotificationManager::class.java)
         }

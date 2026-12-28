@@ -36,13 +36,13 @@ class Round29FullFixTest {
     @Test
     fun versionIs1_1_27Code29WithUnchangedAppIdAndZeroEmDashes() {
         assertEquals("com.aistudio.lumabrowser.k7m2vx", BuildConfig.APPLICATION_ID)
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.43", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.44", BuildConfig.VERSION_NAME)
 
         val gradle = projectFile("app/build.gradle.kts").readText()
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 46"))
-        assertTrue(gradle.contains("""versionName = "1.2.43""""))
+        assertTrue(gradle.contains("versionCode = 47"))
+        assertTrue(gradle.contains("""versionName = "1.2.44""""))
 
         val modifiedFiles = listOf(
             "app/build.gradle.kts",

@@ -92,6 +92,7 @@ fun WatchMovieRoot(
     onBackToBrowser: () -> Unit,
     onOpenUrlInBrowser: (String) -> Unit,
     onRequestPipForPlayer: () -> Unit,
+    openOfflineNonce: Int = 0,
     watchViewModel: WatchMovieViewModel = viewModel(factory = WatchMovieViewModel.Factory(repository))
 ) {
     val route by watchViewModel.route.collectAsStateWithLifecycle()
@@ -136,6 +137,12 @@ fun WatchMovieRoot(
 
     LaunchedEffect(Unit) {
         watchViewModel.onEnterWatchMovie()
+    }
+
+    LaunchedEffect(openOfflineNonce) {
+        if (openOfflineNonce > 0) {
+            watchViewModel.openOfflineTab()
+        }
     }
 
     LaunchedEffect(toastMessage) {

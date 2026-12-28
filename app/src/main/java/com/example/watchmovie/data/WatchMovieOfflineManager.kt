@@ -244,6 +244,7 @@ class WatchMovieOfflineManager(
                     cur.copy(status = WatchOfflineStatus.PAUSED, updatedAt = System.currentTimeMillis())
                 )
                 clearLiveStats(offlineKey)
+                WatchOfflineNotificationHelper.showPaused(appContext, offlineKey, cur.title, cur.downloadedBytes, cur.totalBytes)
             }
             activeJobs[offlineKey]?.cancel()
             activeJobs.remove(offlineKey)
@@ -262,6 +263,7 @@ class WatchMovieOfflineManager(
                     activeJobs[item.offlineKey]?.cancel()
                     activeJobs.remove(item.offlineKey)
                     clearLiveStats(item.offlineKey)
+                    WatchOfflineNotificationHelper.showPaused(appContext, item.offlineKey, item.title, item.downloadedBytes, item.totalBytes)
                 }
             }
         }
@@ -332,6 +334,7 @@ class WatchMovieOfflineManager(
         pauseFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(false)
         activeJobs.remove(offlineKey)?.cancel()
         clearLiveStats(offlineKey)
+        WatchOfflineNotificationHelper.cancel(appContext, offlineKey)
         scope.launch {
             val cur = dao.findOfflineVideo(offlineKey)
             if (cur != null) {
@@ -349,6 +352,7 @@ class WatchMovieOfflineManager(
                 cancelFlags.computeIfAbsent(entry.offlineKey) { AtomicBoolean(false) }.set(true)
                 activeJobs.remove(entry.offlineKey)?.cancel()
                 clearLiveStats(entry.offlineKey)
+                WatchOfflineNotificationHelper.cancel(appContext, entry.offlineKey)
                 deleteFilesForEntity(entry)
             }
             dao.deleteOfflineVideosForItem(itemId)
@@ -363,6 +367,7 @@ class WatchMovieOfflineManager(
                 cancelFlags.computeIfAbsent(entry.offlineKey) { AtomicBoolean(false) }.set(true)
                 activeJobs.remove(entry.offlineKey)?.cancel()
                 clearLiveStats(entry.offlineKey)
+                WatchOfflineNotificationHelper.cancel(appContext, entry.offlineKey)
                 deleteFilesForEntity(entry)
             }
             dao.clearAllOfflineVideos()
@@ -506,6 +511,16 @@ class WatchMovieOfflineManager(
                     updatedAt = System.currentTimeMillis()
                 )
                 dao.upsertOfflineVideo(working)
+                WatchOfflineNotificationHelper.showProgress(
+                    context = appContext,
+                    offlineKey = key,
+                    title = working.title,
+                    percent = 0,
+                    downloadedBytes = working.downloadedBytes,
+                    totalBytes = working.totalBytes,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = -1L
+                )
 
                 val headers = WatchOfflinePolicy.deserializeHeaders(working.headersJson)
                 if (WatchOfflinePolicy.isHlsUrl(working.remoteUrl, working.formatHint)) {
@@ -516,21 +531,27 @@ class WatchMovieOfflineManager(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: Exception) {
-                if (cancelFlag.get()) return@launch
+                if (cancelFlag.get()) {
+                    WatchOfflineNotificationHelper.cancel(appContext, key)
+                    return@launch
+                }
                 if (pauseFlag.get()) {
                     dao.findOfflineVideo(key)?.let { cur ->
                         dao.upsertOfflineVideo(cur.copy(status = WatchOfflineStatus.PAUSED, updatedAt = System.currentTimeMillis()))
+                        WatchOfflineNotificationHelper.showPaused(appContext, key, cur.title, cur.downloadedBytes, cur.totalBytes)
                     }
                     return@launch
                 }
                 dao.findOfflineVideo(key)?.let { cur ->
+                    val errText = err.message?.take(140) ?: "Download failed. Tap retry."
                     dao.upsertOfflineVideo(
                         cur.copy(
                             status = WatchOfflineStatus.FAILED,
-                            errorMessage = err.message?.take(140) ?: "Download failed. Tap retry.",
+                            errorMessage = errText,
                             updatedAt = System.currentTimeMillis()
                         )
                     )
+                    WatchOfflineNotificationHelper.showFailed(appContext, key, cur.title, errText)
                 }
             } finally {
                 clearLiveStats(key)
@@ -615,6 +636,7 @@ class WatchMovieOfflineManager(
             val startTs = System.currentTimeMillis()
             val startBytes = downloaded
             var lastPublishTs = 0L
+            var lastNotifTs = 0L
             val buffer = ByteArray(32 * 1024)
 
             FileOutputStream(partFile, append).use { out ->
@@ -662,6 +684,20 @@ class WatchMovieOfflineManager(
                                         updatedAt = now
                                     )
                                 )
+                                if (now - lastNotifTs >= 900L) {
+                                    lastNotifTs = now
+                                    val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+                                    WatchOfflineNotificationHelper.showProgress(
+                                        context = appContext,
+                                        offlineKey = key,
+                                        title = initial.title,
+                                        percent = pct,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        speedBytesPerSec = speed,
+                                        etaSeconds = eta
+                                    )
+                                }
                             }
                         }
                     }
@@ -685,6 +721,7 @@ class WatchMovieOfflineManager(
                     updatedAt = System.currentTimeMillis()
                 )
             )
+            WatchOfflineNotificationHelper.showCompleted(appContext, key, initial.title, finalSize)
         } finally {
             conn.disconnect()
         }
@@ -813,6 +850,19 @@ class WatchMovieOfflineManager(
                                         updatedAt = now
                                     )
                                 )
+                                val pct = if (segments.isNotEmpty()) ((completedSegs * 100L) / segments.size).toInt().coerceIn(0, 100) else 0
+                                if (completedSegs == segments.size || completedSegs % 2 == 0) {
+                                    WatchOfflineNotificationHelper.showProgress(
+                                        context = appContext,
+                                        offlineKey = key,
+                                        title = initial.title,
+                                        percent = pct,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = estTotal,
+                                        speedBytesPerSec = speed,
+                                        etaSeconds = eta
+                                    )
+                                }
                             }
                         }
                     }
@@ -844,6 +894,7 @@ class WatchMovieOfflineManager(
                         updatedAt = System.currentTimeMillis()
                     )
                 )
+                WatchOfflineNotificationHelper.showCompleted(appContext, key, initial.title, finalSize)
             }
         }
     }

@@ -205,6 +205,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: BrowserViewModel by viewModels()
     private var isInPipMode by mutableStateOf(false)
     private var openTabSwitcherOnDarkWeb by mutableStateOf(false)
+    private var openWatchOfflineNonce by mutableStateOf(0)
     private var powerSaveReceiverRegistered = false
     private var screenOffReceiverRegistered = false
     private var thermalStatusListener: Any? = null
@@ -357,6 +358,7 @@ class MainActivity : ComponentActivity() {
                         isInPipMode = isInPipMode,
                         initialDarkWebSwitcher = openTabSwitcherOnDarkWeb,
                         onDarkWebSwitcherConsumed = { openTabSwitcherOnDarkWeb = false },
+                        openWatchOfflineNonce = openWatchOfflineNonce,
                         onPinToHomeScreen = { title, url -> pinSiteToAndroidHomeScreen(title, url) },
                         onQueryLocation = { fetchLastKnownLocationAndUpdateAstronomy() },
                         onExitApp = {
@@ -570,6 +572,14 @@ class MainActivity : ComponentActivity() {
                 viewModel.markOpeningFinished()
                 viewModel.markHomepageEntrancePlayed()
                 viewModel.openDownloadsAt(focusId)
+                return@safeRun
+            }
+            if (intent.getBooleanExtra(com.example.watchmovie.data.WatchOfflineNotificationHelper.EXTRA_OPEN_WATCH_OFFLINE, false)) {
+                intent.removeExtra(com.example.watchmovie.data.WatchOfflineNotificationHelper.EXTRA_OPEN_WATCH_OFFLINE)
+                viewModel.markOpeningFinished()
+                viewModel.markHomepageEntrancePlayed()
+                openWatchOfflineNonce += 1
+                viewModel.setActivePanel(ActivePanel.WatchMovie)
                 return@safeRun
             }
             if (intent.getBooleanExtra("open_tab_switcher_darkweb", false)) {
@@ -885,6 +895,7 @@ private fun LumaBrowserRoot(
     isInPipMode: Boolean,
     initialDarkWebSwitcher: Boolean = false,
     onDarkWebSwitcherConsumed: () -> Unit = {},
+    openWatchOfflineNonce: Int = 0,
     onPinToHomeScreen: (String, String) -> Unit,
     onQueryLocation: () -> Unit,
     onExitApp: () -> Unit
@@ -1126,6 +1137,42 @@ private fun LumaBrowserRoot(
     var bgPermPromptDismissed by remember { mutableStateOf(false) }
     var showBgPermDialog by remember { mutableStateOf(false) }
     var bgPermPromptText by remember { mutableStateOf<String?>(null) }
+    var startupNotifAskedThisOpen by remember { mutableStateOf(false) }
+    var startupNotifInFlight by remember { mutableStateOf(false) }
+    var showStartupNotifSettingsDialog by remember { mutableStateOf(false) }
+    val startupNotifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        startupNotifInFlight = false
+    }
+    LaunchedEffect(openingExitStarted, openingFinished, isExiting) {
+        val startupReady = openingExitStarted || openingFinished
+        if (!startupReady || isExiting || startupNotifAskedThisOpen) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            startupNotifAskedThisOpen = true
+            return@LaunchedEffect
+        }
+        val granted = com.example.media.BatteryOptimizationHelper.hasNotificationPermission(context)
+        if (granted) {
+            startupNotifAskedThisOpen = true
+            return@LaunchedEffect
+        }
+        startupNotifAskedThisOpen = true
+        val prefs = context.getSharedPreferences("luma_notif_prefs", Context.MODE_PRIVATE)
+        val requestedOnce = prefs.getBoolean("notif_perm_requested_once", false)
+        val act = context as? ComponentActivity
+        val shouldShowRationale = act != null && androidx.core.app.ActivityCompat
+            .shouldShowRequestPermissionRationale(act, Manifest.permission.POST_NOTIFICATIONS)
+        if (!requestedOnce || shouldShowRationale) {
+            prefs.edit().putBoolean("notif_perm_requested_once", true).apply()
+            startupNotifInFlight = true
+            SafeUtils.safeRun("StartupNotifPerm") {
+                startupNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            showStartupNotifSettingsDialog = true
+        }
+    }
     val bgNotifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -1134,8 +1181,9 @@ private fun LumaBrowserRoot(
             com.example.media.BatteryOptimizationHelper.launchBatteryExemptionWithFallback(context)
         }
     }
-    LaunchedEffect(mediaSnapshot.isPlaying, settings.backgroundPlayEnabled) {
+    LaunchedEffect(mediaSnapshot.isPlaying, settings.backgroundPlayEnabled, startupNotifInFlight, showStartupNotifSettingsDialog) {
         if (!mediaSnapshot.isPlaying || !settings.backgroundPlayEnabled || bgPermPromptDismissed) return@LaunchedEffect
+        if (startupNotifInFlight || showStartupNotifSettingsDialog) return@LaunchedEffect
         val snap = com.example.media.BatteryOptimizationHelper.readBackgroundPermissionSnapshot(context)
         val summary = com.example.core.BackgroundPlaybackPolicy.buildDetailedPermissionSummary(snap)
         if (summary != null) {
@@ -2289,7 +2337,8 @@ private fun LumaBrowserRoot(
                                         )
                                     }
                                 }
-                            }
+                            },
+                            openOfflineNonce = openWatchOfflineNonce
                         )
                     }
                 }
@@ -2610,6 +2659,40 @@ private fun LumaBrowserRoot(
                 onLater = { viewModel.onEntryUpdateLater() }
             )
         }
+    }
+
+    if (showStartupNotifSettingsDialog && !isExiting) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showStartupNotifSettingsDialog = false },
+            title = { androidx.compose.material3.Text("Allow notifications") },
+            text = {
+                androidx.compose.material3.Text(
+                    "Enable notifications so YouTube and YouTube Music keep playing smoothly in the background, and to show progress for Watch Movie offline downloads and browser downloads."
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showStartupNotifSettingsDialog = false
+                        com.example.media.BatteryOptimizationHelper.launchNotificationSettingsWithFallback(context, null)
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("main_startup_notif_settings_button")
+                ) {
+                    androidx.compose.material3.Text("Enable in Settings")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showStartupNotifSettingsDialog = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    androidx.compose.material3.Text("Not now")
+                }
+            },
+            modifier = Modifier.testTag("main_startup_notif_dialog")
+        )
     }
 
     if (showBgPermDialog && bgPermPromptText != null && !isExiting) {

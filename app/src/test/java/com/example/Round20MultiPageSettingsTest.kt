@@ -103,7 +103,7 @@ class Round20MultiPageSettingsTest {
         assertTrue(compText.contains("SettingsStickySectionHeader"))
         assertTrue(compText.contains("SettingsInfoRow"))
         assertTrue(compText.contains("Fixed"))
-        assertTrue(compText.contains("private fun WrapBadgeRow"))
+        assertTrue(compText.contains("fun WrapBadgeRow"))
         assertFalse("Avoid FlowRow binary mismatch", compText.contains("FlowRow("))
         assertFalse("Avoid ExperimentalLayoutApi import", compText.contains("import androidx.compose.foundation.layout.ExperimentalLayoutApi"))
 
@@ -112,8 +112,8 @@ class Round20MultiPageSettingsTest {
         }
 
         val gradleText = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradleText.contains("versionCode = 46"))
-        assertTrue(gradleText.contains("versionName = \"1.2.43\""))
+        assertTrue(gradleText.contains("versionCode = 47"))
+        assertTrue(gradleText.contains("versionName = \"1.2.44\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
     }
 }

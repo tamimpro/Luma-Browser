@@ -8,8 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -86,9 +84,9 @@ import com.example.watchmovie.model.WatchMediaDetail
 import com.example.watchmovie.model.WatchMediaItem
 import com.example.watchmovie.model.WatchPlaybackRequest
 import com.example.watchmovie.model.WatchSeason
+import com.example.ui.screens.WrapBadgeRow
 import com.example.watchmovie.model.WatchStreamSource
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WatchMovieDetailScreen(
     baseItem: WatchMediaItem,
@@ -253,9 +251,9 @@ fun WatchMovieDetailScreen(
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        WrapBadgeRow(
+                            horizontalSpacing = 6.dp,
+                            verticalSpacing = 6.dp
                         ) {
                             if (item.rating.isNotBlank()) {
                                 Row(

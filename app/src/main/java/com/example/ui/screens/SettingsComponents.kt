@@ -503,7 +503,7 @@ internal fun SettingsInfoRow(
  * overload mismatches across Compose Foundation versions).
  */
 @Composable
-private fun WrapBadgeRow(
+internal fun WrapBadgeRow(
     horizontalSpacing: Dp,
     verticalSpacing: Dp,
     modifier: Modifier = Modifier,
