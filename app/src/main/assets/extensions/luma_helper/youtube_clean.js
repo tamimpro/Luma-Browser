@@ -69,7 +69,7 @@
     var lastAdSkipClickTs = 0;
     var lastAdSkipBtnRef = null;
     var YTM_MAX_AD_DURATION_SEC = 120;
-    var YTM_SKIP_BUTTON_SEL = "button.ytp-ad-skip-button, button.ytp-ad-skip-button-modern, button.ytp-skip-ad-button, .ytp-ad-skip-button-slot button";
+    var YTM_SKIP_BUTTON_SEL = "button.ytp-ad-skip-button, button.ytp-ad-skip-button-modern, button.ytp-skip-ad-button, .ytp-ad-skip-button-slot button, [class*='ytp-skip-ad'], .ytp-ad-survey button";
     var YTM_AD_UI_MARKER_SEL = ".ytp-ad-player-overlay, .ytp-ad-preview-container, .ytp-ad-text, .ytp-ad-duration-remaining, .ytp-ad-skip-button-slot, .ytp-ad-badge, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button";
 
     function isMusicYoutubeHost() {
@@ -134,7 +134,22 @@
         "#player-ads, #masthead-ad, .video-ads, .ytp-ad-module, " +
         ".ytp-ad-player-overlay, .ytp-ad-player-overlay-instream-info, " +
         ".ytp-ad-image-overlay, .ytp-ad-action-interstitial, " +
-        ".ytp-ad-preview-container, .ytp-ad-overlay-slot " +
+        ".ytp-ad-preview-container, .ytp-ad-overlay-slot, " +
+        "ytd-banner-promo-renderer-background, " +
+        "ytd-rich-item-renderer:has(ytd-ad-slot-renderer), ytm-rich-item-renderer:has(ytm-ad-slot-renderer), " +
+        "ytd-rich-section-renderer:has(ytd-statement-banner-renderer), ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer), " +
+        "ytm-carousel-shelf-renderer:has(ytm-promoted-sparkles-web-renderer), ytm-promoted-sparkles-text-search-renderer, " +
+        "ytmusic-player-bar-ad, ytmusic-ad-slot-renderer, ytmusic-statement-banner-renderer, " +
+        "ytmusic-brand-video-shelf-renderer, ytmusic-in-feed-ad-layout-renderer, ytmusic-player-ads, " +
+        "ytmusic-interstitial-promo-renderer, ytmusic-you-there-renderer, " +
+        "ytd-popup-container:has(ytd-mealbar-promo-renderer), " +
+        "ytmusic-popup-container:has(ytmusic-mealbar-promo-renderer), " +
+        "ytmusic-popup-container:has(ytmusic-upsell-dialog-renderer), " +
+        "ytd-merch-shelf-renderer, ytd-paid-content-overlay-renderer, " +
+        ".ytp-paid-content-overlay, .ytp-ad-survey, .ytp-suggested-action, " +
+        ".ytp-ad-visit-advertiser-button, .ytp-ad-progress-list, " +
+        ".ytp-ad-action-interstitial-background-container, .ytp-ad-skip-button-text-centered, " +
+        ".ytp-cards-teaser, .ytp-ce-covering-overlay, .ytp-ce-element-shadow, ytd-info-card-teaser-renderer " +
         "{ display: none !important; }" +
         // Scoped strictly to standalone shortcut app mode: remove top-right Open App pill cleanly.
         "html[data-luma-standalone-yt='1'] ytm-open-app-button, " +
@@ -264,14 +279,16 @@
         "ytmusic-player-bar button, ytmusic-player-bar tp-yt-paper-icon-button, " +
         "ytmusic-player-page tp-yt-paper-tab, ytmusic-av-toggle button, " +
         "ytmusic-responsive-list-item-renderer, ytmusic-player-queue-item, " +
-        "ytmusic-menu-renderer tp-yt-paper-icon-button " +
-        "{ touch-action: manipulation; }" +
+        "ytmusic-menu-renderer tp-yt-paper-icon-button, " +
+        "ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-rich-item-renderer, " +
+        "ytm-media-item, .ytp-button, ytm-pivot-bar-item-renderer, ytm-reel-player-overlay-renderer button " +
+        "{ touch-action: manipulation; -webkit-tap-highlight-color: transparent; }" +
         "ytmusic-player-page .content.ytmusic-player-page, " +
         "ytmusic-player-page ytmusic-player-queue, " +
         "ytmusic-player-page ytmusic-description-shelf-renderer, " +
         "ytmusic-player-page ytmusic-lyrics-shelf-renderer, " +
         "ytmusic-player-page ytmusic-section-list-renderer " +
-        "{ -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }" +
+        "{ -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: none; }" +
         // Always respect YouTube Music's own [hidden] state and deduplicated control markers.
         "ytmusic-player-bar[hidden], ytmusic-player-bar [hidden], " +
         "ytmusic-player-bar [data-luma-dup-control='1'] " +
@@ -645,7 +662,7 @@
         var closedUpsell = false;
         for (var i = 0; i < dialogs.length; i++) {
           var dlg = dialogs[i];
-          var isUpsell = !!(dlg.querySelector && dlg.querySelector("ytmusic-upsell-dialog-renderer, ytmusic-mealbar-promo-renderer"));
+          var isUpsell = !!(dlg.querySelector && dlg.querySelector("ytmusic-upsell-dialog-renderer, ytmusic-mealbar-promo-renderer, ytmusic-you-there-renderer"));
           if (!isUpsell) continue;
           if (dlg.hasAttribute("opened")) closedUpsell = true;
           dlg.setAttribute("data-luma-dismissed-upsell", "1");
@@ -867,7 +884,7 @@
     }
 
     function normalizeYtMusicMiniPlayer(bar) {
-      if (!bar || !bar.querySelector) return;
+      if (!bar || !bar.querySelector || doc.hidden) return;
       var infoCol = bar.querySelector(".content-info-wrapper");
       if (!infoCol) {
         var titleNode = bar.querySelector(".title, yt-formatted-string.title");
@@ -1731,14 +1748,21 @@
           crossfadePrefetchedUrl = String(link.href);
           var head = doc.head || doc.documentElement;
           if (!head) return;
-          var existing = doc.getElementById("luma-ytm-preconnect");
-          if (!existing) {
-            var pc = doc.createElement("link");
-            pc.id = "luma-ytm-preconnect";
-            pc.rel = "preconnect";
-            pc.href = "https://music.youtube.com";
-            pc.crossOrigin = "anonymous";
-            head.appendChild(pc);
+          var preconnectHosts = [
+            { id: "luma-ytm-preconnect", href: "https://music.youtube.com" },
+            { id: "luma-ytimg-preconnect", href: "https://i.ytimg.com" },
+            { id: "luma-lh3-preconnect", href: "https://lh3.googleusercontent.com" }
+          ];
+          for (var p = 0; p < preconnectHosts.length; p++) {
+            var entry = preconnectHosts[p];
+            if (!doc.getElementById(entry.id)) {
+              var pc = doc.createElement("link");
+              pc.id = entry.id;
+              pc.rel = "preconnect";
+              pc.href = entry.href;
+              pc.crossOrigin = "anonymous";
+              head.appendChild(pc);
+            }
           }
         }
       } catch (_) {}

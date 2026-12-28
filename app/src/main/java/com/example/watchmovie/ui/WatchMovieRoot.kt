@@ -354,7 +354,8 @@ fun WatchMovieRoot(
                                     onPauseOffline = { watchViewModel.pauseOffline(it) },
                                     onResumeOffline = { watchViewModel.resumeOffline(it) },
                                     onRetryOffline = { watchViewModel.retryOffline(it) },
-                                    onOpenOfflineTab = { watchViewModel.openOfflineTab() }
+                                    onOpenOfflineTab = { watchViewModel.openOfflineTab() },
+                                    onRetryDetail = { watchViewModel.retryDetail(current.item) }
                                 )
                             }
 

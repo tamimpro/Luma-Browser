@@ -157,7 +157,7 @@ object Pd2PayloadParser {
             )
         }
 
-        val episodesBySeason = linkedMapOf<Int, MutableList<WatchEpisode>>()
+        val episodesBySeason = linkedMapOf<Int, LinkedHashMap<Int, WatchEpisode>>()
         rawEpisodes.forEachIndexed { idx, ep ->
             val seasonNum = ((ep["season"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 } ?: 1
             val epNum = ((ep["number"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 } ?: (idx + 1)
@@ -172,16 +172,30 @@ object Pd2PayloadParser {
             )
             if (epStreams.isEmpty()) return@forEachIndexed
             val epSubs = (parseSubtitles(ep["subs"], playerUrl) + topSubs).distinctBy { it.url }
-            val watchEp = WatchEpisode(
-                id = stableId("$playerUrl::s${seasonNum}e${epNum}"),
-                seasonNumber = seasonNum,
-                episodeNumber = epNum,
-                title = epTitle,
-                episodeUrl = playerUrl,
-                streams = epStreams,
-                subtitles = epSubs
-            )
-            episodesBySeason.getOrPut(seasonNum) { mutableListOf() }.add(watchEp)
+            val seasonMap = episodesBySeason.getOrPut(seasonNum) { linkedMapOf() }
+            val existing = seasonMap[epNum]
+            if (existing == null) {
+                seasonMap[epNum] = WatchEpisode(
+                    id = stableId("$playerUrl::s${seasonNum}e${epNum}"),
+                    seasonNumber = seasonNum,
+                    episodeNumber = epNum,
+                    title = epTitle,
+                    episodeUrl = playerUrl,
+                    streams = epStreams.distinctBy { it.url },
+                    subtitles = epSubs
+                )
+            } else {
+                val mergedTitle = if (existing.title == "Episode $epNum" && rawLabel.isNotBlank()) {
+                    rawLabel
+                } else {
+                    existing.title
+                }
+                seasonMap[epNum] = existing.copy(
+                    title = mergedTitle,
+                    streams = (existing.streams + epStreams).distinctBy { it.url },
+                    subtitles = (existing.subtitles + epSubs).distinctBy { it.url }
+                )
+            }
         }
 
         val seasons = episodesBySeason.entries
@@ -190,7 +204,7 @@ object Pd2PayloadParser {
                 WatchSeason(
                     seasonNumber = seasonNum,
                     title = "Season $seasonNum",
-                    episodes = eps.sortedBy { it.episodeNumber }
+                    episodes = eps.values.sortedBy { it.episodeNumber }
                 )
             }
 

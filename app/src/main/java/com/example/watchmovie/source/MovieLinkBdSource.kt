@@ -8,6 +8,7 @@ import com.example.watchmovie.model.WatchMediaDetail
 import com.example.watchmovie.model.WatchMediaItem
 import com.example.watchmovie.model.WatchMediaType
 import com.example.watchmovie.model.WatchStreamSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -257,58 +258,75 @@ class MovieLinkBdSource(
             val (effectiveDetailUrl, html) = fetchHtmlWithMirrorFailover(targetUrl)
                 ?: return@withContext Result.failure(WatchSourceException("Could not load details right now.", lastResolution))
             val baseUrl = SafeUrlValidator.extractOrigin(effectiveDetailUrl) ?: effectiveDetailUrl
-            val detail = MovieLinkBdHtmlParser.parseDetailPage(html, item, baseUrl)
+            val detail = try {
+                MovieLinkBdHtmlParser.parseDetailPage(html, item, baseUrl)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return@withContext Result.failure(WatchSourceException("Could not parse details for this title.", lastResolution))
+            }
 
             // Fetch embedded player frame (/p/<token>) to extract direct HLS + MP4 fallback streams
             // and full episode lists (window.__PD2).
-            val playerIframeUrl = Pd2PayloadParser.findPlayerIframeUrl(html, effectiveDetailUrl)
-            if (playerIframeUrl != null) {
-                val playerPair = fetchPlayerHtmlSafe(playerIframeUrl, referer = effectiveDetailUrl)
-                if (playerPair != null) {
-                    val (effectivePlayerUrl, playerHtml) = playerPair
-                    val pd2 = Pd2PayloadParser.parseFromHtml(playerHtml, effectivePlayerUrl)
-                    if (pd2 != null && !pd2.notReady) {
-                        val totalPd2Episodes = pd2.seasons.sumOf { it.episodes.size }
-                        if (pd2.isSeries && totalPd2Episodes > 1) {
-                            val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
-                            val firstEpStreams = pd2.seasons.first().episodes.firstOrNull()?.streams.orEmpty()
-                            val mergedStreams = (firstEpStreams + detail.streams).distinctBy { it.url }
-                            return@withContext Result.success(
-                                detail.copy(
-                                    item = detail.item.copy(mediaType = WatchMediaType.SERIES),
-                                    seasons = pd2.seasons,
-                                    streams = mergedStreams,
-                                    subtitles = mergedSubs
-                                )
-                            )
-                        } else if (pd2.movieStreams.isNotEmpty()) {
-                            val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
-                            val mergedStreams = (pd2.movieStreams + detail.streams).distinctBy { it.url }
-                            return@withContext Result.success(
-                                detail.copy(
-                                    item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
-                                    seasons = emptyList(),
-                                    streams = mergedStreams,
-                                    subtitles = mergedSubs
-                                )
-                            )
-                        } else if (totalPd2Episodes == 1) {
-                            val onlyEp = pd2.seasons.first().episodes.first()
-                            val mergedSubs = (onlyEp.subtitles + pd2.subtitles + detail.subtitles).distinctBy { it.url }
-                            val mergedStreams = (onlyEp.streams + detail.streams).distinctBy { it.url }
-                            return@withContext Result.success(
-                                detail.copy(
-                                    item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
-                                    seasons = emptyList(),
-                                    streams = mergedStreams,
-                                    subtitles = mergedSubs
-                                )
-                            )
+            val enrichedDetail = try {
+                val playerIframeUrl = Pd2PayloadParser.findPlayerIframeUrl(html, effectiveDetailUrl)
+                if (playerIframeUrl != null) {
+                    val playerPair = fetchPlayerHtmlSafe(playerIframeUrl, referer = effectiveDetailUrl)
+                    if (playerPair != null) {
+                        val (effectivePlayerUrl, playerHtml) = playerPair
+                        val pd2 = Pd2PayloadParser.parseFromHtml(playerHtml, effectivePlayerUrl)
+                        if (pd2 != null && !pd2.notReady) {
+                            val totalPd2Episodes = pd2.seasons.sumOf { it.episodes.size }
+                            when {
+                                pd2.isSeries && totalPd2Episodes > 1 -> {
+                                    val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
+                                    val firstEpStreams = pd2.seasons.first().episodes.firstOrNull()?.streams.orEmpty()
+                                    val mergedStreams = (firstEpStreams + detail.streams).distinctBy { it.url }
+                                    detail.copy(
+                                        item = detail.item.copy(mediaType = WatchMediaType.SERIES),
+                                        seasons = pd2.seasons,
+                                        streams = mergedStreams,
+                                        subtitles = mergedSubs
+                                    )
+                                }
+                                pd2.movieStreams.isNotEmpty() -> {
+                                    val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
+                                    val mergedStreams = (pd2.movieStreams + detail.streams).distinctBy { it.url }
+                                    detail.copy(
+                                        item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
+                                        seasons = emptyList(),
+                                        streams = mergedStreams,
+                                        subtitles = mergedSubs
+                                    )
+                                }
+                                totalPd2Episodes == 1 -> {
+                                    val onlyEp = pd2.seasons.first().episodes.first()
+                                    val mergedSubs = (onlyEp.subtitles + pd2.subtitles + detail.subtitles).distinctBy { it.url }
+                                    val mergedStreams = (onlyEp.streams + detail.streams).distinctBy { it.url }
+                                    detail.copy(
+                                        item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
+                                        seasons = emptyList(),
+                                        streams = mergedStreams,
+                                        subtitles = mergedSubs
+                                    )
+                                }
+                                else -> detail
+                            }
+                        } else {
+                            detail
                         }
+                    } else {
+                        detail
                     }
+                } else {
+                    detail
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                detail
             }
-            Result.success(detail)
+            Result.success(enrichedDetail)
         }
 
     override suspend fun resolvePlayableStream(

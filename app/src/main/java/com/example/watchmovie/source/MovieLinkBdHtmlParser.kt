@@ -215,6 +215,7 @@ object MovieLinkBdHtmlParser {
 
         val related = parseListingItems(html, baseUrl)
             .filterNot { it.detailUrl == baseItem.detailUrl }
+            .distinctBy { it.id }
             .take(12)
 
         return WatchMediaDetail(

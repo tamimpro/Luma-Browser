@@ -44,8 +44,8 @@ class Round30FixesTest {
     fun versionIs1128WithCode30AndApplicationIdUnchanged() {
         val gradle = readProjectFile("app/build.gradle.kts")
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 45"))
-        assertTrue(gradle.contains("""versionName = "1.2.42""""))
+        assertTrue(gradle.contains("versionCode = 46"))
+        assertTrue(gradle.contains("""versionName = "1.2.43""""))
     }
 
     // -------------------------------------------------------------------------

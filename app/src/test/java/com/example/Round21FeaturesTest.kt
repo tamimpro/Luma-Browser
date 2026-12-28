@@ -214,8 +214,8 @@ class Round21FeaturesTest {
         assertTrue(homeText.contains("maxLines = 3"))
 
         val gradleText = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradleText.contains("versionCode = 45"))
-        assertTrue(gradleText.contains("versionName = \"1.2.42\""))
+        assertTrue(gradleText.contains("versionCode = 46"))
+        assertTrue(gradleText.contains("versionName = \"1.2.43\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
 
         val checkedFiles = listOf(

@@ -22,16 +22,16 @@ class Round44YtMusicRootCauseTest {
 
     @Test
     fun versionAndUserAgentMatchRound44() {
-        assertEquals(45, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.42", BuildConfig.VERSION_NAME)
+        assertEquals(46, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.43", BuildConfig.VERSION_NAME)
 
         val gradle = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 45"))
-        assertTrue(gradle.contains("""versionName = "1.2.42""""))
+        assertTrue(gradle.contains("versionCode = 46"))
+        assertTrue(gradle.contains("""versionName = "1.2.43""""))
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
 
         val flm = projectFile("app/src/main/java/com/example/data/FilterListManager.kt").readText()
-        assertTrue(flm.contains("LumaBrowser/1.2.42"))
+        assertTrue(flm.contains("LumaBrowser/1.2.43"))
 
         val wf = File(".github/workflows/android.yml").takeIf { it.exists() }
             ?: File("../.github/workflows/android.yml")

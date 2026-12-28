@@ -299,6 +299,14 @@ class WatchMovieViewModel(
         backStack.add(_route.value)
         _route.value = WatchMovieRoute.Detail(item)
         _detailState.value = null
+        loadDetail(item)
+    }
+
+    fun retryDetail(item: WatchMediaItem) {
+        loadDetail(item)
+    }
+
+    private fun loadDetail(item: WatchMediaItem) {
         _detailError.value = null
         _isLoadingDetail.value = true
 
@@ -313,20 +321,26 @@ class WatchMovieViewModel(
         _isResolvingPlayback.value = false
         _resolvingPlaybackTitle.value = null
         detailJob = viewModelScope.launch {
-            val res = source.fetchDetail(item)
-            res.fold(
-                onSuccess = { detail ->
-                    if (detail.item.id != item.id) {
-                        _detailError.value = "Could not match details for ${item.title}. Please retry."
-                    } else {
-                        _detailState.value = detail
-                        _detailError.value = null
+            try {
+                val res = source.fetchDetail(item)
+                res.fold(
+                    onSuccess = { detail ->
+                        if (detail.item.id != item.id) {
+                            _detailError.value = "Could not match details for ${item.title}. Please retry."
+                        } else {
+                            _detailState.value = detail
+                            _detailError.value = null
+                        }
+                    },
+                    onFailure = { err ->
+                        _detailError.value = err.message ?: "Could not load details for this title."
                     }
-                },
-                onFailure = { err ->
-                    _detailError.value = err.message ?: "Could not load details for this title."
-                }
-            )
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _detailError.value = "Could not load details for this title. Please retry."
+            }
             _isLoadingDetail.value = false
         }
     }

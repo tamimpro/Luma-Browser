@@ -27,12 +27,12 @@ class Round37FixesTest {
 
     @Test
     fun versionBumpedOnceTo1_1_35Code37AndAppIdUnchanged() {
-        assertEquals(45, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.42", BuildConfig.VERSION_NAME)
+        assertEquals(46, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.43", BuildConfig.VERSION_NAME)
         val gradle = readProjectFile("app/build.gradle.kts")
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 45"))
-        assertTrue(gradle.contains("""versionName = "1.2.42""""))
+        assertTrue(gradle.contains("versionCode = 46"))
+        assertTrue(gradle.contains("""versionName = "1.2.43""""))
     }
 
     @Test
@@ -187,7 +187,7 @@ class Round37FixesTest {
     @Test
     fun filterListManagerUses1_1_35UaAndConditional304() {
         val flm = readProjectFile("app/src/main/java/com/example/data/FilterListManager.kt")
-        assertTrue(flm.contains("LumaBrowser/1.2.42"))
+        assertTrue(flm.contains("LumaBrowser/1.2.43"))
         assertTrue(flm.contains("If-None-Match"))
         assertTrue(flm.contains("If-Modified-Since"))
         assertTrue(flm.contains("HTTP_NOT_MODIFIED"))

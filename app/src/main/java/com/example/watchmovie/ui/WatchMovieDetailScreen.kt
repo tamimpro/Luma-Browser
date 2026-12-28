@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -111,7 +112,8 @@ fun WatchMovieDetailScreen(
     onPauseOffline: (String) -> Unit = {},
     onResumeOffline: (String) -> Unit = {},
     onRetryOffline: (String) -> Unit = {},
-    onOpenOfflineTab: () -> Unit = {}
+    onOpenOfflineTab: () -> Unit = {},
+    onRetryDetail: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val item = detail?.item ?: baseItem
@@ -312,7 +314,7 @@ fun WatchMovieDetailScreen(
                                 val ep = activeSeason?.episodes?.firstOrNull { e -> e.streams.any { it.id == firstPlayable.id } }
                                 onPlayStream(item, firstPlayable, if (ep != null) activeSeason else null, ep, seasons)
                             }
-                            firstEp != null && activeSeason != null -> {
+                            firstEp != null -> {
                                 val epStream = firstEp.streams.firstOrNull() ?: WatchStreamSource(
                                     id = "ep_${firstEp.id}",
                                     label = firstEp.codeLabel,
@@ -421,7 +423,50 @@ fun WatchMovieDetailScreen(
 
                 if (errorMessage != null) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(errorMessage, color = WatchColors.AccentRedGlow, style = MaterialTheme.typography.bodySmall)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = WatchColors.AccentRedSoft,
+                        border = BorderStroke(1.dp, WatchColors.AccentRed.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("watch_detail_error_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = WatchColors.AccentRedGlow,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = errorMessage,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = onRetryDetail,
+                                border = BorderStroke(1.dp, WatchColors.AccentRedGlow.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("watch_detail_retry_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
 
                 val synopsis = detail?.synopsis?.ifBlank { item.synopsisPreview }.orEmpty()
@@ -575,7 +620,7 @@ fun WatchMovieDetailScreen(
                 }
             }
 
-            items(activeSeason.episodes, key = { it.id }) { ep ->
+            items(activeSeason.episodes.distinctBy { it.id }, key = { it.id }) { ep ->
                 val epKey = WatchPlaybackRequest.buildEpisodeProgressKey(item.id, ep.seasonNumber, ep.episodeNumber)
                 val epProgress = progressMap[epKey]
                 val frac = epProgress?.let { WatchLanguageUtils.progressFraction(it.positionMs, it.durationMs) } ?: 0f
@@ -736,7 +781,7 @@ fun WatchMovieDetailScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(detail.relatedItems, key = { "rel_${it.id}" }) { rel ->
+                    items(detail.relatedItems.distinctBy { it.id }, key = { "rel_${it.id}" }) { rel ->
                         MoviePosterCard(item = rel, onClick = { onOpenRelated(rel) })
                     }
                 }

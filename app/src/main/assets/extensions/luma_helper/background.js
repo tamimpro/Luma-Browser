@@ -8,6 +8,8 @@ const DEFAULT_AD_DOMAINS = [
   "googletagservices.com", "googleads.com", "googleadapis.com", "2mdn.net", "adservice.google.com",
   "ads.youtube.com", "ad.youtube.com",
   "pagead2.googlesyndication.com", "tpc.googlesyndication.com", "googleads.g.doubleclick.net",
+  "static.doubleclick.net", "stats.g.doubleclick.net", "pagead.l.doubleclick.net",
+  "cm.g.doubleclick.net", "googleads4.g.doubleclick.net", "ade.googlesyndication.com",
   "amazon-adsystem.com", "media.net", "adsrvr.org", "adform.net", "criteo.com", "criteo.net",
   "innovid.com", "sizmek.com", "extremereach.com", "flashtalking.com", "c3metrics.com",
   "exactag.com", "weborama.com", "nielsen.com", "comscore.com", "kantar.com", "dynata.com",
@@ -143,7 +145,7 @@ const DEFAULT_VIDEO_AD_DOMAINS = [
 
 const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com"];
 const YOUTUBE_AD_HOST_RE = /(?:^|\.)(?:ads|ad)\.youtube\.com$/i;
-const YOUTUBE_AD_PATH_RE = /(\/pagead\/|\/api\/stats\/ads|\/youtubei\/v1\/player\/ad_break|\/ptracking|\/pcs\/activeview|\/get_midroll_info|[?&](?:adformat|oad|ad_type|ad_break)=)/i;
+const YOUTUBE_AD_PATH_RE = /(\/pagead\/|\/api\/stats\/ads|\/api\/stats\/atr|\/ad_data_204|\/youtubei\/v1\/player\/ad_break|\/youtubei\/v1\/ad_|\/adunit|\/ptracking|\/pcs\/activeview|\/get_midroll_info|[?&](?:adformat|oad|ad_type|ad_break)=)/i;
 const YOUTUBE_SHORTS_CONTENT_PATH_RE = /^\/(?:shorts(?:\/|$)|youtubei\/v1\/reel\/|youtubei\/v1\/comment\/)/i;
 const YOUTUBE_MUSIC_PLAYER_API_RE = /^(?:\/youtubei\/v1\/(?:next|browse|player|guide|get_queue|updated_metadata|feedback)(?:$|[/?#])|\/youtubei\/v1\/(?:music|comment|like|playlist|account)\/)/i;
 const GOOGLE_ALLOWLIST = new Set(["www.google.com", "accounts.google.com", "www.gstatic.com"]);
