@@ -314,7 +314,7 @@ fun WatchMovieMyListScreen(
     onOpenSearch: () -> Unit = {}
 ) {
     val activeOfflineItems = offlineVideos.filter {
-        it.status == WatchOfflineStatus.DOWNLOADING || it.status == WatchOfflineStatus.QUEUED
+        WatchOfflinePolicy.isActiveOrQueuedStatus(it.status)
     }
     val activeOfflineCount = activeOfflineItems.size
     val activeOfflineAvgProgress = if (activeOfflineItems.isNotEmpty()) {

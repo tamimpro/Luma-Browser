@@ -77,6 +77,11 @@
       "matches": ["<all_urls>"],
       "js": ["reader_content.js"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["translator_content.js"],
+      "run_at": "document_idle"
     }
   ]
 }

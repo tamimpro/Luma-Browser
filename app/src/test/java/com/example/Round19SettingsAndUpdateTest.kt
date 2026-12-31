@@ -37,8 +37,7 @@ class Round19SettingsAndUpdateTest {
                 "search_engine",
                 "homepage_startup",
                 "language",
-                "confirm_before_exit",
-                "firefox_addons"
+                "confirm_before_exit"
             ),
             SettingsGroup.APPEARANCE to setOf(
                 "theme_picker",
@@ -144,8 +143,8 @@ class Round19SettingsAndUpdateTest {
         val gradleFile = projectFile("app/build.gradle.kts")
         assertTrue("Expected app/build.gradle.kts to exist", gradleFile.exists())
         val gradleText = gradleFile.readText()
-        assertTrue(gradleText.contains("versionCode = 48"))
-        assertTrue(gradleText.contains("versionName = \"1.2.45\""))
+        assertTrue(gradleText.contains("versionCode = 49"))
+        assertTrue(gradleText.contains("versionName = \"1.2.46\""))
         assertTrue(gradleText.contains("applicationId = \"com.aistudio.lumabrowser.k7m2vx\""))
 
         assertEquals(

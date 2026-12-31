@@ -112,5 +112,36 @@
         }
       });
     }
+    // xHamster compatibility & ad-slot cleanup (keeps xplayer controls and age-gate fully intact).
+    if (/(?:^|\.)(?:[a-z0-9-]+\.)*(?:xhamster[0-9a-z-]*|xhopen[0-9a-z-]*)\.[a-z]{2,}$/i.test(initHost)) {
+      try {
+        document.cookie = "ts_popunder=1; path=/; max-age=86400; SameSite=Lax";
+      } catch (_) {}
+      try {
+        const xhStyleId = "luma-xh-clean-css";
+        if (!document.getElementById(xhStyleId)) {
+          const style = document.createElement("style");
+          style.id = xhStyleId;
+          style.textContent = [
+            ".player-ads-overlay,.xplayer-ads,.ts-native-spot,.underplayer-ad,.below-video-ad",
+            "[data-spot],div[id*='banner-ad'],div[class*='ads-container']",
+            "iframe[src*='trafficstars'],iframe[src*='tsyndicate'],iframe[src*='xhspot'],iframe[src*='strpst'],iframe[src*='rmhfrtnd']",
+            "a[href*='xhamsterlive'],a[href*='trafficstars'],a[href*='faphouse']"
+          ].join(",") + "{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important;pointer-events:none!important;}";
+          (document.head || document.documentElement).appendChild(style);
+        }
+      } catch (_) {}
+      try {
+        const origOpen = window.open;
+        window.open = function (url) {
+          const u = String(url || "").toLowerCase();
+          if (/(?:trafficstars|tsyndicate|xhspot|xhamsterlive|faphouse|exoclick|stripchat|chaturbate|bongacams|popunder|ts_popunder)/.test(u)) {
+            return null;
+          }
+          if (!navigator.userActivation || !navigator.userActivation.isActive) return null;
+          return origOpen.apply(window, arguments);
+        };
+      } catch (_) {}
+    }
   } catch (_) {}
 })();

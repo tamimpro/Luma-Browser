@@ -20,7 +20,6 @@ enum class BackPressAction {
     DISMISS_SHORTCUT_DIALOG,
     DISMISS_WEB_PROMPT,
     DISMISS_SITE_PERMISSION,
-    DISMISS_ADDON_INSTALL,
     CLOSE_FIND_BAR,
     DISMISS_ADDRESS_EDITING,
     CLOSE_PANEL,
@@ -46,7 +45,6 @@ data class BackPressContext(
     val showShortcutDialog: Boolean = false,
     val hasWebPrompt: Boolean = false,
     val hasSitePermissionPrompt: Boolean = false,
-    val hasAddonInstallPrompt: Boolean = false,
     val showFindBar: Boolean = false,
     val isAddressBarEditing: Boolean = false,
     val hasOpenPanel: Boolean = false,
@@ -99,13 +97,12 @@ object ExitProtectionPolicy {
         context.showShortcutDialog -> BackPressAction.DISMISS_SHORTCUT_DIALOG
         context.hasWebPrompt -> BackPressAction.DISMISS_WEB_PROMPT
         context.hasSitePermissionPrompt -> BackPressAction.DISMISS_SITE_PERMISSION
-        context.hasAddonInstallPrompt -> BackPressAction.DISMISS_ADDON_INSTALL
 
         // In-page overlays and editing states.
         context.showFindBar -> BackPressAction.CLOSE_FIND_BAR
         context.isAddressBarEditing -> BackPressAction.DISMISS_ADDRESS_EDITING
 
-        // Secondary screens (Settings, Downloads, History, Bookmarks, Add-ons, About, QR).
+        // Secondary screens (Settings, Downloads, History, Bookmarks, About, QR).
         context.hasOpenPanel -> BackPressAction.CLOSE_PANEL
 
         // Active tab navigation (history, FTP parent, non-home -> home, popup tab -> previous tab).

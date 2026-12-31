@@ -168,6 +168,8 @@ fun FullscreenVideoControlsOverlay(
     var hudKind by remember { mutableStateOf(GestureHudKind.NONE) }
     var hudFraction by remember { mutableFloatStateOf(0.5f) }
     var hudNonce by remember { mutableIntStateOf(0) }
+    val brightnessTracker = remember { com.example.core.BrightnessRestoreTracker() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var brightnessFraction by remember {
         mutableFloatStateOf(
             activity?.window?.attributes?.screenBrightness?.takeIf { it in 0.05f..1f } ?: 0.5f
@@ -181,18 +183,19 @@ fun FullscreenVideoControlsOverlay(
         interactionNonce++
     }
 
-    // Restore default window brightness when leaving fullscreen overlay
-    DisposableEffect(activity) {
-        onDispose {
-            SafeUtils.safeRun("FullscreenControls") {
-                activity?.window?.let { win ->
-                    val lp = win.attributes
-                    if (lp.screenBrightness >= 0f) {
-                        lp.screenBrightness = -1f
-                        win.attributes = lp
-                    }
-                }
+    // Restore exact previous/default window brightness immediately when leaving, pausing, or disposing fullscreen.
+    DisposableEffect(activity, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+            ) {
+                com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
             }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
         }
     }
 
@@ -334,13 +337,11 @@ fun FullscreenVideoControlsOverlay(
                             when (activeZone) {
                                 GestureHudKind.BRIGHTNESS -> {
                                     brightnessFraction = updated
-                                    SafeUtils.safeRun("FullscreenControls") {
-                                        activity?.window?.let { win ->
-                                            val lp = win.attributes
-                                            lp.screenBrightness = updated
-                                            win.attributes = lp
-                                        }
-                                    }
+                                    com.example.core.FullscreenBrightnessHelper.captureAndApply(
+                                        window = activity?.window,
+                                        tracker = brightnessTracker,
+                                        targetBrightness = updated
+                                    )
                                 }
                                 GestureHudKind.VOLUME -> {
                                     SafeUtils.safeRun("FullscreenControls") {

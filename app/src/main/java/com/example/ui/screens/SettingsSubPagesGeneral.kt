@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Contrast
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
@@ -74,7 +73,6 @@ internal fun GeneralSettingsPage(
     highlightItemId: String?,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onSetConfirmBeforeExit: (Boolean) -> Unit,
-    onOpenAddons: () -> Unit,
     installedWebAppsCount: Int = 0,
     onOpenInstalledWebApps: () -> Unit = {}
 ) {
@@ -82,10 +80,9 @@ internal fun GeneralSettingsPage(
         val index = when (highlightItemId) {
             "search_engine" -> 1
             "confirm_before_exit" -> 3
-            "firefox_addons" -> 4
-            "installed_web_apps" -> 5
-            "homepage_startup" -> 7
-            "language" -> 8
+            "installed_web_apps" -> 4
+            "homepage_startup" -> 6
+            "language" -> 7
             else -> null
         }
         if (index != null) listState.animateScrollToItem(index)
@@ -176,20 +173,6 @@ internal fun GeneralSettingsPage(
                     checked = settings.confirmBeforeExit,
                     switchTag = "confirm_before_exit_switch",
                     onCheckedChange = onSetConfirmBeforeExit
-                )
-            }
-        }
-        item(key = "firefox_addons") {
-            SettingsCardContainer(
-                highlighted = highlightItemId == "firefox_addons",
-                tag = "settings_item_firefox_addons"
-            ) {
-                SettingsNavRow(
-                    icon = Icons.Rounded.Extension,
-                    title = "Luma Add-ons",
-                    subtitle = "Install and manage Luma extensions",
-                    tag = "open_addons_button",
-                    onClick = onOpenAddons
                 )
             }
         }

@@ -112,8 +112,7 @@ fun WatchMovieRoot(
     val offlineLiveProgress by watchViewModel.offlineLiveProgress.collectAsStateWithLifecycle()
     val activeOfflineItems = remember(offlineVideos) {
         offlineVideos.filter {
-            it.status == com.example.watchmovie.data.WatchOfflineStatus.DOWNLOADING ||
-                it.status == com.example.watchmovie.data.WatchOfflineStatus.QUEUED
+            com.example.watchmovie.data.WatchOfflinePolicy.isActiveOrQueuedStatus(it.status)
         }
     }
     val activeOfflineProgress = remember(activeOfflineItems) {

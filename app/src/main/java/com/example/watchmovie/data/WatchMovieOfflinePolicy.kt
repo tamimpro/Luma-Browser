@@ -19,9 +19,12 @@ data class WatchOfflineStorageSummary(
     val completedMovies: Int = 0,
     val completedEpisodes: Int = 0,
     val activeCount: Int = 0,
+    val waitingCount: Int = 0,
     val pausedCount: Int = 0,
     val failedCount: Int = 0
 )
+
+class TransientHttpException(val statusCode: Int, message: String) : java.io.IOException(message)
 
 data class HlsSegmentSpec(
     val url: String,
@@ -53,6 +56,56 @@ object WatchOfflinePolicy {
     const val THUMBS_DIR_NAME = "thumbs"
     const val SUBS_DIR_NAME = "subs"
     const val MAX_CONCURRENT_DOWNLOADS = 2
+    const val MAX_TRANSIENT_RETRIES = 3
+
+    fun isTransientHttpStatus(code: Int): Boolean =
+        code == 408 || code == 425 || code == 429 || code in 500..599
+
+    fun isTransientNetworkError(throwable: Throwable?): Boolean {
+        var cur: Throwable? = throwable
+        var depth = 0
+        while (cur != null && depth < 6) {
+            when (cur) {
+                is TransientHttpException -> return true
+                is java.net.UnknownHostException,
+                is java.net.SocketTimeoutException,
+                is java.net.ConnectException,
+                is java.net.NoRouteToHostException,
+                is java.net.SocketException,
+                is java.io.EOFException,
+                is java.io.InterruptedIOException,
+                is javax.net.ssl.SSLException -> return true
+            }
+            val msg = cur.message.orEmpty().lowercase(Locale.US)
+            if (msg.contains("unable to resolve host") ||
+                msg.contains("network is unreachable") ||
+                msg.contains("connection reset") ||
+                msg.contains("connection abort") ||
+                msg.contains("broken pipe") ||
+                msg.contains("timeout") ||
+                msg.contains("timed out") ||
+                msg.contains("unexpected end of stream") ||
+                msg.contains("software caused connection abort") ||
+                msg.contains("no internet")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    fun isActiveOrQueuedStatus(status: String): Boolean =
+        status == WatchOfflineStatus.DOWNLOADING ||
+            status == WatchOfflineStatus.QUEUED ||
+            status == WatchOfflineStatus.WAITING_FOR_NETWORK
+
+    fun retryBackoffMs(attemptIndex: Int): Long = when (attemptIndex) {
+        0 -> 1_500L
+        1 -> 3_000L
+        else -> 6_000L
+    }
 
     fun buildOfflineKey(itemId: String, seasonNumber: Int = 0, episodeNumber: Int = 0): String =
         if (episodeNumber > 0) {

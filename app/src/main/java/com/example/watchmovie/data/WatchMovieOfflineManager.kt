@@ -1,6 +1,10 @@
 package com.example.watchmovie.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.StatFs
 import com.example.watchmovie.model.WatchEpisode
 import com.example.watchmovie.model.WatchMediaItem
@@ -17,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,26 +54,133 @@ class WatchMovieOfflineManager(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pauseFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val networkAvailable = AtomicBoolean(true)
+    private var networkCallbackRegistered = false
 
     private val _liveProgress = MutableStateFlow<Map<String, WatchOfflineLiveProgress>>(emptyMap())
     val liveProgress: StateFlow<Map<String, WatchOfflineLiveProgress>> = _liveProgress.asStateFlow()
 
     private val masterVaultKey: ByteArray = LumaOfflineVault.ensureNoMediaAndKey(offlineRootDir)
 
+    private val connectivityManager: ConnectivityManager? =
+        runCatching { appContext.getSystemService(ConnectivityManager::class.java) }.getOrNull()
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (isNetworkConnected()) {
+                networkAvailable.set(true)
+                resumeWaitingForNetworkDownloads()
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val usable = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (usable) {
+                val wasOffline = !networkAvailable.getAndSet(true)
+                if (wasOffline) {
+                    resumeWaitingForNetworkDownloads()
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            if (!isNetworkConnected()) {
+                networkAvailable.set(false)
+            }
+        }
+    }
+
     init {
+        networkAvailable.set(isNetworkConnected())
+        registerNetworkCallback()
         scope.launch {
             reconcileStaleDownloads()
         }
     }
 
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val cm = connectivityManager ?: return
+        runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun isNetworkConnected(): Boolean {
+        val cm = connectivityManager ?: return true
+        return runCatching {
+            val active = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(true)
+    }
+
+    fun onServiceHeartbeat() {
+        pumpQueue()
+    }
+
+    private fun resumeWaitingForNetworkDownloads() {
+        scope.launch {
+            val all = runCatching { dao.listAllOfflineVideos() }.getOrDefault(emptyList())
+            val waiting = all.filter { it.status == WatchOfflineStatus.WAITING_FOR_NETWORK }
+            if (waiting.isEmpty()) return@launch
+            val now = System.currentTimeMillis()
+            for (item in waiting) {
+                if (pauseFlags[item.offlineKey]?.get() == true || cancelFlags[item.offlineKey]?.get() == true) {
+                    continue
+                }
+                dao.upsertOfflineVideo(
+                    item.copy(
+                        status = WatchOfflineStatus.QUEUED,
+                        errorMessage = "",
+                        updatedAt = now
+                    )
+                )
+            }
+            pumpQueue()
+        }
+    }
+
+    private suspend fun parkWaitingForNetwork(offlineKey: String, downloadedBytes: Long? = null, downloadedSegments: Int? = null, totalSegments: Int? = null) {
+        val cur = dao.findOfflineVideo(offlineKey) ?: return
+        if (pauseFlags[offlineKey]?.get() == true || cancelFlags[offlineKey]?.get() == true) return
+        val updated = cur.copy(
+            status = WatchOfflineStatus.WAITING_FOR_NETWORK,
+            errorMessage = "",
+            downloadedBytes = downloadedBytes ?: cur.downloadedBytes,
+            downloadedSegments = downloadedSegments ?: cur.downloadedSegments,
+            totalSegments = totalSegments ?: cur.totalSegments,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertOfflineVideo(updated)
+        clearLiveStats(offlineKey)
+        WatchOfflineNotificationHelper.showWaitingForNetwork(
+            context = appContext,
+            offlineKey = offlineKey,
+            title = updated.title,
+            downloadedBytes = updated.downloadedBytes,
+            totalBytes = updated.totalBytes
+        )
+    }
+
     private suspend fun reconcileStaleDownloads() {
         val all = runCatching { dao.listAllOfflineVideos() }.getOrDefault(emptyList())
         val now = System.currentTimeMillis()
+        val online = isNetworkConnected()
+        networkAvailable.set(online)
         for (entry in all) {
             if (entry.status == WatchOfflineStatus.DOWNLOADING || entry.status == WatchOfflineStatus.QUEUED) {
+                val targetStatus = if (online) WatchOfflineStatus.QUEUED else WatchOfflineStatus.WAITING_FOR_NETWORK
                 dao.upsertOfflineVideo(
                     entry.copy(
-                        status = WatchOfflineStatus.PAUSED,
+                        status = targetStatus,
+                        errorMessage = "",
                         updatedAt = now
                     )
                 )
@@ -107,6 +219,7 @@ class WatchMovieOfflineManager(
             completedMovies = videos.count { it.status == WatchOfflineStatus.COMPLETED && it.mediaType != WatchMediaType.SERIES.id && it.episodeNumber <= 0 },
             completedEpisodes = videos.count { it.status == WatchOfflineStatus.COMPLETED && (it.mediaType == WatchMediaType.SERIES.id || it.episodeNumber > 0) },
             activeCount = videos.count { it.status == WatchOfflineStatus.DOWNLOADING || it.status == WatchOfflineStatus.QUEUED },
+            waitingCount = videos.count { it.status == WatchOfflineStatus.WAITING_FOR_NETWORK },
             pausedCount = videos.count { it.status == WatchOfflineStatus.PAUSED },
             failedCount = videos.count { it.status == WatchOfflineStatus.FAILED }
         )
@@ -239,9 +352,12 @@ class WatchMovieOfflineManager(
         pauseFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(true)
         scope.launch {
             val cur = dao.findOfflineVideo(offlineKey) ?: return@launch
-            if (cur.status == WatchOfflineStatus.DOWNLOADING || cur.status == WatchOfflineStatus.QUEUED) {
+            if (cur.status == WatchOfflineStatus.DOWNLOADING ||
+                cur.status == WatchOfflineStatus.QUEUED ||
+                cur.status == WatchOfflineStatus.WAITING_FOR_NETWORK
+            ) {
                 dao.upsertOfflineVideo(
-                    cur.copy(status = WatchOfflineStatus.PAUSED, updatedAt = System.currentTimeMillis())
+                    cur.copy(status = WatchOfflineStatus.PAUSED, errorMessage = "", updatedAt = System.currentTimeMillis())
                 )
                 clearLiveStats(offlineKey)
                 WatchOfflineNotificationHelper.showPaused(appContext, offlineKey, cur.title, cur.downloadedBytes, cur.totalBytes)
@@ -257,15 +373,16 @@ class WatchMovieOfflineManager(
             val all = dao.listAllOfflineVideos()
             val now = System.currentTimeMillis()
             for (item in all) {
-                if (item.status == WatchOfflineStatus.DOWNLOADING || item.status == WatchOfflineStatus.QUEUED) {
+                if (WatchOfflinePolicy.isActiveOrQueuedStatus(item.status)) {
                     pauseFlags.computeIfAbsent(item.offlineKey) { AtomicBoolean(false) }.set(true)
-                    dao.upsertOfflineVideo(item.copy(status = WatchOfflineStatus.PAUSED, updatedAt = now))
+                    dao.upsertOfflineVideo(item.copy(status = WatchOfflineStatus.PAUSED, errorMessage = "", updatedAt = now))
                     activeJobs[item.offlineKey]?.cancel()
                     activeJobs.remove(item.offlineKey)
                     clearLiveStats(item.offlineKey)
                     WatchOfflineNotificationHelper.showPaused(appContext, item.offlineKey, item.title, item.downloadedBytes, item.totalBytes)
                 }
             }
+            WatchOfflineDownloadService.requestStop(appContext)
         }
     }
 
@@ -274,7 +391,10 @@ class WatchMovieOfflineManager(
         cancelFlags.computeIfAbsent(offlineKey) { AtomicBoolean(false) }.set(false)
         scope.launch {
             val cur = dao.findOfflineVideo(offlineKey) ?: return@launch
-            if (cur.status == WatchOfflineStatus.PAUSED || cur.status == WatchOfflineStatus.FAILED) {
+            if (cur.status == WatchOfflineStatus.PAUSED ||
+                cur.status == WatchOfflineStatus.FAILED ||
+                cur.status == WatchOfflineStatus.WAITING_FOR_NETWORK
+            ) {
                 dao.upsertOfflineVideo(
                     cur.copy(
                         status = WatchOfflineStatus.QUEUED,
@@ -292,7 +412,10 @@ class WatchMovieOfflineManager(
             val all = dao.listAllOfflineVideos()
             val now = System.currentTimeMillis()
             for (item in all) {
-                if (item.status == WatchOfflineStatus.PAUSED || item.status == WatchOfflineStatus.FAILED) {
+                if (item.status == WatchOfflineStatus.PAUSED ||
+                    item.status == WatchOfflineStatus.FAILED ||
+                    item.status == WatchOfflineStatus.WAITING_FOR_NETWORK
+                ) {
                     pauseFlags.computeIfAbsent(item.offlineKey) { AtomicBoolean(false) }.set(false)
                     cancelFlags.computeIfAbsent(item.offlineKey) { AtomicBoolean(false) }.set(false)
                     dao.upsertOfflineVideo(
@@ -477,18 +600,67 @@ class WatchMovieOfflineManager(
         }
     }
 
+    private fun syncServiceState(allItems: List<MovieOfflineVideoEntity>) {
+        val active = allItems.filter {
+            it.status == WatchOfflineStatus.DOWNLOADING || it.status == WatchOfflineStatus.QUEUED
+        }
+        val waiting = allItems.filter { it.status == WatchOfflineStatus.WAITING_FOR_NETWORK }
+        when {
+            active.isNotEmpty() -> {
+                val lead = active.firstOrNull { it.status == WatchOfflineStatus.DOWNLOADING } ?: active.first()
+                val avgPct = (active.sumOf { WatchOfflinePolicy.progressFraction(it).toDouble() } / active.size * 100.0)
+                    .toInt()
+                    .coerceIn(0, 100)
+                val title = if (active.size > 1) {
+                    "Downloading ${active.size} videos"
+                } else {
+                    lead.title.ifBlank { "Offline Download" }
+                }
+                val text = if (active.size > 1) {
+                    "$avgPct% overall"
+                } else if (lead.totalBytes > 0L) {
+                    "$avgPct% (${WatchOfflinePolicy.formatBytes(lead.downloadedBytes)} / ${WatchOfflinePolicy.formatBytes(lead.totalBytes)})"
+                } else if (lead.totalSegments > 0) {
+                    "${lead.downloadedSegments}/${lead.totalSegments} parts"
+                } else {
+                    "Downloading in background..."
+                }
+                WatchOfflineDownloadService.ensureStarted(
+                    context = appContext,
+                    title = title,
+                    text = text,
+                    percent = avgPct,
+                    indeterminate = avgPct <= 0,
+                    activeCount = active.size,
+                    waitingForNetwork = false
+                )
+            }
+            waiting.isNotEmpty() -> {
+                // Park service cleanly while ConnectivityManager callback waits to auto-resume.
+                WatchOfflineDownloadService.requestStop(appContext)
+            }
+            else -> {
+                WatchOfflineDownloadService.requestStop(appContext)
+            }
+        }
+    }
+
     private fun pumpQueue() {
         scope.launch {
+            val all = dao.listAllOfflineVideos()
             val runningCount = activeJobs.entries.count { it.value.isActive }
             val slots = (WatchOfflinePolicy.MAX_CONCURRENT_DOWNLOADS - runningCount).coerceAtLeast(0)
-            if (slots <= 0) return@launch
-            val queued = dao.listAllOfflineVideos()
-                .filter { it.status == WatchOfflineStatus.QUEUED && !activeJobs.containsKey(it.offlineKey) }
-                .sortedBy { it.addedAt }
-                .take(slots)
+            val queued = if (slots > 0) {
+                all.filter { it.status == WatchOfflineStatus.QUEUED && !activeJobs.containsKey(it.offlineKey) }
+                    .sortedBy { it.addedAt }
+                    .take(slots)
+            } else {
+                emptyList()
+            }
             for (item in queued) {
                 startDownloadJob(item)
             }
+            syncServiceState(dao.listAllOfflineVideos())
         }
     }
 
@@ -499,6 +671,11 @@ class WatchMovieOfflineManager(
         val cancelFlag = cancelFlags.computeIfAbsent(key) { AtomicBoolean(false) }
         val job = scope.launch {
             try {
+                if (!isNetworkConnected()) {
+                    networkAvailable.set(false)
+                    parkWaitingForNetwork(key)
+                    return@launch
+                }
                 val thumbPath = if (initial.localThumbPath.isBlank()) {
                     downloadThumbnailIfAvailable(initial)
                 } else {
@@ -511,11 +688,21 @@ class WatchMovieOfflineManager(
                     updatedAt = System.currentTimeMillis()
                 )
                 dao.upsertOfflineVideo(working)
+                val pctInit = WatchOfflinePolicy.progressPercent(working)
+                WatchOfflineDownloadService.ensureStarted(
+                    context = appContext,
+                    title = working.title.ifBlank { "Offline Download" },
+                    text = if (pctInit > 0) "Resuming at $pctInit%..." else "Starting background download...",
+                    percent = pctInit,
+                    indeterminate = pctInit <= 0,
+                    activeCount = activeJobs.size.coerceAtLeast(1),
+                    waitingForNetwork = false
+                )
                 WatchOfflineNotificationHelper.showProgress(
                     context = appContext,
                     offlineKey = key,
                     title = working.title,
-                    percent = 0,
+                    percent = pctInit,
                     downloadedBytes = working.downloadedBytes,
                     totalBytes = working.totalBytes,
                     speedBytesPerSec = 0L,
@@ -523,10 +710,34 @@ class WatchMovieOfflineManager(
                 )
 
                 val headers = WatchOfflinePolicy.deserializeHeaders(working.headersJson)
-                if (WatchOfflinePolicy.isHlsUrl(working.remoteUrl, working.formatHint)) {
-                    runHlsDownload(working, headers, pauseFlag, cancelFlag)
-                } else {
-                    runProgressiveDownload(working, headers, pauseFlag, cancelFlag)
+                var attempt = 0
+                while (true) {
+                    try {
+                        val latest = dao.findOfflineVideo(key) ?: working
+                        if (WatchOfflinePolicy.isHlsUrl(latest.remoteUrl, latest.formatHint)) {
+                            runHlsDownload(latest, headers, pauseFlag, cancelFlag)
+                        } else {
+                            runProgressiveDownload(latest, headers, pauseFlag, cancelFlag)
+                        }
+                        break
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: Exception) {
+                        if (cancelFlag.get() || pauseFlag.get()) throw err
+                        val transient = WatchOfflinePolicy.isTransientNetworkError(err) || !isNetworkConnected()
+                        if (!transient) throw err
+                        if (!isNetworkConnected()) {
+                            networkAvailable.set(false)
+                            parkWaitingForNetwork(key)
+                            break
+                        }
+                        if (attempt >= WatchOfflinePolicy.MAX_TRANSIENT_RETRIES) {
+                            parkWaitingForNetwork(key)
+                            break
+                        }
+                        delay(WatchOfflinePolicy.retryBackoffMs(attempt))
+                        attempt++
+                    }
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -540,6 +751,11 @@ class WatchMovieOfflineManager(
                         dao.upsertOfflineVideo(cur.copy(status = WatchOfflineStatus.PAUSED, updatedAt = System.currentTimeMillis()))
                         WatchOfflineNotificationHelper.showPaused(appContext, key, cur.title, cur.downloadedBytes, cur.totalBytes)
                     }
+                    return@launch
+                }
+                if (WatchOfflinePolicy.isTransientNetworkError(err) || !isNetworkConnected()) {
+                    networkAvailable.set(false)
+                    parkWaitingForNetwork(key)
                     return@launch
                 }
                 dao.findOfflineVideo(key)?.let { cur ->
@@ -613,6 +829,9 @@ class WatchMovieOfflineManager(
                 return
             }
             if (code !in 200..299) {
+                if (WatchOfflinePolicy.isTransientHttpStatus(code)) {
+                    throw TransientHttpException(code, "Temporary server error (HTTP $code)")
+                }
                 throw IllegalStateException("Server returned HTTP $code")
             }
             val append = code == HttpURLConnection.HTTP_PARTIAL && downloaded > 0L && existingSalt != null
@@ -810,7 +1029,25 @@ class WatchMovieOfflineManager(
                             return
                         }
                         val seg = segments[idx]
-                        val segBytes = downloadHlsSegmentBytes(seg, headers, keyCache)
+                        val segBytes = try {
+                            downloadHlsSegmentBytes(seg, headers, keyCache)
+                        } catch (segErr: Exception) {
+                            // Flush partial segment index so auto-resume continues from this exact segment.
+                            OfflineSeekIndexBuilder.writeSegmentMeta(partFile, partEntries)
+                            dao.upsertOfflineVideo(
+                                initial.copy(
+                                    localFilePath = finalFile.absolutePath,
+                                    quality = qualityLabel,
+                                    formatHint = if (parseResult.isFmp4) "FMP4" else "TS",
+                                    downloadedBytes = downloadedBytes,
+                                    downloadedSegments = idx,
+                                    totalSegments = segments.size,
+                                    status = WatchOfflineStatus.DOWNLOADING,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            )
+                            throw segErr
+                        }
                         if (segBytes.isNotEmpty()) {
                             val segOffset = downloadedBytes
                             LumaOfflineVault.xorCtr(fileKey, salt, downloadedBytes, segBytes, 0, segBytes.size)
@@ -825,6 +1062,7 @@ class WatchMovieOfflineManager(
                                     isDiscontinuity = seg.isDiscontinuity
                                 )
                             )
+                            OfflineSeekIndexBuilder.writeSegmentMeta(partFile, partEntries)
                         }
 
                         if (!pauseFlag.get() && !cancelFlag.get()) {
@@ -911,8 +1149,12 @@ class WatchMovieOfflineManager(
             rangeEndBytes = seg.byteRangeEnd
         )
         val rawBytes = try {
-            if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Segment failed (HTTP ${conn.responseCode})")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                if (WatchOfflinePolicy.isTransientHttpStatus(code)) {
+                    throw TransientHttpException(code, "Temporary segment error (HTTP $code)")
+                }
+                throw IllegalStateException("Segment failed (HTTP $code)")
             }
             conn.inputStream.use { input ->
                 val baos = ByteArrayOutputStream(64 * 1024)
@@ -1026,8 +1268,12 @@ class WatchMovieOfflineManager(
     private fun fetchText(rawUrl: String, headers: Map<String, String>): String {
         val conn = openHttpConnection(rawUrl, headers, 0L)
         try {
-            if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Playlist HTTP ${conn.responseCode}")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                if (WatchOfflinePolicy.isTransientHttpStatus(code)) {
+                    throw TransientHttpException(code, "Temporary playlist error (HTTP $code)")
+                }
+                throw IllegalStateException("Playlist HTTP $code")
             }
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {

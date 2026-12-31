@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -572,11 +573,13 @@ private fun OfflineQueueCard(
     val pct = WatchOfflinePolicy.progressPercent(entity)
     val isDownloading = entity.status == WatchOfflineStatus.DOWNLOADING
     val isQueued = entity.status == WatchOfflineStatus.QUEUED
+    val isWaitingForNetwork = entity.status == WatchOfflineStatus.WAITING_FOR_NETWORK
     val isPaused = entity.status == WatchOfflineStatus.PAUSED
     val isFailed = entity.status == WatchOfflineStatus.FAILED
 
     val statusColor = when (entity.status) {
         WatchOfflineStatus.DOWNLOADING -> WatchColors.AccentRedGlow
+        WatchOfflineStatus.WAITING_FOR_NETWORK -> WatchColors.Gold
         WatchOfflineStatus.QUEUED -> WatchColors.Gold
         WatchOfflineStatus.PAUSED -> WatchColors.TextSecondary
         WatchOfflineStatus.FAILED -> WatchColors.AccentRedGlow
@@ -584,6 +587,7 @@ private fun OfflineQueueCard(
     }
     val statusText = when (entity.status) {
         WatchOfflineStatus.DOWNLOADING -> "Downloading"
+        WatchOfflineStatus.WAITING_FOR_NETWORK -> "Waiting"
         WatchOfflineStatus.QUEUED -> "Queued"
         WatchOfflineStatus.PAUSED -> "Paused"
         WatchOfflineStatus.FAILED -> "Failed"
@@ -593,7 +597,14 @@ private fun OfflineQueueCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = WatchColors.SurfaceCard,
-        border = BorderStroke(1.dp, if (isFailed) WatchColors.AccentRed.copy(alpha = 0.45f) else WatchColors.Outline),
+        border = BorderStroke(
+            1.dp,
+            when {
+                isFailed -> WatchColors.AccentRed.copy(alpha = 0.45f)
+                isWaitingForNetwork -> WatchColors.Gold.copy(alpha = 0.35f)
+                else -> WatchColors.Outline
+            }
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("watch_offline_queue_${entity.offlineKey}")
@@ -672,7 +683,12 @@ private fun OfflineQueueCard(
             } else {
                 LinearProgressIndicator(
                     progress = { animatedProgress },
-                    color = if (isFailed) WatchColors.AccentRed else if (isPaused) WatchColors.TextSecondary else WatchColors.AccentRed,
+                    color = when {
+                        isFailed -> WatchColors.AccentRed
+                        isWaitingForNetwork -> WatchColors.Gold
+                        isPaused -> WatchColors.TextSecondary
+                        else -> WatchColors.AccentRed
+                    },
                     trackColor = Color.White.copy(alpha = 0.14f),
                     strokeCap = StrokeCap.Round,
                     modifier = Modifier
@@ -680,6 +696,27 @@ private fun OfflineQueueCard(
                         .height(5.dp)
                         .clip(RoundedCornerShape(50))
                 )
+            }
+
+            if (isWaitingForNetwork) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.WifiOff,
+                        contentDescription = null,
+                        tint = WatchColors.Gold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Waiting for network. Will resume automatically when reconnected.",
+                        color = WatchColors.Gold,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (isFailed && entity.errorMessage.isNotBlank()) {
@@ -709,7 +746,7 @@ private fun OfflineQueueCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 when {
-                    isDownloading || isQueued -> OutlinedButton(
+                    isDownloading || isQueued || isWaitingForNetwork -> OutlinedButton(
                         onClick = onPause,
                         border = BorderStroke(1.dp, WatchColors.Outline),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
@@ -1171,7 +1208,8 @@ private fun OfflineEmptyState(
 private fun statusSortRank(status: String): Int = when (status) {
     WatchOfflineStatus.DOWNLOADING -> 0
     WatchOfflineStatus.QUEUED -> 1
-    WatchOfflineStatus.PAUSED -> 2
-    WatchOfflineStatus.FAILED -> 3
-    else -> 4
+    WatchOfflineStatus.WAITING_FOR_NETWORK -> 2
+    WatchOfflineStatus.PAUSED -> 3
+    WatchOfflineStatus.FAILED -> 4
+    else -> 5
 }

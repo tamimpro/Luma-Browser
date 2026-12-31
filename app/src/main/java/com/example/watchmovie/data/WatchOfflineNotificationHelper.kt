@@ -24,8 +24,9 @@ import kotlin.math.abs
 object WatchOfflineNotificationHelper {
 
     const val EXTRA_OPEN_WATCH_OFFLINE = "com.example.extra.OPEN_WATCH_OFFLINE"
+    const val SERVICE_NOTIFICATION_ID = 51999
 
-    private const val CHANNEL_PROGRESS = "luma_watch_offline_progress"
+    const val CHANNEL_PROGRESS = "luma_watch_offline_progress"
     private const val CHANNEL_COMPLETE = "luma_watch_offline_complete"
     private const val NOTIF_ID_BASE = 52000
 
@@ -161,6 +162,77 @@ object WatchOfflineNotificationHelper {
 
             NotificationManagerCompat.from(context).notify(notificationId(offlineKey), builder.build())
         }
+    }
+
+    fun showWaitingForNetwork(
+        context: Context,
+        offlineKey: String,
+        title: String,
+        downloadedBytes: Long,
+        totalBytes: Long
+    ) {
+        if (!canPostNotifications(context)) return
+        SafeUtils.safeRun("WatchOfflineNotif") {
+            ensureChannels(context)
+            val pct = if (totalBytes > 0L) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+            val text = if (totalBytes > 0L) {
+                "Waiting for network (${formatBytesShort(downloadedBytes)} / ${formatBytesShort(totalBytes)})"
+            } else {
+                "Waiting for network, will auto-resume"
+            }
+            val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+                .setSmallIcon(R.drawable.ic_stat_luma)
+                .setContentTitle(title.ifBlank { "Offline video" })
+                .setContentText(text)
+                .setOngoing(false)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(openOfflineTabIntent(context, offlineKey))
+                .setProgress(100, pct, totalBytes <= 0L)
+
+            NotificationManagerCompat.from(context).notify(notificationId(offlineKey), builder.build())
+        }
+    }
+
+    fun buildServiceNotification(
+        context: Context,
+        title: String = "Offline Downloads",
+        text: String = "Preparing background download...",
+        percent: Int = 0,
+        indeterminate: Boolean = true,
+        pauseAllPendingIntent: PendingIntent? = null,
+        resumeAllPendingIntent: PendingIntent? = null,
+        isWaitingForNetwork: Boolean = false
+    ): android.app.Notification {
+        ensureChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_OPEN_WATCH_OFFLINE, true)
+        }
+        val contentPi = PendingIntent.getActivity(
+            context,
+            SERVICE_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+            .setSmallIcon(R.drawable.ic_stat_luma)
+            .setContentTitle(title.ifBlank { "Offline Downloads" })
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setContentIntent(contentPi)
+            .setProgress(100, percent.coerceIn(0, 100), indeterminate && !isWaitingForNetwork)
+        if (pauseAllPendingIntent != null) {
+            builder.addAction(0, "Pause All", pauseAllPendingIntent)
+        } else if (resumeAllPendingIntent != null) {
+            builder.addAction(0, "Resume All", resumeAllPendingIntent)
+        }
+        return builder.build()
     }
 
     fun showCompleted(

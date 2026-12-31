@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -134,7 +133,6 @@ import com.example.core.SiteTrackingPolicy
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionType
 import com.example.data.SiteSettingsEntity
-import com.example.engine.AddonInfo
 import com.example.engine.GeckoEngineManager
 import com.example.ui.components.LumaMotion
 import com.example.ui.components.pressScale
@@ -194,7 +192,6 @@ fun SettingsScreen(
     onSetEnhancedVideoPlayerEnabled: (Boolean) -> Unit = {},
     onResetThemeDefaults: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
-    onOpenAddons: () -> Unit,
     installedWebAppsCount: Int = 0,
     onOpenInstalledWebApps: () -> Unit = {},
     onOpenTips: () -> Unit = {},
@@ -351,7 +348,6 @@ fun SettingsScreen(
             "homepage_startup" to SettingsCatalog.HOMEPAGE_DISPLAY,
             "language" to SettingsCatalog.LANGUAGE_DISPLAY,
             "confirm_before_exit" to if (settings.confirmBeforeExit) "ON" else "OFF",
-            "firefox_addons" to "Extensions",
             "theme_picker" to settings.themeMode.displayName,
             "site_dark_mode" to if (siteDarkOverrides.isEmpty()) {
                 DarkWebsitePolicy.settingsModeBadge(settings.themeMode, isSystemDark = systemDarkForBadge)
@@ -410,7 +406,6 @@ fun SettingsScreen(
             "default_browser" -> if (defaultBrowserStatus.isDefault) Icons.Rounded.CheckCircle else Icons.Rounded.Public
             "search_engine" -> Icons.Rounded.Search
             "confirm_before_exit" -> Icons.AutoMirrored.Rounded.ExitToApp
-            "firefox_addons" -> Icons.Rounded.Extension
             "homepage_startup" -> Icons.Rounded.Home
             "language" -> Icons.Rounded.Language
             "theme_picker" -> Icons.Rounded.Palette
@@ -701,7 +696,6 @@ fun SettingsScreen(
                                 highlightItemId = highlightItemId,
                                 onSelectSearchEngine = onSelectSearchEngine,
                                 onSetConfirmBeforeExit = onSetConfirmBeforeExit,
-                                onOpenAddons = onOpenAddons,
                                 installedWebAppsCount = installedWebAppsCount,
                                 onOpenInstalledWebApps = onOpenInstalledWebApps
                             )
@@ -1314,152 +1308,6 @@ private fun CheckRow(label: String, checked: Boolean, onCheckedChange: (Boolean)
         Checkbox(checked = checked, onCheckedChange = onCheckedChange)
         Spacer(modifier = Modifier.width(8.dp))
         Text(label)
-    }
-}
-
-@Composable
-fun AddonsScreen(
-    addons: List<AddonInfo>,
-    onInstallUrl: (String) -> Unit,
-    onInstallUblock: () -> Unit,
-    onToggleAddon: (AddonInfo, Boolean) -> Unit,
-    onUninstallAddon: (AddonInfo) -> Unit,
-    onOpenOptions: (String) -> Unit,
-    onBack: () -> Unit
-) {
-    var xpiUrl by remember { mutableStateOf("") }
-
-    LibraryScaffold(title = "Luma Add-ons", onBack = onBack) {
-        LazyColumn(
-            contentPadding = PaddingValues(LumaSpace.lg),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(modifier = Modifier.padding(LumaSpace.lg)) {
-                        Text("Recommended Ad & Tracker Blocker", style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Install uBlock Origin directly from the Luma Add-ons library.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onInstallUblock,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text("Install uBlock Origin")
-                        }
-                    }
-                }
-            }
-
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(modifier = Modifier.padding(LumaSpace.lg)) {
-                        Text("Install from .xpi URL", style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = xpiUrl,
-                            onValueChange = { xpiUrl = it },
-                            label = { Text("https://.../*.xpi") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                if (xpiUrl.isNotBlank()) {
-                                    onInstallUrl(xpiUrl)
-                                    xpiUrl = ""
-                                }
-                            },
-                            enabled = xpiUrl.isNotBlank(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text("Install Add-on")
-                        }
-                    }
-                }
-            }
-
-            item {
-                Text(
-                    text = "Installed Add-ons (${addons.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-
-            items(addons, key = { it.id }) { ext ->
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${ext.name} ${ext.version}".trim(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (ext.description.isNotBlank()) {
-                                    Text(
-                                        text = ext.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = ext.enabled,
-                                onCheckedChange = { onToggleAddon(ext, it) }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            if (!ext.optionsPageUrl.isNullOrBlank()) {
-                                TextButton(
-                                    onClick = { onOpenOptions(ext.optionsPageUrl) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Text("Options")
-                                }
-                            }
-                            if (!ext.isBuiltIn) {
-                                IconButton(
-                                    onClick = { onUninstallAddon(ext) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Uninstall add-on")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

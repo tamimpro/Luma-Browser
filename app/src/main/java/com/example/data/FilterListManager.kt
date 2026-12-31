@@ -231,7 +231,7 @@ object FilterListManager {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "LumaBrowser/1.2.45")
+                setRequestProperty("User-Agent", "LumaBrowser/1.2.46")
                 if (!etag.isNullOrBlank()) setRequestProperty("If-None-Match", etag)
                 if (!lastModified.isNullOrBlank()) setRequestProperty("If-Modified-Since", lastModified)
             }

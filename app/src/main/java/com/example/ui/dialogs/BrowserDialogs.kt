@@ -48,7 +48,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
@@ -127,7 +126,6 @@ import com.example.core.TabGroup
 import com.example.core.UrlUtils
 import com.example.data.ShortcutEntity
 import com.example.engine.ContextMenuRequest
-import com.example.engine.PendingAddonInstall
 import com.example.engine.SitePermissionRequest
 import com.example.engine.WebPromptRequest
 import com.example.ui.components.LumaMotion
@@ -156,7 +154,6 @@ fun BrowserMenuSheet(
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenOfflineLibrary: () -> Unit = {},
-    onOpenAddons: () -> Unit,
     onOpenQr: () -> Unit,
     onFindInPage: () -> Unit,
     onToggleDesktopMode: () -> Unit,
@@ -379,14 +376,6 @@ fun BrowserMenuSheet(
                         label = "Offline Library",
                         tag = "menu_offline_library",
                         onClick = { onDismiss(); onOpenOfflineLibrary() }
-                    )
-                }
-                AnimatedMenuEntry(visible = revealed, index = 6, reducedMotion = reducedMotion) {
-                    MenuRow(
-                        icon = Icons.Rounded.Extension,
-                        label = "Add-ons",
-                        tag = "menu_addons",
-                        onClick = { onDismiss(); onOpenAddons() }
                     )
                 }
                 if (!onWebPage) {
@@ -1629,36 +1618,6 @@ fun SitePermissionDialog(
             }
         },
         confirmButton = {}
-    )
-}
-
-@Composable
-fun AddonInstallPromptDialog(
-    request: PendingAddonInstall,
-    onDecision: (Boolean) -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { onDecision(false) },
-        title = { Text("Install ${request.name}?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("This Luma add-on requests:")
-                val items = (request.permissions + request.origins).take(8)
-                if (items.isEmpty()) {
-                    Text("No extra host permissions requested.", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    items.forEach { perm ->
-                        Text("- $perm", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onDecision(true) }) { Text("Install") }
-        },
-        dismissButton = {
-            TextButton(onClick = { onDecision(false) }) { Text("Cancel") }
-        }
     )
 }
 

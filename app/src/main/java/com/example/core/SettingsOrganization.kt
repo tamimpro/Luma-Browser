@@ -10,7 +10,7 @@ enum class SettingsGroup(
     GENERAL(
         id = "general",
         title = "General",
-        shortSummary = "Search engine, exit warning, add-ons"
+        shortSummary = "Search engine, exit warning, web apps"
     ),
     APPEARANCE(
         id = "appearance",
@@ -42,7 +42,7 @@ enum class SettingsSection(
 ) {
     // General
     GEN_SEARCH("gen_search", SettingsGroup.GENERAL, "Search"),
-    GEN_BEHAVIOUR("gen_behaviour", SettingsGroup.GENERAL, "Browser & Extensions"),
+    GEN_BEHAVIOUR("gen_behaviour", SettingsGroup.GENERAL, "Browser Behaviour"),
     GEN_INFO("gen_info", SettingsGroup.GENERAL, "App Behaviour (Read-only)"),
 
     // Appearance
@@ -117,14 +117,6 @@ object SettingsCatalog {
             title = "Confirm before exiting",
             description = "Warn before closing when pressing Back on the last screen.",
             keywords = listOf("exit", "quit", "back", "warning", "accidental", "close")
-        ),
-        SettingsItemMeta(
-            id = "firefox_addons",
-            group = SettingsGroup.GENERAL,
-            section = SettingsSection.GEN_BEHAVIOUR,
-            title = "Luma Add-ons",
-            description = "Install and manage Luma extensions.",
-            keywords = listOf("extensions", "addon", "add-on", "ublock", "xpi", "plugin")
         ),
         SettingsItemMeta(
             id = "homepage_startup",

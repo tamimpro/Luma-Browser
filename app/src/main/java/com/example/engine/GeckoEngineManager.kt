@@ -51,24 +51,6 @@ sealed interface EngineStatus {
     data class Failed(val reason: String) : EngineStatus
 }
 
-data class AddonInfo(
-    val id: String,
-    val name: String,
-    val version: String,
-    val description: String,
-    val enabled: Boolean,
-    val optionsPageUrl: String?,
-    val isBuiltIn: Boolean,
-    val rawExtension: WebExtension
-)
-
-data class PendingAddonInstall(
-    val name: String,
-    val permissions: List<String>,
-    val origins: List<String>,
-    val onConfirm: (Boolean) -> Unit
-)
-
 /**
  * Lazily initializes and manages the single GeckoRuntime on the Android main thread only.
  */
@@ -76,8 +58,6 @@ object GeckoEngineManager {
 
     private const val TAG = "GeckoEngineManager"
     private const val BUILTIN_HELPER_ID = "luma-helper@lumabrowser.local"
-    const val UBLOCK_ORIGIN_XPI_URL =
-        "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
 
     private var runtime: GeckoRuntime? = null
     private var appContextRef: Context? = null
@@ -526,11 +506,20 @@ object GeckoEngineManager {
     private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
     val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
 
-    private val _addons = MutableStateFlow<List<AddonInfo>>(emptyList())
-    val addons: StateFlow<List<AddonInfo>> = _addons.asStateFlow()
+    @Volatile private var onReaderArticleExtracted: ((ok: Boolean, reason: String, article: com.example.core.ReaderArticle?) -> Unit)? = null
+    @Volatile private var onTranslateNodesBatch: ((requestId: Int, pageUrl: String, batchIndex: Int, batchCount: Int, totalNodes: Int, nodes: List<com.example.core.TranslateNodePayload>, isLast: Boolean) -> Unit)? = null
 
-    private val _pendingInstall = MutableStateFlow<PendingAddonInstall?>(null)
-    val pendingInstall: StateFlow<PendingAddonInstall?> = _pendingInstall.asStateFlow()
+    fun setOnReaderArticleExtractedListener(
+        listener: ((ok: Boolean, reason: String, article: com.example.core.ReaderArticle?) -> Unit)?
+    ) {
+        onReaderArticleExtracted = listener
+    }
+
+    fun setOnTranslateNodesBatchListener(
+        listener: ((requestId: Int, pageUrl: String, batchIndex: Int, batchCount: Int, totalNodes: Int, nodes: List<com.example.core.TranslateNodePayload>, isLast: Boolean) -> Unit)?
+    ) {
+        onTranslateNodesBatch = listener
+    }
 
     fun resolveSystemLocaleTags(): Array<String> {
         val tags = LinkedHashSet<String>()
@@ -943,6 +932,44 @@ object GeckoEngineManager {
         }
     }
 
+    fun sendExtractTranslateNodes(requestId: Int, reset: Boolean = false): Boolean {
+        val port = helperPort ?: return false
+        return SafeUtils.safeCall(TAG, false) {
+            port.postMessage(
+                JSONObject()
+                    .put("action", "extract_translate_nodes")
+                    .put("requestId", requestId)
+                    .put("reset", reset)
+            )
+            true
+        }
+    }
+
+    fun sendApplyTranslatedNodes(requestId: Int, items: List<com.example.core.TranslateNodePayload>): Boolean {
+        val port = helperPort ?: return false
+        return SafeUtils.safeCall(TAG, false) {
+            val arr = org.json.JSONArray()
+            for (item in items) {
+                arr.put(JSONObject().put("id", item.id).put("text", item.text))
+            }
+            port.postMessage(
+                JSONObject()
+                    .put("action", "apply_translated_nodes")
+                    .put("requestId", requestId)
+                    .put("items", arr)
+            )
+            true
+        }
+    }
+
+    fun sendRestoreOriginalNodes(): Boolean {
+        val port = helperPort ?: return false
+        return SafeUtils.safeCall(TAG, false) {
+            port.postMessage(JSONObject().put("action", "restore_original_nodes"))
+            true
+        }
+    }
+
     fun closePlayerOverlay(): Boolean {
         val port = helperPort ?: return false
         return SafeUtils.safeCall(TAG, false) {
@@ -1094,101 +1121,6 @@ object GeckoEngineManager {
         }
     }
 
-    fun refreshExtensions() {
-        val rt = runtime ?: return
-        SafeUtils.safeRun(TAG) {
-            rt.webExtensionController.list().accept(
-                { list ->
-                    val mapped = (list ?: emptyList())
-                        .filter { it.id != BUILTIN_HELPER_ID }
-                        .map { ext ->
-                            AddonInfo(
-                                id = ext.id,
-                                name = ext.metaData?.name ?: ext.id,
-                                version = ext.metaData?.version ?: "",
-                                description = ext.metaData?.description ?: "",
-                                enabled = ext.metaData?.enabled ?: true,
-                                optionsPageUrl = ext.metaData?.optionsPageUrl,
-                                isBuiltIn = ext.isBuiltIn,
-                                rawExtension = ext
-                            )
-                        }
-                    _addons.value = mapped
-                },
-                { err -> SafeUtils.safeLog(TAG, "list extensions error", err) }
-            )
-        }
-    }
-
-    fun installExtensionFromUrl(
-        context: Context,
-        settings: BrowserSettings,
-        xpiUrl: String,
-        onResult: (Boolean, String) -> Unit
-    ) {
-        val rt = getOrCreateRuntime(context, settings)
-        if (rt == null) {
-            onResult(false, "Engine is not ready yet.")
-            return
-        }
-        SafeUtils.safeRun(TAG) {
-            rt.webExtensionController.install(xpiUrl.trim()).accept(
-                { ext ->
-                    refreshExtensions()
-                    val name = ext?.metaData?.name ?: "Add-on"
-                    onResult(true, "$name installed.")
-                },
-                { err ->
-                    SafeUtils.safeLog(TAG, "install extension failed", err)
-                    onResult(false, err?.message ?: "Could not install add-on.")
-                }
-            )
-        }
-    }
-
-    fun setExtensionEnabled(info: AddonInfo, enable: Boolean, onDone: (Boolean) -> Unit) {
-        val rt = runtime ?: return onDone(false)
-        SafeUtils.safeRun(TAG) {
-            val result = if (enable) {
-                rt.webExtensionController.enable(info.rawExtension, WebExtensionController.EnableSource.USER)
-            } else {
-                rt.webExtensionController.disable(info.rawExtension, WebExtensionController.EnableSource.USER)
-            }
-            result.accept(
-                {
-                    refreshExtensions()
-                    onDone(true)
-                },
-                { err ->
-                    SafeUtils.safeLog(TAG, "toggle extension failed", err)
-                    onDone(false)
-                }
-            )
-        }
-    }
-
-    fun uninstallExtension(info: AddonInfo, onDone: (Boolean) -> Unit) {
-        val rt = runtime ?: return onDone(false)
-        SafeUtils.safeRun(TAG) {
-            rt.webExtensionController.uninstall(info.rawExtension).accept(
-                {
-                    refreshExtensions()
-                    onDone(true)
-                },
-                { err ->
-                    SafeUtils.safeLog(TAG, "uninstall extension failed", err)
-                    onDone(false)
-                }
-            )
-        }
-    }
-
-    fun dismissPendingInstall(allow: Boolean) {
-        val pending = _pendingInstall.value
-        _pendingInstall.value = null
-        pending?.onConfirm?.invoke(allow)
-    }
-
     fun getGeckoVersion(): String {
         return SafeUtils.safeCall(TAG, "Luma Engine") {
             val ver = org.mozilla.geckoview.BuildConfig.MOZ_APP_VERSION
@@ -1200,57 +1132,6 @@ object GeckoEngineManager {
     private fun setupWebExtensions(rt: GeckoRuntime) {
         SafeUtils.safeRun(TAG) {
             val controller = rt.webExtensionController
-            controller.promptDelegate = object : WebExtensionController.PromptDelegate {
-                override fun onInstallPromptRequest(
-                    extension: WebExtension,
-                    permissions: Array<out String>,
-                    origins: Array<out String>,
-                    dataCollectionPermissions: Array<out String>
-                ): GeckoResult<WebExtension.PermissionPromptResponse> {
-                    val result = GeckoResult<WebExtension.PermissionPromptResponse>()
-                    SafeUtils.safeRun(TAG) {
-                        _pendingInstall.value = PendingAddonInstall(
-                            name = extension.metaData?.name ?: extension.id,
-                            permissions = permissions.toList(),
-                            origins = origins.toList(),
-                            onConfirm = { allow ->
-                                SafeUtils.safeRun(TAG) {
-                                    result.complete(
-                                        WebExtension.PermissionPromptResponse(
-                                            allow,
-                                            false,
-                                            false
-                                        )
-                                    )
-                                }
-                            }
-                        )
-                    }
-                    return result
-                }
-            }
-
-            controller.setAddonManagerDelegate(object : WebExtensionController.AddonManagerDelegate {
-                override fun onReady(extension: WebExtension) {
-                    SafeUtils.safeRun(TAG) { refreshExtensions() }
-                }
-
-                override fun onInstalled(extension: WebExtension) {
-                    SafeUtils.safeRun(TAG) { refreshExtensions() }
-                }
-
-                override fun onUninstalled(extension: WebExtension) {
-                    SafeUtils.safeRun(TAG) { refreshExtensions() }
-                }
-
-                override fun onEnabled(extension: WebExtension) {
-                    SafeUtils.safeRun(TAG) { refreshExtensions() }
-                }
-
-                override fun onDisabled(extension: WebExtension) {
-                    SafeUtils.safeRun(TAG) { refreshExtensions() }
-                }
-            })
 
             controller.installBuiltIn("resource://android/assets/extensions/luma_helper/").accept(
                 { ext ->
@@ -1532,6 +1413,37 @@ object GeckoEngineManager {
                                                                 status = status
                                                             )
                                                         }
+                                                        "reader_article_extracted" -> {
+                                                            val ok = obj.optBoolean("ok", false)
+                                                            val reason = obj.optString("reason", "")
+                                                            val article = if (ok) {
+                                                                com.example.core.ReaderArticleParser.parse(obj.optJSONObject("article"))
+                                                            } else {
+                                                                null
+                                                            }
+                                                            onReaderArticleExtracted?.invoke(ok && article != null, reason, article)
+                                                        }
+                                                        "translate_nodes_batch" -> {
+                                                            val reqId = obj.optInt("requestId", 0)
+                                                            val pageUrl = obj.optString("pageUrl", "")
+                                                            val batchIdx = obj.optInt("batchIndex", 0)
+                                                            val batchCount = obj.optInt("batchCount", 1).coerceAtLeast(1)
+                                                            val totalNodes = obj.optInt("totalNodes", 0)
+                                                            val isLast = obj.optBoolean("isLast", true)
+                                                            val nodesArr = obj.optJSONArray("nodes")
+                                                            val payload = mutableListOf<com.example.core.TranslateNodePayload>()
+                                                            if (nodesArr != null) {
+                                                                for (i in 0 until nodesArr.length()) {
+                                                                    val n = nodesArr.optJSONObject(i) ?: continue
+                                                                    val id = n.optInt("id", -1)
+                                                                    val text = n.optString("text", "")
+                                                                    if (id >= 0 && text.isNotEmpty()) {
+                                                                        payload.add(com.example.core.TranslateNodePayload(id, text))
+                                                                    }
+                                                                }
+                                                            }
+                                                            onTranslateNodesBatch?.invoke(reqId, pageUrl, batchIdx, batchCount, totalNodes, payload, isLast)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1545,7 +1457,6 @@ object GeckoEngineManager {
                 },
                 { err -> SafeUtils.safeLog(TAG, "Built-in helper install note", err) }
             )
-            refreshExtensions()
         }
     }
 

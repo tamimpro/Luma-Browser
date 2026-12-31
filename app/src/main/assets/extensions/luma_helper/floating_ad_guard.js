@@ -61,7 +61,9 @@
     "onclicksuper.com", "oclasrv.com", "adnium.com", "zeropark.com",
     "trafficforce.com", "deloplen.com", "thaudray.com", "uiz.io",
     "agl002.online", "spix.agl002.online", "v-c.spix.agl002.online",
-    "fygonotabozyju.com", "cdn.fygonotabozyju.com"
+    "fygonotabozyju.com", "cdn.fygonotabozyju.com",
+    "xhspot.com", "xhping.com", "xhad.com", "ts-srv.com", "trafficstars.com", "trafficstars.net",
+    "xhamsterlive.com", "xhamsterlive.org"
   ];
   let pathMarkers = [
     "/inpage-push", "/inpage_push", "/inpage.js", "/ipp.js", "/push-ad", "/push_ad",
@@ -97,8 +99,8 @@
     "navigation", "main", "banner", "contentinfo", "search", "menubar", "tablist", "toolbar"
   ]);
 
-  const PROTECTED_ATTR_RE = /(?:cookie|consent|gdpr|ccpa|onetrust|quantcast|didomi|cookiebot|trustarc|usercentrics|fc-consent|cmpbox|osano|navbar|bottom[-_]?nav|tab[-_]?bar|app[-_]?bar|site[-_]?header|main[-_]?header|site[-_]?nav|breadcrumb|checkout|shopping[-_]?cart|cart[-_]?bar|buy[-_]?bar|price[-_]?bar|vjs-|jw-|plyr|shaka-|video-?js|media-?player|artplayer|dplayer|fluid_video|fluid_controls|fp_controls|fp_progress|kt-player|kt-control|timebar|time[-_]?bar|seekbar|seek[-_]?bar|scrubber|timeline|progress[-_]?bar|control[-_]?bar|controlbar|player[-_]?controls|intercom|zendesk|crisp-client|hubspot-messages|drift-widget|tawk-|livechat)/i;
-  const PLAYER_PROTECTED_ANCESTOR_SEL = ".video-js,.vjs-control-bar,.jwplayer,.jw-controlbar,.plyr,.plyr__controls,.shaka-controls-container,.fluid_video_wrapper,.fp_controls,.kt-player,.dplayer,.artplayer-app,[class*='timebar'],[class*='time-bar'],[class*='seekbar'],[class*='seek-bar'],[class*='scrubber'],[class*='player-controls'],[class*='control-bar'],[class*='controlbar']";
+  const PROTECTED_ATTR_RE = /(?:cookie|consent|gdpr|ccpa|onetrust|quantcast|didomi|cookiebot|trustarc|usercentrics|fc-consent|cmpbox|osano|age[-_]?gate|age[-_]?verification|age[-_]?disclaimer|navbar|bottom[-_]?nav|tab[-_]?bar|app[-_]?bar|site[-_]?header|main[-_]?header|site[-_]?nav|primary[-_]?nav|user[-_]?menu|dropdown[-_]?menu|breadcrumb|checkout|shopping[-_]?cart|cart[-_]?bar|buy[-_]?bar|price[-_]?bar|vjs-|jw-|plyr|shaka-|video-?js|media-?player|artplayer|dplayer|fluid_video|fluid_controls|fp_controls|fp_progress|kt-player|kt-control|xplayer|xh[-_]?player|player[-_]?container|timebar|time[-_]?bar|seekbar|seek[-_]?bar|scrubber|timeline|progress[-_]?bar|control[-_]?bar|controlbar|player[-_]?controls|intercom|zendesk|crisp-client|hubspot-messages|drift-widget|tawk-|livechat)/i;
+  const PLAYER_PROTECTED_ANCESTOR_SEL = ".video-js,.vjs-control-bar,.jwplayer,.jw-controlbar,.plyr,.plyr__controls,.shaka-controls-container,.fluid_video_wrapper,.fp_controls,.kt-player,.xplayer,.xplayer-controls,.xplayer-settings,.dplayer,.artplayer-app,[class*='xplayer'],[class*='timebar'],[class*='time-bar'],[class*='seekbar'],[class*='seek-bar'],[class*='scrubber'],[class*='player-controls'],[class*='control-bar'],[class*='controlbar']";
 
   const CONSENT_TEXT_RE = /\b(cookie|cookies|gdpr|ccpa|privacy\s+preferences|privacy\s+choices|privacy\s+policy|consent|accept\s+all|reject\s+all|manage\s+preferences|cookie\s+settings|we\s+use\s+cookies)\b/i;
 
@@ -229,7 +231,20 @@
     "iframe[src*='fygonotabozyju']",
     "script[src*='fygonotabozyju']",
     "a[href*='fygonotabozyju']",
-    "img[src*='fygonotabozyju']"
+    "img[src*='fygonotabozyju']",
+    "iframe[src*='trafficstars']",
+    "iframe[src*='tsyndicate']",
+    "iframe[src*='strpst']",
+    "iframe[src*='rmhfrtnd']",
+    "iframe[src*='xhspot']",
+    "iframe[src*='xhamsterlive']",
+    "a[href*='xhamsterlive']",
+    ".player-ads-overlay",
+    ".xplayer-ads",
+    ".ts-native-spot",
+    ".underplayer-ad",
+    ".below-video-ad",
+    "[data-spot]"
   ].join(",\n") + ` {
     display: none !important;
     visibility: hidden !important;

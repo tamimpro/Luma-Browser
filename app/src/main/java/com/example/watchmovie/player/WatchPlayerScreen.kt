@@ -227,6 +227,7 @@ fun WatchPlayerScreen(
     val nextEpisodePair = remember(request.allSeasons, request.episode) {
         resolveAdjacentEpisode(request.allSeasons, request.episode, +1)
     }
+    val brightnessTracker = remember { com.example.core.BrightnessRestoreTracker() }
 
     val controller = remember(context) {
         WatchPlayerController(
@@ -274,6 +275,7 @@ fun WatchPlayerScreen(
 
     LaunchedEffect(uiState.isEnded, nextEpisodeCountdown) {
         if (uiState.isEnded && nextEpisodeCountdown == null) {
+            com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
             forcedLandscape = false
             orientationHost.releaseWatchMovieOrientation(
                 reason = "watch_video_ended",
@@ -327,6 +329,7 @@ fun WatchPlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
                     view.keepScreenOn = false
                     activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     orientationHost.releaseWatchMovieOrientation(
@@ -365,6 +368,7 @@ fun WatchPlayerScreen(
             if (view.viewTreeObserver.isAlive) {
                 view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             }
+            com.example.core.FullscreenBrightnessHelper.restoreImmediately(window, brightnessTracker)
             view.keepScreenOn = false
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             applyImmersiveFullscreen(
@@ -418,6 +422,7 @@ fun WatchPlayerScreen(
             activeSheet != PlayerSheet.NONE -> activeSheet = PlayerSheet.NONE
             controlsLocked -> controlsLocked = false
             else -> {
+                com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
                 orientationHost.onWatchPlayerActiveChanged(false)
                 onExit()
             }
@@ -510,11 +515,11 @@ fun WatchPlayerScreen(
                                 val next = (brightnessFraction + (-dragAmount / size.height.coerceAtLeast(1)) * 1.4f)
                                     .coerceIn(0.05f, 1f)
                                 brightnessFraction = next
-                                activity?.window?.let { win ->
-                                    val lp = win.attributes
-                                    lp.screenBrightness = next
-                                    win.attributes = lp
-                                }
+                                com.example.core.FullscreenBrightnessHelper.captureAndApply(
+                                    window = activity?.window,
+                                    tracker = brightnessTracker,
+                                    targetBrightness = next
+                                )
                                 gestureHud = "Brightness" to next
                             } else {
                                 val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -671,53 +676,135 @@ fun WatchPlayerScreen(
             }
         }
 
-        nextEpisodeCountdown?.let { secs ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = WatchColors.SurfaceElevated.copy(alpha = 0.94f),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(24.dp)
-                    .border(1.dp, WatchColors.Outline, RoundedCornerShape(16.dp))
-                    .testTag("watch_next_episode_countdown")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+        val showLast60NextBtn = shouldShowNextEpisodeButton(
+            positionMs = uiState.positionMs,
+            durationMs = uiState.durationMs,
+            hasNextEpisode = hasNextEpisode && nextEpisodePair != null,
+            isEnded = uiState.isEnded,
+            controlsLocked = controlsLocked
+        )
+        val nextBottomOffset = when {
+            controlsVisible && activeSkip != null -> 174.dp
+            controlsVisible -> 118.dp
+            activeSkip != null -> 88.dp
+            else -> 28.dp
+        }
+        val triggerNextEpisodeFromOverlay = {
+            nextEpisodeCountdown = null
+            activeSheet = PlayerSheet.NONE
+            val pair = nextEpisodePair
+            if (pair != null) {
+                onSelectEpisode(pair.first, pair.second)
+            } else {
+                onNextEpisode()
+            }
+        }
+
+        AnimatedVisibility(
+            visible = nextEpisodeCountdown != null || showLast60NextBtn,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .padding(end = 24.dp, bottom = nextBottomOffset)
+        ) {
+            val countdownSecs = nextEpisodeCountdown
+            if (countdownSecs != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = WatchColors.SurfaceElevated.copy(alpha = 0.95f),
+                    border = BorderStroke(1.dp, WatchColors.Outline),
+                    modifier = Modifier.testTag("watch_next_episode_countdown")
                 ) {
-                    Column {
-                        Text(
-                            text = nextEpisodePair?.second?.let { "Up next: ${it.codeLabel} in ${secs}s" }
-                                ?: "Next episode in ${secs}s",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = nextEpisodePair?.second?.title?.ifBlank { "Tap Play now or Cancel" }
-                                ?: "Tap Play now or Cancel",
-                            color = WatchColors.TextSecondary,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OutlinedButton(onClick = { nextEpisodeCountdown = null }) {
-                        Text("Cancel", color = Color.White)
-                    }
-                    Button(
-                        onClick = {
-                            nextEpisodeCountdown = null
-                            onNextEpisode()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = WatchColors.AccentRed,
-                            contentColor = Color.White
-                        )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Play now")
+                        Column(modifier = Modifier.widthIn(max = 190.dp)) {
+                            Text(
+                                text = nextEpisodePair?.second?.let { "Up next: ${it.codeLabel} in ${countdownSecs}s" }
+                                    ?: "Next episode in ${countdownSecs}s",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = nextEpisodePair?.second?.title?.ifBlank { "Tap Play now or Cancel" }
+                                    ?: "Tap Play now or Cancel",
+                                color = WatchColors.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { nextEpisodeCountdown = null },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Cancel", color = Color.White)
+                        }
+                        Button(
+                            onClick = triggerNextEpisodeFromOverlay,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Next Ep", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else if (nextEpisodePair != null) {
+                Surface(
+                    onClick = triggerNextEpisodeFromOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("watch_netflix_next_episode_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next Episode",
+                            tint = Color.Black,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.widthIn(max = 180.dp)) {
+                            Text(
+                                text = "Next Episode",
+                                color = Color.Black,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = buildString {
+                                    append(nextEpisodePair.second.codeLabel)
+                                    if (nextEpisodePair.second.title.isNotBlank()) {
+                                        append(" \u00B7 ")
+                                        append(nextEpisodePair.second.title)
+                                    }
+                                },
+                                color = Color.Black.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -766,7 +853,10 @@ fun WatchPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = onExit,
+                            onClick = {
+                                com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
+                                onExit()
+                            },
                             modifier = Modifier.testTag("watch_player_back_button")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
@@ -826,6 +916,7 @@ fun WatchPlayerScreen(
                         }
                         IconButton(
                             onClick = {
+                                com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
                                 orientationHost.releaseWatchMovieOrientation(
                                     reason = "user_pip_button",
                                     immediateDefault = true
@@ -1505,4 +1596,20 @@ private fun SheetSelectableRow(
             Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = WatchColors.AccentRed, modifier = Modifier.size(18.dp))
         }
     }
+}
+
+internal const val NEXT_EPISODE_WINDOW_MS = 60_000L
+
+internal fun shouldShowNextEpisodeButton(
+    positionMs: Long,
+    durationMs: Long,
+    hasNextEpisode: Boolean,
+    isEnded: Boolean,
+    controlsLocked: Boolean
+): Boolean {
+    if (!hasNextEpisode || controlsLocked) return false
+    if (isEnded) return true
+    if (durationMs <= 0L) return false
+    val remainingMs = durationMs - positionMs
+    return remainingMs in 0L..NEXT_EPISODE_WINDOW_MS
 }

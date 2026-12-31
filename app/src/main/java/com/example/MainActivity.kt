@@ -162,8 +162,10 @@ import com.example.ui.components.LumaOpeningAnimation
 import com.example.ui.components.MenuChromeButton
 import com.example.ui.components.StarlightPulseDot
 import com.example.ui.components.TabCountPillButton
+import com.example.core.FullscreenBrightnessHelper
+import com.example.ui.components.NativeReaderOverlay
+import com.example.ui.components.WebTranslatorBar
 import com.example.ui.components.rememberReducedMotion
-import com.example.ui.dialogs.AddonInstallPromptDialog
 import com.example.ui.dialogs.AppUpdateDialog
 import com.example.ui.dialogs.BlockedPopupsDialog
 import com.example.ui.dialogs.BrowserMenuSheet
@@ -181,7 +183,6 @@ import com.example.ui.dialogs.SitePermissionDialog
 import com.example.ui.dialogs.SiteShieldDialog
 import com.example.ui.dialogs.WebPromptDialog
 import com.example.ui.screens.AboutScreen
-import com.example.ui.screens.AddonsScreen
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.FtpBrowserScreen
@@ -248,6 +249,7 @@ class MainActivity : ComponentActivity() {
         override fun onWatchPlayerActiveChanged(active: Boolean) {
             watchPlayerActive = active
             if (!active) {
+                FullscreenBrightnessHelper.forceResetToSystemDefault(this@MainActivity)
                 val action = orientationController.releaseOwner(
                     owner = OrientationOwner.WATCH_MOVIE_FULLSCREEN,
                     reason = "watch_player_inactive",
@@ -474,6 +476,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isInPictureInPictureMode) {
+            FullscreenBrightnessHelper.forceResetToSystemDefault(this)
             applyOrientationAction(orientationController.forceReleaseToDefault("onStop_background"))
             viewModel.onAppBackgrounded(isChangingConfigurations)
         }
@@ -491,6 +494,7 @@ class MainActivity : ComponentActivity() {
                 Rational(16, 9)
             }
             SafeUtils.safeRun("PiP") {
+                FullscreenBrightnessHelper.forceResetToSystemDefault(this)
                 applyOrientationAction(orientationController.forceReleaseToDefault("pip_enter_browser"))
                 viewModel.onEnterPictureInPicture()
                 enterPictureInPictureMode(
@@ -500,6 +504,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         } else if (watchPlayerActive) {
+            FullscreenBrightnessHelper.forceResetToSystemDefault(this)
             applyOrientationAction(orientationController.forceReleaseToDefault("pip_leave_watch"))
         }
     }
@@ -999,8 +1004,15 @@ private fun LumaBrowserRoot(
     val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
     val siteSettings by viewModel.siteSettings.collectAsStateWithLifecycle()
     val audioCapabilities by viewModel.audioCapabilities.collectAsStateWithLifecycle()
-    val addons by viewModel.addons.collectAsStateWithLifecycle()
-    val pendingAddonInstall by viewModel.pendingAddonInstall.collectAsStateWithLifecycle()
+    val readerArticle by viewModel.readerArticle.collectAsStateWithLifecycle()
+    val readerPrefs by viewModel.readerPrefs.collectAsStateWithLifecycle()
+    val translatorState by viewModel.translatorState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(fullscreenState.isFullscreen, activePanel) {
+        if (!fullscreenState.isFullscreen && activePanel != ActivePanel.WatchMovie) {
+            FullscreenBrightnessHelper.forceResetToSystemDefault(context as? android.app.Activity)
+        }
+    }
 
     val contextMenuRequest by viewModel.contextMenuRequest.collectAsStateWithLifecycle()
     val webPrompt by viewModel.webPrompt.collectAsStateWithLifecycle()
@@ -1209,7 +1221,6 @@ private fun LumaBrowserRoot(
         showShortcutDialog = showShortcutDialog,
         hasWebPrompt = webPrompt != null,
         hasSitePermissionPrompt = sitePermission != null,
-        hasAddonInstallPrompt = pendingAddonInstall != null,
         showFindBar = showFindBar,
         isAddressBarEditing = addressBar.isEditing,
         hasOpenPanel = activePanel != ActivePanel.None,
@@ -1237,7 +1248,6 @@ private fun LumaBrowserRoot(
             BackPressAction.DISMISS_SHORTCUT_DIALOG -> showShortcutDialog = false
             BackPressAction.DISMISS_WEB_PROMPT -> viewModel.dismissWebPrompt()
             BackPressAction.DISMISS_SITE_PERMISSION -> viewModel.dismissSitePermission()
-            BackPressAction.DISMISS_ADDON_INSTALL -> GeckoEngineManager.dismissPendingInstall(false)
             BackPressAction.CLOSE_FIND_BAR,
             BackPressAction.DISMISS_ADDRESS_EDITING,
             BackPressAction.CLOSE_PANEL,
@@ -1448,6 +1458,26 @@ private fun LumaBrowserRoot(
                             onQueryChange = { viewModel.updateFindQuery(it) },
                             onNext = { forward -> viewModel.findNext(forward) },
                             onClose = { viewModel.closeFindBar() }
+                        )
+                    }
+
+                    if (translatorState.isVisible &&
+                        !showFindBar &&
+                        !fullscreenState.isFullscreen &&
+                        !isInPipMode &&
+                        activePanel == ActivePanel.None &&
+                        activeTab != null &&
+                        !activeTab.isHomepage
+                    ) {
+                        WebTranslatorBar(
+                            state = translatorState,
+                            onSelectLanguage = { lang -> viewModel.startPageTranslation(lang) },
+                            onToggleOriginal = { viewModel.toggleTranslationOriginal() },
+                            onRetry = { viewModel.retryTranslation() },
+                            onClose = { viewModel.closeTranslator(restoreDom = true) },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
                         )
                     }
 
@@ -2214,7 +2244,6 @@ private fun LumaBrowserRoot(
                             onClearData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                             onCheckForUpdates = { viewModel.openUpdateDialog() },
                             onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads()) },
-                            onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
                             installedWebAppsCount = installedWebApps.size,
                             onOpenInstalledWebApps = { showInstalledWebAppsDialog = true },
                             onOpenTips = { viewModel.setActivePanel(ActivePanel.Tips) },
@@ -2222,39 +2251,6 @@ private fun LumaBrowserRoot(
                             initialDeepLink = pendingSettingsDeepLink,
                             onConsumeDeepLink = { viewModel.consumeSettingsDeepLink() },
                             onBack = { viewModel.setActivePanel(ActivePanel.None) }
-                        )
-                    }
-                    ActivePanel.Addons -> {
-                        LaunchedEffect(Unit) {
-                            GeckoEngineManager.refreshExtensions()
-                        }
-                        AddonsScreen(
-                            addons = addons,
-                            onInstallUrl = { url ->
-                                GeckoEngineManager.installExtensionFromUrl(context, settings, url) { _, msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            },
-                            onInstallUblock = {
-                                GeckoEngineManager.installExtensionFromUrl(
-                                    context,
-                                    settings,
-                                    GeckoEngineManager.UBLOCK_ORIGIN_XPI_URL
-                                ) { _, msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            },
-                            onToggleAddon = { info, enable ->
-                                GeckoEngineManager.setExtensionEnabled(info, enable) { }
-                            },
-                            onUninstallAddon = { info ->
-                                GeckoEngineManager.uninstallExtension(info) { }
-                            },
-                            onOpenOptions = { optUrl ->
-                                viewModel.setActivePanel(ActivePanel.None)
-                                viewModel.openLinkInNewTab(optUrl, isPrivate = false, switchTo = true)
-                            },
-                            onBack = { viewModel.setActivePanel(ActivePanel.Settings) }
                         )
                     }
                     ActivePanel.QrScanner -> {
@@ -2452,7 +2448,6 @@ private fun LumaBrowserRoot(
             onOpenHistory = { viewModel.setActivePanel(ActivePanel.History) },
             onOpenDownloads = { viewModel.setActivePanel(ActivePanel.Downloads()) },
             onOpenOfflineLibrary = { viewModel.setActivePanel(ActivePanel.OfflineLibrary) },
-            onOpenAddons = { viewModel.setActivePanel(ActivePanel.Addons) },
             onOpenQr = { viewModel.setActivePanel(ActivePanel.QrScanner) },
             onFindInPage = { viewModel.openFindBar() },
             onToggleDesktopMode = { viewModel.toggleDesktopMode() },
@@ -2577,10 +2572,12 @@ private fun LumaBrowserRoot(
         SitePermissionDialog(request = req, onDismiss = { viewModel.dismissSitePermission() })
     }
 
-    pendingAddonInstall?.let { req ->
-        AddonInstallPromptDialog(
-            request = req,
-            onDecision = { allow -> GeckoEngineManager.dismissPendingInstall(allow) }
+    readerArticle?.let { article ->
+        NativeReaderOverlay(
+            article = article,
+            prefs = readerPrefs,
+            onUpdatePrefs = { viewModel.updateReaderPrefs(it) },
+            onClose = { viewModel.closeReaderMode() }
         )
     }
 

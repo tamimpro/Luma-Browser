@@ -69,6 +69,7 @@ data class MovieDomainCacheEntity(
 object WatchOfflineStatus {
     const val QUEUED = "QUEUED"
     const val DOWNLOADING = "DOWNLOADING"
+    const val WAITING_FOR_NETWORK = "WAITING_FOR_NETWORK"
     const val PAUSED = "PAUSED"
     const val COMPLETED = "COMPLETED"
     const val FAILED = "FAILED"

@@ -35,14 +35,14 @@ class Round43DarkWebTest {
 
     @Test
     fun versionAndUserAgentMatchRound43() {
-        assertEquals(48, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.45", BuildConfig.VERSION_NAME)
+        assertEquals(49, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.46", BuildConfig.VERSION_NAME)
         val gradle = projectFile("app/build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 48"))
-        assertTrue(gradle.contains("""versionName = "1.2.45""""))
+        assertTrue(gradle.contains("versionCode = 49"))
+        assertTrue(gradle.contains("""versionName = "1.2.46""""))
         assertTrue(gradle.contains("guardianproject.tor.android"))
         val flm = projectFile("app/src/main/java/com/example/data/FilterListManager.kt").readText()
-        assertTrue(flm.contains("LumaBrowser/1.2.45"))
+        assertTrue(flm.contains("LumaBrowser/1.2.46"))
     }
 
     @Test

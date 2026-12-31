@@ -76,7 +76,9 @@ const DEFAULT_AD_DOMAINS = [
   "adtng.com", "twinrdsrv.com", "twinrdsyte.com", "xlirdr.com", "strpst.com",
   "rmhfrtnd.com", "mnaspm.com", "bngpt.com", "bidgear.com",
   "agl002.online", "spix.agl002.online", "v-c.spix.agl002.online",
-  "fygonotabozyju.com", "cdn.fygonotabozyju.com"
+  "fygonotabozyju.com", "cdn.fygonotabozyju.com",
+  "xhspot.com", "xhping.com", "xhad.com", "ts-srv.com", "tsvideo.com", "tsimages.com",
+  "trafficstars.net", "xhamsterlive.com", "xhamsterlive.org", "xhamsterlive.net"
 ];
 
 const DEFAULT_PATH_MARKERS = [
@@ -112,6 +114,10 @@ const HTML_LOAD_HOST_RE = /(?:^|\.)(?:[0-9a-z-]+\.)*html-load\.[a-z]{2,}$/i;
 const DMSIK_HOST_RE = /(?:^|\.)dmsik\.[a-z]{2,}$/i;
 const AGL_AD_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*agl\d{2,4}\.(?:online|site|xyz|top|click|fun|live|shop|info|icu|pro)$/i;
 const FYGONOTABOZYJU_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*fygonotabozyju\.[a-z]{2,}$/i;
+const XHAMSTER_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*(?:xhamster[0-9a-z-]*|xhopen[0-9a-z-]*)\.[a-z]{2,}$/i;
+const XHAMSTER_CDN_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*xhcdn\.[a-z]{2,}$/i;
+const XHAMSTER_AD_HOST_RE = /(?:^|\.)(?:[a-z0-9-]+\.)*(?:xhspot|xhping|xhad|ts-srv|tsvideo|tsimages|xhamsterlive|trafficstars)\.[a-z]{2,}$/i;
+const XHAMSTER_AD_PATH_RE = /(\/a\/advert|\/adverts\/|\/api\/front\/ads|\/x-ads|\/x-spot|\/spots\/|\/ts_popunder|\/vast(?:\.xml|\.php|\/|$)|\/vmap(?:\.xml|\/|$)|\/preroll|\/midroll|\/popunder|\/clickunder|[?&](?:vast|vmap|ad_tag|ts_popunder)=)/i;
 const GO_SAFE_FIRST_PARTY_RE = /(?:^|\.)(?:google|youtube|microsoft|github|gitlab|apple|mozilla|cloudflare|amazon|paypal|stripe)\.[a-z]{2,}$/i;
 const GO_TRACKER_QUERY_RE = /(?:^|[?&])(?:userid|memberid|utm_source|utm_medium|utm_campaign|click_?id|subid|zoneid|aff_?id|creative_?id|campaign_?id)=/i;
 const ROTATING_CLICK_PATH_RE = /\/(?:do\d*|clk\d*|trk\d*|redir\d*)\/click(?:\?|\/|$)|\/click\?(?:[^#]*&)?c=[a-z0-9_%-]{6,}/i;
@@ -140,7 +146,8 @@ const DEFAULT_VIDEO_AD_DOMAINS = [
   "kantar.com", "dynata.com", "doubleverify.com", "integralads.com", "moatads.com",
   "adsafeprotected.com",
   "ad.vdo.ai", "hbopenbid.pubmatic.com",
-  "prebid.adnxs.com", "fastlane.rubiconproject.com"
+  "prebid.adnxs.com", "fastlane.rubiconproject.com",
+  "xhspot.com", "xhping.com", "xhad.com", "ts-srv.com", "trafficstars.com", "trafficstars.net"
 ];
 
 const YOUTUBE_ROOTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com"];
@@ -699,6 +706,45 @@ try {
             }
           }
 
+          // xHamster compatibility: protect legitimate xhcdn media/UI assets and first-party player scripts
+          // while strictly blocking in-video VAST/preroll/midroll, popunders, and ad/cam endpoints.
+          const onXhamsterPage = !!(pageHost && XHAMSTER_HOST_RE.test(pageHost));
+          if (onXhamsterPage) {
+            if (reqHost && XHAMSTER_AD_HOST_RE.test(reqHost)) {
+              if (nativePort) {
+                try {
+                  nativePort.postMessage({
+                    type: "ad_blocked",
+                    pageUrl: docUrl,
+                    blockedUrl: details.url,
+                    kind: "xhamster_ad_host"
+                  });
+                } catch (_) {}
+              }
+              return { cancel: true };
+            }
+            if (XHAMSTER_AD_PATH_RE.test(lowerUrl)) {
+              if (nativePort) {
+                try {
+                  nativePort.postMessage({
+                    type: "ad_blocked",
+                    pageUrl: docUrl,
+                    blockedUrl: details.url,
+                    kind: "xhamster_ad_path"
+                  });
+                } catch (_) {}
+              }
+              return { cancel: true };
+            }
+            if (reqHost && (XHAMSTER_CDN_HOST_RE.test(reqHost) || XHAMSTER_HOST_RE.test(reqHost))) {
+              if (!isBlockedVideoAdRequest(details.url, reqHost) &&
+                !hostMatchesSet(reqHost, adDomainSet) &&
+                !hostMatchesSet(reqHost, videoAdDomainSet)) {
+                return {};
+              }
+            }
+          }
+
           if (sameOrigin || (sameSite && isCompatType)) {
             let hitPath = VIDEO_AD_TAG_RE.test(details.url) || YOUTUBE_AD_PATH_RE.test(details.url) || ROTATING_CLICK_PATH_RE.test(lowerUrl);
             if (!hitPath) {
@@ -710,12 +756,16 @@ try {
             if (!hitPath) {
               for (let i = 0; i < pathMarkers.length; i++) {
                 if (lowerUrl.indexOf(pathMarkers[i]) !== -1) {
+                  // On xHamster first-party scripts, avoid false-positive blocking of generic loader/18plus strings.
+                  if (onXhamsterPage && (pathMarkers[i] === "/loader.min.js" || pathMarkers[i] === "/18plus" || pathMarkers[i] === "/invoke.js")) {
+                    continue;
+                  }
                   hitPath = true;
                   break;
                 }
               }
             }
-            const knownAdHit = reqHost && !hostMatchesSet(reqHost, filterExceptionDomainSet) && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, filterDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost) || FAPHOUSE_HOST_RE.test(reqHost) || HTML_LOAD_HOST_RE.test(reqHost) || DMSIK_HOST_RE.test(reqHost) || AGL_AD_HOST_RE.test(reqHost) || FYGONOTABOZYJU_HOST_RE.test(reqHost));
+            const knownAdHit = reqHost && !hostMatchesSet(reqHost, filterExceptionDomainSet) && (hostMatchesSet(reqHost, adDomainSet) || hostMatchesSet(reqHost, filterDomainSet) || hostMatchesSet(reqHost, videoAdDomainSet) || HOT_INDIA_HOST_RE.test(reqHost) || ROTATING_PXL_HOST_RE.test(reqHost) || FAPHOUSE_HOST_RE.test(reqHost) || HTML_LOAD_HOST_RE.test(reqHost) || DMSIK_HOST_RE.test(reqHost) || AGL_AD_HOST_RE.test(reqHost) || FYGONOTABOZYJU_HOST_RE.test(reqHost) || XHAMSTER_AD_HOST_RE.test(reqHost));
             if (!hitPath && !knownAdHit) return {};
           }
 
@@ -797,6 +847,20 @@ try {
       applyPrivacyConfig(msg);
     } else if (msg.action === "toggle_reader") {
       sendToActiveTabs({ action: "toggle_reader" });
+    } else if (msg.action === "extract_translate_nodes") {
+      sendToActiveTabs({
+        action: "extract_translate_nodes",
+        requestId: msg.requestId || 0,
+        reset: !!msg.reset
+      });
+    } else if (msg.action === "apply_translated_nodes") {
+      sendToActiveTabs({
+        action: "apply_translated_nodes",
+        requestId: msg.requestId || 0,
+        items: Array.isArray(msg.items) ? msg.items : []
+      });
+    } else if (msg.action === "restore_original_nodes") {
+      sendToActiveTabs({ action: "restore_original_nodes" });
     } else if (msg.action === "video_command") {
       sendToActiveTabs({
         action: "video_command",
@@ -864,7 +928,9 @@ try {
         msg.type === "ytm_save_offline_request" ||
         msg.type === "dark_mode_status" ||
         msg.type === "pwa_manifest_detected" ||
-        msg.type === "video_buffer_state"
+        msg.type === "video_buffer_state" ||
+        msg.type === "reader_article_extracted" ||
+        msg.type === "translate_nodes_batch"
       ) {
         if (nativePort) nativePort.postMessage(msg);
         return false;

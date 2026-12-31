@@ -180,7 +180,6 @@ class Round13ExitProtectionTest {
         assertEquals(BackPressAction.DISMISS_SHORTCUT_DIALOG, ExitProtectionPolicy.resolveBackAction(baseHome.copy(showShortcutDialog = true)))
         assertEquals(BackPressAction.DISMISS_WEB_PROMPT, ExitProtectionPolicy.resolveBackAction(baseHome.copy(hasWebPrompt = true)))
         assertEquals(BackPressAction.DISMISS_SITE_PERMISSION, ExitProtectionPolicy.resolveBackAction(baseHome.copy(hasSitePermissionPrompt = true)))
-        assertEquals(BackPressAction.DISMISS_ADDON_INSTALL, ExitProtectionPolicy.resolveBackAction(baseHome.copy(hasAddonInstallPrompt = true)))
 
         // In-page editing & secondary panels (e.g., Downloads, Settings, History, Bookmarks)
         assertEquals(BackPressAction.CLOSE_FIND_BAR, ExitProtectionPolicy.resolveBackAction(baseHome.copy(showFindBar = true)))

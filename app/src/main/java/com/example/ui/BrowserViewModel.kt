@@ -80,7 +80,10 @@ import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionType
 import com.example.data.SiteSettingsEntity
 import com.example.data.UrlSuggestion
-import com.example.engine.AddonInfo
+import com.example.core.ReaderAppearancePrefs
+import com.example.core.ReaderArticle
+import com.example.core.WebPageTranslator
+import com.example.core.WebTranslatorState
 import com.example.engine.AndroidPermRequest
 import com.example.engine.ContextMenuRequest
 import com.example.engine.DownloadLiveMetrics
@@ -96,7 +99,6 @@ import com.example.engine.FtpEntry
 import com.example.engine.FtpErrorKind
 import com.example.engine.FtpListOutcome
 import com.example.engine.GeckoEngineManager
-import com.example.engine.PendingAddonInstall
 import com.example.engine.SessionHostCallbacks
 import com.example.engine.SitePermissionRequest
 import com.example.engine.TabSessionManager
@@ -142,7 +144,6 @@ sealed interface ActivePanel {
     data object History : ActivePanel
     data class Downloads(val focusDownloadId: Long? = null) : ActivePanel
     data object Settings : ActivePanel
-    data object Addons : ActivePanel
     data object QrScanner : ActivePanel
     data object About : ActivePanel
     data object Tips : ActivePanel
@@ -195,8 +196,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val engineStatus: StateFlow<EngineStatus> = GeckoEngineManager.engineStatus
-    val addons: StateFlow<List<AddonInfo>> = GeckoEngineManager.addons
-    val pendingAddonInstall: StateFlow<PendingAddonInstall?> = GeckoEngineManager.pendingInstall
+
+    private val _readerArticle = MutableStateFlow<ReaderArticle?>(null)
+    val readerArticle: StateFlow<ReaderArticle?> = _readerArticle.asStateFlow()
+
+    private val _readerPrefs = MutableStateFlow(ReaderAppearancePrefs())
+    val readerPrefs: StateFlow<ReaderAppearancePrefs> = _readerPrefs.asStateFlow()
+
+    private val _translatorState = MutableStateFlow(WebTranslatorState())
+    val translatorState: StateFlow<WebTranslatorState> = _translatorState.asStateFlow()
+    private var translateRequestCounter: Int = 0
+    private var translateJob: Job? = null
 
     private val _clusterState = MutableStateFlow(
         TabClusterState(
@@ -375,6 +385,70 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (targetTab != null) {
                     val dedupeKey = "ext:$kind:${blockedUrl.ifBlank { pageUrl }}"
                     onTrackerOrAdBlocked(targetTab.id, dedupeKey)
+                }
+            }
+        }
+        GeckoEngineManager.setOnReaderArticleExtractedListener { ok, reason, article ->
+            viewModelScope.launch {
+                if (ok && article != null) {
+                    _readerArticle.value = article
+                } else {
+                    showToast(reason.ifBlank { "No readable article found on this page." })
+                }
+            }
+        }
+        GeckoEngineManager.setOnTranslateNodesBatchListener { requestId, _, batchIndex, batchCount, totalNodes, nodes, isLast ->
+            if (requestId != _translatorState.value.requestId || !_translatorState.value.isVisible) {
+                return@setOnTranslateNodesBatchListener
+            }
+            if (totalNodes == 0 || nodes.isEmpty()) {
+                if (isLast) {
+                    viewModelScope.launch {
+                        if (requestId == _translatorState.value.requestId) {
+                            _translatorState.value = _translatorState.value.copy(
+                                isTranslating = false,
+                                isShowingTranslated = batchIndex > 0,
+                                progressFraction = 1f,
+                                errorMessage = if (totalNodes == 0) "No translatable text found on this page." else null
+                            )
+                        }
+                    }
+                }
+                return@setOnTranslateNodesBatchListener
+            }
+            val targetLang = _translatorState.value.targetLangCode
+            val previousJob = translateJob
+            translateJob = viewModelScope.launch {
+                previousJob?.join()
+                val curCheck = _translatorState.value
+                if (requestId != curCheck.requestId || !curCheck.isVisible || !curCheck.isTranslating) {
+                    return@launch
+                }
+                val result = WebPageTranslator.translateBatch(
+                    nodes = nodes,
+                    targetLang = targetLang,
+                    sourceLang = "auto"
+                )
+                if (requestId != _translatorState.value.requestId || !_translatorState.value.isVisible) {
+                    return@launch
+                }
+                result.onSuccess { batch ->
+                    GeckoEngineManager.sendApplyTranslatedNodes(requestId, batch.items)
+                    val cur = _translatorState.value
+                    val progress = ((batchIndex + 1).toFloat() / batchCount.coerceAtLeast(1).toFloat())
+                        .coerceIn(0f, 1f)
+                    _translatorState.value = cur.copy(
+                        isTranslating = !isLast,
+                        isShowingTranslated = true,
+                        detectedSourceLangCode = batch.detectedSourceLang.ifBlank { cur.detectedSourceLangCode },
+                        progressFraction = progress,
+                        errorMessage = null
+                    )
+                }.onFailure { err ->
+                    _translatorState.value = _translatorState.value.copy(
+                        isTranslating = false,
+                        errorMessage = err.message?.take(80) ?: "Translation failed. Check your connection."
+                    )
                 }
             }
         }
@@ -1695,7 +1769,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         when (_activePanel.value) {
             ActivePanel.None -> Unit
-            ActivePanel.Addons, ActivePanel.About, ActivePanel.Tips -> {
+            ActivePanel.About, ActivePanel.Tips -> {
                 _activePanel.value = ActivePanel.Settings
                 return true
             }
@@ -1782,10 +1856,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleReaderMode() {
+        if (_readerArticle.value != null) {
+            _readerArticle.value = null
+            return
+        }
+        val tab = activeTab()
+        if (tab == null || tab.isHomepage || tab.isFtpPage) {
+            showToast("Open a web page first to use Reader Mode.")
+            return
+        }
         val triggered = GeckoEngineManager.triggerReaderModeOnActiveSession()
         if (!triggered) {
-            showToast("Open a web page first to use Reader Mode.")
+            showToast("Reader Mode is not ready yet. Please wait for the page to load.")
         }
+    }
+
+    fun updateReaderPrefs(prefs: ReaderAppearancePrefs) {
+        _readerPrefs.value = prefs.copy(fontSizeSp = prefs.fontSizeSp.coerceIn(14f, 26f))
+    }
+
+    fun closeReaderMode() {
+        _readerArticle.value = null
     }
 
     fun openFindBar() {
@@ -1816,9 +1907,69 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun translateCurrentPage() {
+        startPageTranslation(_translatorState.value.targetLangCode.ifBlank { "en" })
+    }
+
+    fun startPageTranslation(targetLang: String = _translatorState.value.targetLangCode.ifBlank { "en" }) {
         val tab = activeTab() ?: return
-        if (tab.isHomepage) return
-        openUrlInActiveTab(UrlUtils.buildTranslateUrl(tab.url))
+        if (tab.isHomepage || tab.isFtpPage) {
+            showToast("Open a web page first to translate it.")
+            return
+        }
+        translateJob?.cancel()
+        val prevState = _translatorState.value
+        val needsReset = prevState.isShowingTranslated && prevState.targetLangCode != targetLang
+        val nextReqId = ++translateRequestCounter
+        _translatorState.value = WebTranslatorState(
+            isVisible = true,
+            isTranslating = true,
+            isShowingTranslated = false,
+            targetLangCode = targetLang,
+            detectedSourceLangCode = if (needsReset) prevState.detectedSourceLangCode else "",
+            progressFraction = 0.08f,
+            errorMessage = null,
+            requestId = nextReqId
+        )
+        val sent = GeckoEngineManager.sendExtractTranslateNodes(nextReqId, reset = needsReset)
+        if (!sent) {
+            _translatorState.value = _translatorState.value.copy(
+                isTranslating = false,
+                errorMessage = "Page translator is not ready yet. Tap Retry."
+            )
+        }
+    }
+
+    fun toggleTranslationOriginal() {
+        val cur = _translatorState.value
+        if (!cur.isVisible) return
+        if (cur.isShowingTranslated) {
+            translateJob?.cancel()
+            GeckoEngineManager.sendRestoreOriginalNodes()
+            _translatorState.value = cur.copy(
+                isTranslating = false,
+                isShowingTranslated = false,
+                errorMessage = null
+            )
+        } else {
+            startPageTranslation(cur.targetLangCode)
+        }
+    }
+
+    fun retryTranslation() {
+        val target = _translatorState.value.targetLangCode.ifBlank { "en" }
+        startPageTranslation(target)
+    }
+
+    fun closeTranslator(restoreDom: Boolean = true) {
+        translateJob?.cancel()
+        translateJob = null
+        translateRequestCounter++
+        if (restoreDom && _translatorState.value.isShowingTranslated) {
+            GeckoEngineManager.sendRestoreOriginalNodes()
+        }
+        _translatorState.value = WebTranslatorState(
+            targetLangCode = _translatorState.value.targetLangCode.ifBlank { "en" }
+        )
     }
 
     fun copyToClipboard(text: String, label: String = "Link") {
@@ -3102,6 +3253,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
             if (wasTab == null || wasTab.url != url) {
                 resetAddressBarScroll()
+                if (_translatorState.value.isVisible) {
+                    closeTranslator(restoreDom = false)
+                }
+                if (_readerArticle.value != null) {
+                    _readerArticle.value = null
+                }
             }
         }
         persistNormalTabs()
