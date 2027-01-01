@@ -81,10 +81,10 @@ class WatchMovieMirrorFailoverTest {
 
     @Test
     fun mirrorConstantsMatchRequestedServers() {
-        assertEquals("https://3m3uch.movielinkbd.cx/", MovieLinkBdDomainResolver.PRIMARY_MIRROR_URL)
+        assertEquals("https://swr3u5.movielinkbd.cx/", MovieLinkBdDomainResolver.PRIMARY_MIRROR_URL)
         assertEquals("https://movielinkbd.tv/", MovieLinkBdDomainResolver.SECONDARY_MIRROR_URL)
         assertEquals(
-            listOf("https://3m3uch.movielinkbd.cx/", "https://movielinkbd.tv/"),
+            listOf("https://swr3u5.movielinkbd.cx/", "https://movielinkbd.tv/"),
             MovieLinkBdDomainResolver.DEFAULT_MIRROR_URLS
         )
         assertEquals(MovieLinkBdDomainResolver.PRIMARY_MIRROR_URL, MovieLinkBdDomainResolver.KNOWN_ACTIVE_FALLBACK_URL)
@@ -215,12 +215,12 @@ class WatchMovieMirrorFailoverTest {
         )
 
         // First detail fetch on primary fails and seamlessly rewrites to secondary (exact path & query).
-        val firstResult = source.fetchHtmlWithMirrorFailover("https://3m3uch.movielinkbd.cx/movie/abc?lang=bn")
+        val firstResult = source.fetchHtmlWithMirrorFailover("https://swr3u5.movielinkbd.cx/movie/abc?lang=bn")
         assertNotNull(firstResult)
         assertEquals("https://movielinkbd.tv/movie/abc?lang=bn", firstResult!!.first)
         assertEquals(
             listOf(
-                "https://3m3uch.movielinkbd.cx/movie/abc?lang=bn",
+                "https://swr3u5.movielinkbd.cx/movie/abc?lang=bn",
                 "https://movielinkbd.tv/movie/abc?lang=bn"
             ),
             calls
@@ -234,7 +234,7 @@ class WatchMovieMirrorFailoverTest {
         // While primary is in cooldown, next request skips primary completely and goes straight to secondary.
         calls.clear()
         now.addAndGet(5_000L)
-        val secondResult = source.fetchHtmlWithMirrorFailover("https://3m3uch.movielinkbd.cx/movie/xyz")
+        val secondResult = source.fetchHtmlWithMirrorFailover("https://swr3u5.movielinkbd.cx/movie/xyz")
         assertNotNull(secondResult)
         assertEquals("https://movielinkbd.tv/movie/xyz", secondResult!!.first)
         assertEquals(listOf("https://movielinkbd.tv/movie/xyz"), calls)
@@ -243,10 +243,10 @@ class WatchMovieMirrorFailoverTest {
         calls.clear()
         primaryUp = true
         now.addAndGet(MovieLinkBdSource.MIRROR_COOLDOWN_MS + 1_000L)
-        val recoveredResult = source.fetchHtmlWithMirrorFailover("https://3m3uch.movielinkbd.cx/movie/xyz")
+        val recoveredResult = source.fetchHtmlWithMirrorFailover("https://swr3u5.movielinkbd.cx/movie/xyz")
         assertNotNull(recoveredResult)
-        assertEquals("https://3m3uch.movielinkbd.cx/movie/xyz", recoveredResult!!.first)
-        assertEquals(listOf("https://3m3uch.movielinkbd.cx/movie/xyz"), calls)
+        assertEquals("https://swr3u5.movielinkbd.cx/movie/xyz", recoveredResult!!.first)
+        assertEquals(listOf("https://swr3u5.movielinkbd.cx/movie/xyz"), calls)
 
         // Third-party URLs are never rewritten to MovieLinkBD mirrors.
         assertEquals(

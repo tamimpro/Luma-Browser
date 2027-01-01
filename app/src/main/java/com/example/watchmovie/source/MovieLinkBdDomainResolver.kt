@@ -392,10 +392,35 @@ class MovieLinkBdDomainResolver(
     companion object {
         const val SOURCE_KEY = "movielinkbd"
         const val CANONICAL_ENTRY_URL = "https://movielinkbd.com/"
-        const val PRIMARY_MIRROR_URL = "https://3m3uch.movielinkbd.cx/"
+        const val PRIMARY_MIRROR_URL = "https://swr3u5.movielinkbd.cx/"
         const val SECONDARY_MIRROR_URL = "https://movielinkbd.tv/"
         val DEFAULT_MIRROR_URLS: List<String> = listOf(PRIMARY_MIRROR_URL, SECONDARY_MIRROR_URL)
         const val KNOWN_ACTIVE_FALLBACK_URL = PRIMARY_MIRROR_URL
+
+        /**
+         * Recognizes current and legacy MovieLinkBD mirror domains so saved items
+         * from earlier app versions transparently rewrite and fail over to active mirrors.
+         */
+        fun isMovieLinkMirrorHost(hostOrUrl: String): Boolean {
+            val extracted = SafeUrlValidator.extractHost(hostOrUrl)
+                .ifBlank { hostOrUrl.trim().lowercase(Locale.US) }
+                .trimEnd('.')
+            if (extracted.isBlank()) return false
+            return MIRROR_DOMAIN_SUFFIXES.any { suffix ->
+                extracted == suffix || extracted.endsWith(".$suffix")
+            }
+        }
+
+        private val MIRROR_DOMAIN_SUFFIXES = listOf(
+            "movielinkbd.cx",
+            "movielinkbd.tv",
+            "movielinkbd.com",
+            "movielinkbd.net",
+            "movielinkbd.org",
+            "movielinkbd.live",
+            "movielinkbd.pro",
+            "movielinkbd.top"
+        )
         private const val MAX_REDIRECT_HOPS = 6
         private const val CONNECT_TIMEOUT_MS = 7_000
         private const val READ_TIMEOUT_MS = 10_000

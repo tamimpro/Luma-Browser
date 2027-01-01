@@ -2,6 +2,7 @@ package com.example.watchmovie.player
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.os.Build
@@ -186,6 +187,20 @@ private fun applyImmersiveFullscreen(
     }
 }
 
+private fun applyHdrWindowColorMode(window: Window?, view: View, enabled: Boolean, restoreColorMode: Int? = null) {
+    if (window == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    runCatching {
+        if (enabled) {
+            val isHdrDisplay = view.display?.isHdr == true
+            if (isHdrDisplay && window.colorMode != ActivityInfo.COLOR_MODE_HDR) {
+                window.colorMode = ActivityInfo.COLOR_MODE_HDR
+            }
+        } else if (restoreColorMode != null && window.colorMode != restoreColorMode) {
+            window.colorMode = restoreColorMode
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun WatchPlayerScreen(
@@ -311,6 +326,12 @@ fun WatchPlayerScreen(
         } else {
             null
         }
+        val previousColorMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window?.colorMode
+        } else {
+            null
+        }
+        applyHdrWindowColorMode(window, view, enabled = true)
         if (!orientationHost.isInPipModeNow()) {
             applyImmersiveFullscreen(window, view, enabled = true)
         }
@@ -322,6 +343,7 @@ fun WatchPlayerScreen(
         val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             if (hasFocus && !orientationHost.isInPipModeNow()) {
                 applyImmersiveFullscreen(window, view, enabled = true)
+                applyHdrWindowColorMode(window, view, enabled = true)
             }
         }
         view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
@@ -330,6 +352,7 @@ fun WatchPlayerScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     com.example.core.FullscreenBrightnessHelper.restoreImmediately(activity?.window, brightnessTracker)
+                    applyHdrWindowColorMode(window, view, enabled = false, restoreColorMode = previousColorMode)
                     view.keepScreenOn = false
                     activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     orientationHost.releaseWatchMovieOrientation(
@@ -345,6 +368,7 @@ fun WatchPlayerScreen(
                     } else {
                         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     }
+                    applyHdrWindowColorMode(window, view, enabled = true)
                     if (!orientationHost.isInPipModeNow()) {
                         applyImmersiveFullscreen(window, view, enabled = true)
                     }
@@ -369,6 +393,7 @@ fun WatchPlayerScreen(
                 view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             }
             com.example.core.FullscreenBrightnessHelper.restoreImmediately(window, brightnessTracker)
+            applyHdrWindowColorMode(window, view, enabled = false, restoreColorMode = previousColorMode)
             view.keepScreenOn = false
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             applyImmersiveFullscreen(
@@ -1097,9 +1122,15 @@ fun WatchPlayerScreen(
                                     onClick = { activeSheet = PlayerSheet.SPEED },
                                     testTag = "watch_player_speed_button"
                                 )
+                                val qualityChipLabel = when {
+                                    uiState.selectedQualityHeight > 0 && uiState.activeVideoLabel.isNotBlank() -> uiState.activeVideoLabel
+                                    uiState.selectedQualityHeight > 0 -> "${uiState.selectedQualityHeight}p"
+                                    uiState.isHdrActive && uiState.activeVideoLabel.isNotBlank() -> uiState.activeVideoLabel
+                                    else -> "Original"
+                                }
                                 PlayerActionChip(
                                     icon = Icons.Rounded.HighQuality,
-                                    label = if (uiState.selectedQualityHeight > 0) "${uiState.selectedQualityHeight}p" else "Auto",
+                                    label = qualityChipLabel,
                                     onClick = { activeSheet = PlayerSheet.QUALITY },
                                     testTag = "watch_player_quality_button"
                                 )
@@ -1176,11 +1207,15 @@ fun WatchPlayerScreen(
                         when (activeSheet) {
                             PlayerSheet.QUALITY -> {
                                 SheetSelectableRow(
-                                    title = "Auto (Adaptive)",
-                                    subtitle = "Matches your connection speed",
-                                    selected = uiState.selectedQualityHeight == 0,
+                                    title = "Original / Best (Auto)",
+                                    subtitle = if (uiState.isHdrActive && uiState.activeVideoLabel.isNotBlank()) {
+                                        "Playing ${uiState.activeVideoLabel} with HDR"
+                                    } else {
+                                        "Highest available resolution, bitrate, and HDR"
+                                    },
+                                    selected = uiState.selectedQualityHeight == 0 && uiState.selectedQualityKey.isBlank(),
                                     onClick = {
-                                        controller.selectVideoQuality(0)
+                                        controller.selectVideoQualityOption(null)
                                         onUpdateQualityHeight(0)
                                         activeSheet = PlayerSheet.NONE
                                     }
@@ -1194,12 +1229,17 @@ fun WatchPlayerScreen(
                                     )
                                 } else {
                                     uiState.videoQualities.forEach { q ->
+                                        val isRowSelected = if (uiState.selectedQualityKey.isNotBlank()) {
+                                            uiState.selectedQualityKey == q.optionKey
+                                        } else {
+                                            uiState.selectedQualityHeight == q.heightPx && q.isSelected
+                                        }
                                         SheetSelectableRow(
                                             title = q.label,
                                             subtitle = q.detail,
-                                            selected = uiState.selectedQualityHeight == q.heightPx,
+                                            selected = isRowSelected,
                                             onClick = {
-                                                controller.selectVideoQuality(q.heightPx)
+                                                controller.selectVideoQualityOption(q)
                                                 onUpdateQualityHeight(q.heightPx)
                                                 activeSheet = PlayerSheet.NONE
                                             }

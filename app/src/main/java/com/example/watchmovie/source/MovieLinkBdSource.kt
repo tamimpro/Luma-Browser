@@ -51,6 +51,11 @@ class MovieLinkBdSource(
 
     private val mirrorFailedAtMs = ConcurrentHashMap<String, Long>()
     private val mirrorLatencyMs = ConcurrentHashMap<String, Long>()
+    private val detailCache = object : LinkedHashMap<String, Pair<Long, WatchMediaDetail>>(MAX_DETAIL_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, WatchMediaDetail>>?): Boolean {
+            return size > MAX_DETAIL_CACHE_ENTRIES
+        }
+    }
 
     private val normalizedMirrorOrigins: List<String> by lazy {
         mirrorUrls.mapNotNull { SafeUrlValidator.extractOrigin(it) }.distinctBy { it.lowercase(Locale.US) }
@@ -251,6 +256,12 @@ class MovieLinkBdSource(
 
     override suspend fun fetchDetail(item: WatchMediaItem): Result<WatchMediaDetail> =
         withContext(Dispatchers.IO) {
+            val nowMs = clockMs()
+            val cachedEntry = synchronized(detailCache) { detailCache[item.id] }
+            if (cachedEntry != null && (nowMs - cachedEntry.first) in 0L until DETAIL_CACHE_TTL_MS) {
+                return@withContext Result.success(cachedEntry.second)
+            }
+
             val targetUrl = item.detailUrl
             if (!SafeUrlValidator.isSafeHttpsUrl(targetUrl)) {
                 return@withContext Result.failure(WatchSourceException("Title details are unavailable.", lastResolution))
@@ -266,6 +277,11 @@ class MovieLinkBdSource(
                 return@withContext Result.failure(WatchSourceException("Could not parse details for this title.", lastResolution))
             }
 
+            val treatAsSeriesHint = item.mediaType == WatchMediaType.SERIES ||
+                detail.item.mediaType == WatchMediaType.SERIES ||
+                effectiveDetailUrl.contains("/series/", ignoreCase = true) ||
+                detail.seasons.isNotEmpty()
+
             // Fetch embedded player frame (/p/<token>) to extract direct HLS + MP4 fallback streams
             // and full episode lists (window.__PD2).
             val enrichedDetail = try {
@@ -274,11 +290,15 @@ class MovieLinkBdSource(
                     val playerPair = fetchPlayerHtmlSafe(playerIframeUrl, referer = effectiveDetailUrl)
                     if (playerPair != null) {
                         val (effectivePlayerUrl, playerHtml) = playerPair
-                        val pd2 = Pd2PayloadParser.parseFromHtml(playerHtml, effectivePlayerUrl)
+                        val pd2 = Pd2PayloadParser.parseFromHtml(
+                            html = playerHtml,
+                            playerUrl = effectivePlayerUrl,
+                            treatAsSeriesHint = treatAsSeriesHint
+                        )
                         if (pd2 != null && !pd2.notReady) {
                             val totalPd2Episodes = pd2.seasons.sumOf { it.episodes.size }
                             when {
-                                pd2.isSeries && totalPd2Episodes > 1 -> {
+                                totalPd2Episodes >= 1 && (pd2.isSeries || treatAsSeriesHint) -> {
                                     val mergedSubs = (pd2.subtitles + detail.subtitles).distinctBy { it.url }
                                     val firstEpStreams = pd2.seasons.first().episodes.firstOrNull()?.streams.orEmpty()
                                     val mergedStreams = (firstEpStreams + detail.streams).distinctBy { it.url }
@@ -294,7 +314,7 @@ class MovieLinkBdSource(
                                     val mergedStreams = (pd2.movieStreams + detail.streams).distinctBy { it.url }
                                     detail.copy(
                                         item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
-                                        seasons = emptyList(),
+                                        seasons = detail.seasons,
                                         streams = mergedStreams,
                                         subtitles = mergedSubs
                                     )
@@ -305,7 +325,7 @@ class MovieLinkBdSource(
                                     val mergedStreams = (onlyEp.streams + detail.streams).distinctBy { it.url }
                                     detail.copy(
                                         item = detail.item.copy(mediaType = WatchMediaType.MOVIE),
-                                        seasons = emptyList(),
+                                        seasons = detail.seasons,
                                         streams = mergedStreams,
                                         subtitles = mergedSubs
                                     )
@@ -326,7 +346,15 @@ class MovieLinkBdSource(
             } catch (_: Throwable) {
                 detail
             }
-            Result.success(enrichedDetail)
+
+            // Preserve the caller's original item ID so My List / History / Continue Watching keys never drift.
+            val stableDetail = enrichedDetail.copy(
+                item = enrichedDetail.item.copy(id = item.id)
+            )
+            synchronized(detailCache) {
+                detailCache[item.id] = clockMs() to stableDetail
+            }
+            Result.success(stableDetail)
         }
 
     override suspend fun resolvePlayableStream(
@@ -431,7 +459,8 @@ class MovieLinkBdSource(
         val key = normalizeOriginKey(origin)
         if (normalizedMirrorOrigins.any { normalizeOriginKey(it) == key }) return true
         val resolvedOrigin = (lastResolution as? DomainResolutionStatus.Resolved)?.baseUrl
-        return resolvedOrigin != null && normalizeOriginKey(resolvedOrigin) == key
+        if (resolvedOrigin != null && normalizeOriginKey(resolvedOrigin) == key) return true
+        return MovieLinkBdDomainResolver.isMovieLinkMirrorHost(origin)
     }
 
     internal fun rewriteUrlToMirror(url: String, mirrorOrigin: String): String? {
@@ -515,6 +544,30 @@ class MovieLinkBdSource(
     }
 
     private fun fetchPlayerHtmlSafe(url: String, referer: String?): Pair<String, String>? {
+        val candidates = buildFailoverUrlsFor(url)
+        val refererOrigin = referer?.let { SafeUrlValidator.extractOrigin(it) }
+        for (candidate in candidates) {
+            val candidateOrigin = SafeUrlValidator.extractOrigin(candidate)
+            val candidateReferer = when {
+                referer.isNullOrBlank() -> candidateOrigin
+                candidateOrigin != null && refererOrigin != null &&
+                    !candidateOrigin.equals(refererOrigin, ignoreCase = true) -> {
+                    rewriteUrlToMirror(referer, candidateOrigin) ?: candidateOrigin
+                }
+                else -> referer
+            }
+            val result = fetchSinglePlayerHtml(candidate, candidateReferer)
+            if (result != null) {
+                return result
+            }
+            if (candidateOrigin != null && isKnownMirrorOrigin(candidateOrigin)) {
+                markMirrorFailed(candidateOrigin)
+            }
+        }
+        return null
+    }
+
+    private fun fetchSinglePlayerHtml(url: String, referer: String?): Pair<String, String>? {
         var currentUrl = url
         var currentReferer = referer
         val visited = mutableSetOf<String>()
@@ -546,6 +599,8 @@ class MovieLinkBdSource(
 
     companion object {
         private const val CATALOG_TTL_MS = 5 * 60 * 1000L
+        private const val DETAIL_CACHE_TTL_MS = 2 * 60 * 1000L
+        private const val MAX_DETAIL_CACHE_ENTRIES = 40
         private const val MAX_FETCH_REDIRECTS = 5
         internal const val MIRROR_COOLDOWN_MS = 90_000L
     }

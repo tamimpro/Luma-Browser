@@ -111,6 +111,10 @@ object MediaPlaybackBridge {
     var pendingForegroundStart: Boolean = false
     @Volatile
     var userExplicitlyStopped: Boolean = false
+    @Volatile
+    var userExplicitlyPaused: Boolean = false
+    @Volatile
+    var bgAdvanceEpoch: Long = 0L
 
     private val bridgeMainHandler = Handler(Looper.getMainLooper())
     private val clearTransitionRunnable = Runnable { isTransitioningTrack = false }
@@ -126,7 +130,7 @@ object MediaPlaybackBridge {
     fun beginTrackTransition(durationMs: Long = 2_000L) {
         isTransitioningTrack = true
         bridgeMainHandler.removeCallbacks(clearTransitionRunnable)
-        bridgeMainHandler.postDelayed(clearTransitionRunnable, durationMs.coerceIn(400L, 5_000L))
+        bridgeMainHandler.postDelayed(clearTransitionRunnable, durationMs.coerceIn(400L, 8_000L))
     }
 
     fun clearTrackTransition() {
@@ -196,10 +200,18 @@ object MediaPlaybackBridge {
     }
 
     fun startOrUpdateService(context: Context, info: ActiveMediaInfo) {
+        val prev = _mediaInfo.value
         val clean = sanitize(info)
         _mediaInfo.value = clean
+        val startedNewTrack = (clean.title.isNotBlank() && clean.title != prev.title) ||
+            (clean.artist.isNotBlank() && clean.artist != prev.artist) ||
+            (clean.isPlaying && !prev.isPlaying)
+        if (startedNewTrack) {
+            bgAdvanceEpoch++
+        }
         if (clean.isPlaying) {
             userExplicitlyStopped = false
+            userExplicitlyPaused = false
         }
         if (clean.isActive) {
             val now = System.currentTimeMillis()
@@ -273,6 +285,8 @@ object MediaPlaybackBridge {
         val wasPendingFgs = pendingForegroundStart
         val wasRunning = isServiceRunning
         userExplicitlyStopped = true
+        userExplicitlyPaused = true
+        bgAdvanceEpoch++
         _mediaInfo.value = ActiveMediaInfo()
         MediaPlaybackService.clearCheckpoint(context)
         if (wasPendingFgs) {
@@ -591,6 +605,7 @@ class MediaPlaybackService : Service() {
                 setCallback(object : MediaSession.Callback() {
                     override fun onPlay() {
                         userExplicitlyPaused = false
+                        MediaPlaybackBridge.userExplicitlyPaused = false
                         MediaPlaybackBridge.userExplicitlyStopped = false
                         requestAudioFocus()
                         syncWakeLock(MediaPlaybackBridge.mediaInfo.value.copy(isPlaying = true, isActive = true))
@@ -599,19 +614,25 @@ class MediaPlaybackService : Service() {
 
                     override fun onPause() {
                         userExplicitlyPaused = true
+                        MediaPlaybackBridge.userExplicitlyPaused = true
+                        MediaPlaybackBridge.bgAdvanceEpoch++
                         releaseWakeLock()
                         SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
                     }
 
                     override fun onSkipToNext() {
                         userExplicitlyPaused = false
+                        MediaPlaybackBridge.userExplicitlyPaused = false
                         MediaPlaybackBridge.userExplicitlyStopped = false
+                        MediaPlaybackBridge.beginTrackTransition(7_000L)
                         SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
                     }
 
                     override fun onSkipToPrevious() {
                         userExplicitlyPaused = false
+                        MediaPlaybackBridge.userExplicitlyPaused = false
                         MediaPlaybackBridge.userExplicitlyStopped = false
+                        MediaPlaybackBridge.beginTrackTransition(7_000L)
                         SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPreviousCommand?.invoke() }
                     }
 
@@ -700,25 +721,30 @@ class MediaPlaybackService : Service() {
         when (intent?.action) {
             ACTION_PLAY -> {
                 userExplicitlyPaused = false
+                MediaPlaybackBridge.userExplicitlyPaused = false
                 MediaPlaybackBridge.userExplicitlyStopped = false
                 requestAudioFocus()
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPlayCommand?.invoke() }
             }
             ACTION_PAUSE -> {
                 userExplicitlyPaused = true
+                MediaPlaybackBridge.userExplicitlyPaused = true
+                MediaPlaybackBridge.bgAdvanceEpoch++
                 releaseWakeLock()
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPauseCommand?.invoke() }
             }
             ACTION_PREV -> {
                 userExplicitlyPaused = false
+                MediaPlaybackBridge.userExplicitlyPaused = false
                 MediaPlaybackBridge.userExplicitlyStopped = false
-                MediaPlaybackBridge.beginTrackTransition()
+                MediaPlaybackBridge.beginTrackTransition(7_000L)
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onPreviousCommand?.invoke() }
             }
             ACTION_NEXT -> {
                 userExplicitlyPaused = false
+                MediaPlaybackBridge.userExplicitlyPaused = false
                 MediaPlaybackBridge.userExplicitlyStopped = false
-                MediaPlaybackBridge.beginTrackTransition()
+                MediaPlaybackBridge.beginTrackTransition(7_000L)
                 SafeUtils.safeRun("MediaService") { MediaPlaybackBridge.onNextCommand?.invoke() }
             }
             ACTION_STOP -> {
@@ -808,7 +834,8 @@ class MediaPlaybackService : Service() {
             backgroundPlayEnabled = MediaPlaybackBridge.backgroundPlayEnabled,
             isMediaActive = info.isActive,
             isPlaying = info.isPlaying,
-            userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped
+            userExplicitlyStopped = MediaPlaybackBridge.userExplicitlyStopped,
+            isTransitioningTrack = MediaPlaybackBridge.isTransitioningTrack
         )
         if (shouldHold) {
             SafeUtils.safeRun("MediaService") {

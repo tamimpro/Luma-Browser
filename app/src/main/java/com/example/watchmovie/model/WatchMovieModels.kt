@@ -285,7 +285,10 @@ data class WatchPlayerTrackOption(
     val heightPx: Int = 0,
     val bitrateBps: Int = 0,
     val isSelected: Boolean = false,
-    val isSupported: Boolean = true
+    val isSupported: Boolean = true,
+    val isHdr: Boolean = false,
+    val dynamicRangeLabel: String = "",
+    val optionKey: String = ""
 )
 
 object WatchLanguageUtils {

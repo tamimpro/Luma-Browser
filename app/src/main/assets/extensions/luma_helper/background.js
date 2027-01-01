@@ -929,6 +929,7 @@ try {
         msg.type === "dark_mode_status" ||
         msg.type === "pwa_manifest_detected" ||
         msg.type === "video_buffer_state" ||
+        msg.type === "bg_media_ended" ||
         msg.type === "reader_article_extracted" ||
         msg.type === "translate_nodes_batch"
       ) {

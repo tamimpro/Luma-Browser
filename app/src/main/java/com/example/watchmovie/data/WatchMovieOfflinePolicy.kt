@@ -144,14 +144,61 @@ object WatchOfflinePolicy {
         return lower.contains(".m3u8")
     }
 
-    fun isSafeOfflineFile(filePath: String, offlineRootDir: File): Boolean {
-        if (filePath.isBlank()) return false
+    fun isSafeOfflineFile(filePath: String, offlineRootDir: File): Boolean =
+        resolveExistingOfflineFile(filePath, offlineRootDir) != null
+
+    /**
+     * Resolves a stored offline vault path safely inside [offlineRootDir].
+     * If the absolute directory prefix shifted across an OS/app update (for example
+     * `/data/data/...` vs `/data/user/0/...`), falls back to matching the safe basename
+     * directly inside [offlineRootDir] so completed downloads are never falsely lost.
+     */
+    fun resolveExistingOfflineFile(filePath: String, offlineRootDir: File): File? {
+        if (filePath.isBlank()) return null
         return runCatching {
             val rootCanonical = offlineRootDir.canonicalFile
-            val targetCanonical = File(filePath).canonicalFile
-            targetCanonical.path.startsWith(rootCanonical.path + File.separator) &&
-                LumaOfflineVault.isPlayableVaultFile(targetCanonical)
-        }.getOrDefault(false)
+            val rootPrefix = rootCanonical.path + File.separator
+            val direct = File(filePath).canonicalFile
+            if (direct.path.startsWith(rootPrefix) && LumaOfflineVault.isPlayableVaultFile(direct)) {
+                return@runCatching direct
+            }
+            val safeName = File(filePath).name
+            if (safeName.isBlank() || safeName == "." || safeName == ".." ||
+                safeName.contains('/') || safeName.contains('\\')
+            ) {
+                return@runCatching null
+            }
+            val relocated = File(rootCanonical, safeName).canonicalFile
+            if (relocated.path.startsWith(rootPrefix) && LumaOfflineVault.isPlayableVaultFile(relocated)) {
+                relocated
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun resolveExistingThumbFile(filePath: String, thumbsDir: File): File? {
+        if (filePath.isBlank()) return null
+        return runCatching {
+            val rootCanonical = thumbsDir.canonicalFile
+            val rootPrefix = rootCanonical.path + File.separator
+            val direct = File(filePath).canonicalFile
+            if (direct.path.startsWith(rootPrefix) && direct.exists() && direct.isFile && direct.length() > 0L) {
+                return@runCatching direct
+            }
+            val safeName = File(filePath).name
+            if (safeName.isBlank() || safeName == "." || safeName == ".." ||
+                safeName.contains('/') || safeName.contains('\\')
+            ) {
+                return@runCatching null
+            }
+            val relocated = File(rootCanonical, safeName).canonicalFile
+            if (relocated.path.startsWith(rootPrefix) && relocated.exists() && relocated.isFile && relocated.length() > 0L) {
+                relocated
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     fun serializeHeaders(headers: Map<String, String>): String {

@@ -160,6 +160,49 @@ object GeckoEngineManager {
     @Volatile
     var onYtmSaveOfflineRequestListener: ((JSONObject) -> Unit)? = null
 
+    private val bgAdvanceHandler by lazy {
+        android.os.Handler(android.os.Looper.getMainLooper())
+    }
+
+    @Volatile
+    private var pendingBgAdvanceRunnable: Runnable? = null
+
+    private fun scheduleBackgroundAutoAdvance(isMusic: Boolean, pageUrl: String, nextUrl: String) {
+        if (!com.example.media.MediaPlaybackBridge.backgroundPlayEnabled ||
+            com.example.media.MediaPlaybackBridge.userExplicitlyStopped ||
+            com.example.media.MediaPlaybackBridge.userExplicitlyPaused
+        ) {
+            return
+        }
+        val endedEpoch = com.example.media.MediaPlaybackBridge.bgAdvanceEpoch
+        com.example.media.MediaPlaybackBridge.beginTrackTransition(7_000L)
+        pendingBgAdvanceRunnable?.let { bgAdvanceHandler.removeCallbacks(it) }
+        val delayMs = if (isMusic) 1_800L else 950L
+        val runnable = Runnable {
+            pendingBgAdvanceRunnable = null
+            if (!com.example.media.MediaPlaybackBridge.backgroundPlayEnabled ||
+                com.example.media.MediaPlaybackBridge.userExplicitlyStopped ||
+                com.example.media.MediaPlaybackBridge.userExplicitlyPaused
+            ) {
+                return@Runnable
+            }
+            if (com.example.media.MediaPlaybackBridge.bgAdvanceEpoch != endedEpoch) {
+                return@Runnable
+            }
+            com.example.media.MediaPlaybackBridge.beginTrackTransition(7_000L)
+            val commandSent = SafeUtils.safeCall("GeckoEngine", false) {
+                sendVideoCommand("bg_advance_next", if (nextUrl.isNotBlank()) 1.0 else 0.0)
+            }
+            if (!commandSent) {
+                SafeUtils.safeRun("GeckoEngine") {
+                    com.example.media.MediaPlaybackBridge.onNextCommand?.invoke()
+                }
+            }
+        }
+        pendingBgAdvanceRunnable = runnable
+        bgAdvanceHandler.postDelayed(runnable, delayMs)
+    }
+
     @Volatile
     private var lastAppliedRenderProfile: MediaRenderProfile = MediaRenderHealthPolicy.BALANCED_PROFILE
 
@@ -1297,6 +1340,13 @@ object GeckoEngineManager {
                                                                 obj.optString("pageUrl", ""),
                                                                 obj.optString("nextUrl", ""),
                                                                 obj.optString("nextTitle", "")
+                                                            )
+                                                        }
+                                                        "bg_media_ended" -> {
+                                                            scheduleBackgroundAutoAdvance(
+                                                                isMusic = obj.optBoolean("isMusic", false),
+                                                                pageUrl = obj.optString("pageUrl", ""),
+                                                                nextUrl = obj.optString("nextUrl", "")
                                                             )
                                                         }
                                                         "fullscreen_overlay_state" -> {

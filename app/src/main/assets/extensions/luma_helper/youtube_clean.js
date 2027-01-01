@@ -1318,17 +1318,29 @@
     // bootstrap JS never throws Xray "Permission denied" when reading document.hidden
     // or document.visibilityState.
     var targetDoc = doc.wrappedJSObject || doc;
+    var origHiddenDesc = null;
+    var origStateDesc = null;
+    try {
+      origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+      origStateDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    } catch (_) {}
+
+    function isActuallyHidden() {
+      try {
+        if (origHiddenDesc && origHiddenDesc.get) {
+          return !!origHiddenDesc.get.call(doc);
+        }
+        return false;
+      } catch (_) {
+        return false;
+      }
+    }
+
     if (typeof exportFunction === "function") {
       try {
-        var origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
-        var origStateDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
         var hiddenGetter = exportFunction(function () {
           if (backgroundPlayEnabled) return false;
-          try {
-            return origHiddenDesc && origHiddenDesc.get ? !!origHiddenDesc.get.call(doc) : false;
-          } catch (_) {
-            return false;
-          }
+          return isActuallyHidden();
         }, window);
         var stateGetter = exportFunction(function () {
           if (backgroundPlayEnabled) return "visible";
@@ -1336,6 +1348,16 @@
             return origStateDesc && origStateDesc.get ? String(origStateDesc.get.call(doc)) : "visible";
           } catch (_) {
             return "visible";
+          }
+        }, window);
+        var focusFn = exportFunction(function () {
+          if (backgroundPlayEnabled) return true;
+          try {
+            return typeof Document.prototype.hasFocus === "function"
+              ? !!Document.prototype.hasFocus.call(doc)
+              : true;
+          } catch (_) {
+            return true;
           }
         }, window);
         Object.defineProperty(targetDoc, "hidden", {
@@ -1346,20 +1368,32 @@
           configurable: true,
           get: stateGetter
         });
+        Object.defineProperty(targetDoc, "webkitHidden", {
+          configurable: true,
+          get: hiddenGetter
+        });
+        Object.defineProperty(targetDoc, "webkitVisibilityState", {
+          configurable: true,
+          get: stateGetter
+        });
+        Object.defineProperty(targetDoc, "hasFocus", {
+          configurable: true,
+          value: focusFn
+        });
       } catch (_) {}
     }
 
     // Prevent YouTube from pausing audio/video when background play is enabled.
-    window.addEventListener("visibilitychange", function (e) {
-      if (backgroundPlayEnabled && doc.hidden) {
+    function blockBgVisibilityEvent(e) {
+      if (backgroundPlayEnabled && isActuallyHidden()) {
         e.stopImmediatePropagation();
       }
-    }, true);
-    doc.addEventListener("visibilitychange", function (e) {
-      if (backgroundPlayEnabled && doc.hidden) {
-        e.stopImmediatePropagation();
-      }
-    }, true);
+    }
+    window.addEventListener("visibilitychange", blockBgVisibilityEvent, true);
+    doc.addEventListener("visibilitychange", blockBgVisibilityEvent, true);
+    window.addEventListener("webkitvisibilitychange", blockBgVisibilityEvent, true);
+    doc.addEventListener("webkitvisibilitychange", blockBgVisibilityEvent, true);
+    window.addEventListener("pagehide", blockBgVisibilityEvent, true);
 
     // Fullscreen overlay / settings menu detection & safe dismissal (never exits fullscreen).
 
@@ -2166,11 +2200,92 @@
       } catch (_) {}
     }
 
+    var lastBgEndedKey = "";
+    var lastBgEndedAtMs = 0;
+
+    function handleBackgroundMediaEnded(mediaEl) {
+      if (!mediaEl || !backgroundPlayEnabled) return;
+      if (isProvableAdPlaying(mediaEl) || isShortsPage()) return;
+      if (isMusicYoutubeHost() && isYtMusicRepeatOneActive()) return;
+      var srcKey = "";
+      try { srcKey = String(mediaEl.currentSrc || mediaEl.src || "").slice(0, 180); } catch (_) {}
+      var pageUrl = window.location.href || "";
+      var dedupeKey = pageUrl + "|" + srcKey;
+      var now = Date.now();
+      if (dedupeKey === lastBgEndedKey && (now - lastBgEndedAtMs) < 1500) return;
+      lastBgEndedKey = dedupeKey;
+      lastBgEndedAtMs = now;
+
+      var hiddenNow = isActuallyHidden();
+      var nextObj = isMusicYoutubeHost() ? null : discoverNextVideo();
+      var nextUrl = (nextObj && nextObj.url) ? nextObj.url : (crossfadeTargetUrl || "");
+      var nextTitle = (nextObj && nextObj.title) ? nextObj.title : (crossfadeTargetTitle || "");
+
+      safeSend({
+        type: "bg_media_ended",
+        pageUrl: pageUrl,
+        isMusic: isMusicYoutubeHost(),
+        isHidden: hiddenNow,
+        nextUrl: nextUrl,
+        srcKey: srcKey
+      });
+
+      if (!isMusicYoutubeHost() && (hiddenNow || crossfadeEnabled) && nextUrl && crossfadeNavTriggeredForUrl !== nextUrl) {
+        crossfadeNavTriggeredForUrl = nextUrl;
+        postCrossfadeState("HANDOFF", nextUrl, nextTitle);
+        try {
+          window.location.assign(nextUrl);
+        } catch (_) {
+          restoreVolume(mediaEl);
+          resetCrossfade("bg_ended_error");
+        }
+      }
+    }
+
+    function triggerBgAdvanceNext() {
+      if (!backgroundPlayEnabled || isShortsPage()) return false;
+      if (isMusicYoutubeHost()) {
+        if (isYtMusicRepeatOneActive()) return false;
+        var nextMusicBtn = findYtMusicNextButton();
+        if (nextMusicBtn && typeof nextMusicBtn.click === "function") {
+          nextMusicBtn.click();
+          scheduleYtMusicPostClickSync();
+          return true;
+        }
+        return false;
+      }
+      var nextBtnYt = doc.querySelector("a.ytp-next-button[href*='/watch'], ytm-autonav-bar a[href*='/watch'], a.autonav-endscreen-link-container[href*='/watch']");
+      if (nextBtnYt && typeof nextBtnYt.click === "function") {
+        nextBtnYt.click();
+        return true;
+      }
+      var discovered = discoverNextVideo();
+      var targetUrl = (discovered && discovered.url) ? discovered.url : crossfadeTargetUrl;
+      if (targetUrl && crossfadeNavTriggeredForUrl !== targetUrl) {
+        crossfadeNavTriggeredForUrl = targetUrl;
+        postCrossfadeState("HANDOFF", targetUrl, (discovered && discovered.title) ? discovered.title : crossfadeTargetTitle);
+        try {
+          window.location.assign(targetUrl);
+          return true;
+        } catch (_) {}
+      }
+      return false;
+    }
+
     function onCaptureMediaEvent(e) {
       var target = e && e.target;
-      if (!target || target.tagName !== "VIDEO") return;
+      if (!target) return;
+      if (e.type === "ended" && (target.tagName === "VIDEO" || target.tagName === "AUDIO")) {
+        restoreAdSavedState(target);
+        restoreVolume(target);
+        clearStuckYtMusicOverlays(false);
+        handleBackgroundMediaEnded(target);
+        return;
+      }
+      if (target.tagName !== "VIDEO") return;
       if (e.type === "loadstart" || e.type === "emptied") {
         lastAdSeekedSrc = "";
+        lastBgEndedKey = "";
         if (pendingAvSwitch) {
           pendingAvSwitch.sawLoadStart = true;
         }
@@ -2196,6 +2311,9 @@
           if (!player) return;
         }
       }
+      if (e.type === "play" || e.type === "playing") {
+        lastBgEndedKey = "";
+      }
       if (e.type === "play" || e.type === "loadedmetadata" || e.type === "canplay" || e.type === "playing") {
         clearStaleVideoPosters(target, false);
         maybeRestoreAfterAvSwitch(target);
@@ -2213,6 +2331,7 @@
     doc.addEventListener("canplay", onCaptureMediaEvent, true);
     doc.addEventListener("durationchange", onCaptureMediaEvent, true);
     doc.addEventListener("timeupdate", onCaptureMediaEvent, true);
+    doc.addEventListener("ended", onCaptureMediaEvent, true);
 
     function detachBoundVideoListeners() {
       if (!boundVideoEl || !boundVideoHandlers) return;
@@ -2516,6 +2635,11 @@
           if (msg.command === "ytm_request_save_offline") {
             dispatchSaveOfflineRequest();
             sendAck(msg.command, true);
+            return;
+          }
+          if (msg.command === "bg_advance_next") {
+            var bgAdvHandled = triggerBgAdvanceNext();
+            sendAck(msg.command, bgAdvHandled);
             return;
           }
           var video = findMainVideo();

@@ -184,14 +184,30 @@ class WatchMovieOfflineManager(
                         updatedAt = now
                     )
                 )
-            } else if (entry.status == WatchOfflineStatus.COMPLETED && !isPlayableLocalFile(entry)) {
-                dao.upsertOfflineVideo(
-                    entry.copy(
-                        status = WatchOfflineStatus.FAILED,
-                        errorMessage = "Offline file missing. Tap retry to download again.",
-                        updatedAt = now
+            } else if (entry.status == WatchOfflineStatus.COMPLETED) {
+                val resolvedVideo = WatchOfflinePolicy.resolveExistingOfflineFile(entry.localFilePath, offlineRootDir)
+                val resolvedThumb = WatchOfflinePolicy.resolveExistingThumbFile(entry.localThumbPath, thumbsDir)
+                if (resolvedVideo == null) {
+                    dao.upsertOfflineVideo(
+                        entry.copy(
+                            status = WatchOfflineStatus.FAILED,
+                            errorMessage = "Offline file missing. Tap retry to download again.",
+                            updatedAt = now
+                        )
                     )
-                )
+                } else {
+                    val newVideoPath = resolvedVideo.absolutePath
+                    val newThumbPath = resolvedThumb?.absolutePath ?: entry.localThumbPath
+                    if (newVideoPath != entry.localFilePath || newThumbPath != entry.localThumbPath) {
+                        dao.upsertOfflineVideo(
+                            entry.copy(
+                                localFilePath = newVideoPath,
+                                localThumbPath = newThumbPath,
+                                updatedAt = now
+                            )
+                        )
+                    }
+                }
             }
         }
         pumpQueue()
@@ -199,7 +215,7 @@ class WatchMovieOfflineManager(
 
     fun isPlayableLocalFile(entity: MovieOfflineVideoEntity): Boolean =
         entity.status == WatchOfflineStatus.COMPLETED &&
-            WatchOfflinePolicy.isSafeOfflineFile(entity.localFilePath, offlineRootDir)
+            WatchOfflinePolicy.resolveExistingOfflineFile(entity.localFilePath, offlineRootDir) != null
 
     fun computeStorageSummary(videos: List<MovieOfflineVideoEntity>): WatchOfflineStorageSummary {
         val usedBytes = videos.sumOf { entry ->

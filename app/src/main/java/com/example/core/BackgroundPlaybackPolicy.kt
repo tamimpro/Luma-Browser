@@ -105,12 +105,12 @@ object BackgroundPlaybackPolicy {
         backgroundPlayEnabled: Boolean,
         isMediaActive: Boolean,
         isPlaying: Boolean,
-        userExplicitlyStopped: Boolean
+        userExplicitlyStopped: Boolean,
+        isTransitioningTrack: Boolean = false
     ): Boolean {
         return backgroundPlayEnabled &&
             !userExplicitlyStopped &&
-            isMediaActive &&
-            isPlaying
+            ((isMediaActive && isPlaying) || isTransitioningTrack)
     }
 
     fun shouldOfferBatteryExemption(

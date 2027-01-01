@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -16,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -61,6 +63,9 @@ data class WatchPlayerUiState(
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val selectedQualityHeight: Int = 0,
+    val selectedQualityKey: String = "",
+    val isHdrActive: Boolean = false,
+    val activeVideoLabel: String = "",
     val videoQualities: List<WatchPlayerTrackOption> = emptyList(),
     val audioTracks: List<WatchPlayerTrackOption> = emptyList(),
     val subtitleTracks: List<WatchPlayerTrackOption> = emptyList(),
@@ -110,6 +115,11 @@ class WatchPlayerController(
             .apply {
                 if (prefs.preferredQualityHeight > 0) {
                     setMaxVideoSize(Int.MAX_VALUE, prefs.preferredQualityHeight)
+                    setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, false)
+                    setMaxVideoBitrate(Int.MAX_VALUE)
+                    setExceedVideoConstraintsIfNecessary(true)
+                } else {
+                    applyOriginalQualityConstraints(this)
                 }
             }
             .build()
@@ -161,7 +171,10 @@ class WatchPlayerController(
             .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 3)
             .setMp4ExtractorFlags(Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
 
-        exoPlayer = ExoPlayer.Builder(appContext)
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+
+        exoPlayer = ExoPlayer.Builder(appContext, renderersFactory)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
@@ -227,8 +240,9 @@ class WatchPlayerController(
         val isLocal = request.stream.kind == StreamKind.LOCAL_FILE || request.isOfflineLocal
         val localFile: File? = if (isLocal) {
             val rawPath = Uri.parse(request.stream.url).path ?: request.stream.url.removePrefix("file://").removePrefix("lumaoff://")
-            val candidate = File(rawPath)
-            if (!candidate.exists() || !candidate.isFile || !com.example.watchmovie.data.LumaOfflineVault.isPlayableVaultFile(candidate)) {
+            val candidate = WatchOfflinePolicy.resolveExistingOfflineFile(rawPath, offlineRootDir)
+                ?: File(rawPath).takeIf { it.exists() && it.isFile && com.example.watchmovie.data.LumaOfflineVault.isPlayableVaultFile(it) }
+            if (candidate == null) {
                 _uiState.value = _uiState.value.copy(
                     isBuffering = false,
                     errorMessage = "Offline video file is missing. Re-download it from My List."
@@ -263,8 +277,11 @@ class WatchPlayerController(
             .apply {
                 if (prefs.preferredQualityHeight > 0) {
                     setMaxVideoSize(Int.MAX_VALUE, prefs.preferredQualityHeight)
+                    setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, false)
+                    setMaxVideoBitrate(Int.MAX_VALUE)
+                    setExceedVideoConstraintsIfNecessary(true)
                 } else {
-                    clearVideoSizeConstraints()
+                    applyOriginalQualityConstraints(this)
                 }
             }
             .build()
@@ -383,13 +400,61 @@ class WatchPlayerController(
     fun selectVideoQuality(heightPx: Int) {
         val builder = trackSelector.buildUponParameters()
         if (heightPx <= 0) {
-            builder.clearVideoSizeConstraints()
+            applyOriginalQualityConstraints(builder)
             builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
         } else {
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             builder.setMaxVideoSize(Int.MAX_VALUE, heightPx)
+            builder.setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, false)
+            builder.setMaxVideoBitrate(Int.MAX_VALUE)
+            builder.setExceedVideoConstraintsIfNecessary(true)
         }
         trackSelector.parameters = builder.build()
-        _uiState.value = _uiState.value.copy(selectedQualityHeight = heightPx)
+        _uiState.value = _uiState.value.copy(
+            selectedQualityHeight = heightPx,
+            selectedQualityKey = ""
+        )
+    }
+
+    fun selectVideoQualityOption(option: WatchPlayerTrackOption?) {
+        val builder = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        if (option == null) {
+            applyOriginalQualityConstraints(builder)
+            trackSelector.parameters = builder.build()
+            _uiState.value = _uiState.value.copy(
+                selectedQualityHeight = 0,
+                selectedQualityKey = ""
+            )
+            return
+        }
+        val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex)
+        if (group != null) {
+            applyOriginalQualityConstraints(builder)
+            builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
+            trackSelector.parameters = builder.build()
+        } else {
+            selectVideoQuality(option.heightPx)
+            return
+        }
+        _uiState.value = _uiState.value.copy(
+            selectedQualityHeight = option.heightPx,
+            selectedQualityKey = option.optionKey.ifBlank { "${option.heightPx}_${option.dynamicRangeLabel}" },
+            isHdrActive = option.isHdr,
+            activeVideoLabel = option.label,
+            videoQualities = _uiState.value.videoQualities.map { track ->
+                track.copy(isSelected = track.optionKey == option.optionKey && track.groupIndex == option.groupIndex && track.trackIndex == option.trackIndex)
+            }
+        )
+    }
+
+    private fun applyOriginalQualityConstraints(builder: DefaultTrackSelector.Parameters.Builder) {
+        builder.clearVideoSizeConstraints()
+            .clearViewportSizeConstraints()
+            .setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, false)
+            .setMaxVideoBitrate(Int.MAX_VALUE)
+            .setExceedVideoConstraintsIfNecessary(true)
+            .setExceedRendererCapabilitiesIfNecessary(false)
     }
 
     fun selectAudioTrack(option: WatchPlayerTrackOption) {
@@ -580,11 +645,13 @@ class WatchPlayerController(
     }
 
     private fun refreshTrackLists(tracks: Tracks) {
-        val videoOpts = linkedMapOf<Int, WatchPlayerTrackOption>()
+        val videoOpts = linkedMapOf<String, WatchPlayerTrackOption>()
         val audioOpts = mutableListOf<WatchPlayerTrackOption>()
         val subOpts = mutableListOf<WatchPlayerTrackOption>()
         var activeAudioLang = _uiState.value.activeAudioLanguage
         var activeSubLang = _uiState.value.activeSubtitleLanguage
+        var activeHdr = false
+        var activeVideoLabel = ""
 
         tracks.groups.forEachIndexed { gIdx, group ->
             for (tIdx in 0 until group.length) {
@@ -595,16 +662,40 @@ class WatchPlayerController(
                 when (group.type) {
                     C.TRACK_TYPE_VIDEO -> {
                         if (format.height > 0) {
-                            val existing = videoOpts[format.height]
-                            if (existing == null || format.bitrate > existing.bitrateBps) {
-                                videoOpts[format.height] = WatchPlayerTrackOption(
+                            val drLabel = detectDynamicRangeLabel(format)
+                            val isHdr = isHdrDynamicRange(drLabel)
+                            val optionKey = "${format.height}_$drLabel"
+                            val displayLabel = buildVideoTrackLabel(format.height, drLabel)
+                            if (selected) {
+                                activeHdr = isHdr
+                                activeVideoLabel = displayLabel
+                            }
+                            val detailParts = buildList {
+                                if (drLabel.isNotBlank()) add(drLabel)
+                                if (format.frameRate > 45f) add("${format.frameRate.toInt()}fps")
+                                if (format.bitrate > 0) {
+                                    val mbps = format.bitrate / 1_000_000f
+                                    if (mbps >= 1f) {
+                                        add(String.format(Locale.US, "%.1f Mbps", mbps))
+                                    } else {
+                                        add("${format.bitrate / 1000} kbps")
+                                    }
+                                }
+                            }
+                            val existing = videoOpts[optionKey]
+                            if (existing == null || selected || format.bitrate > existing.bitrateBps) {
+                                videoOpts[optionKey] = WatchPlayerTrackOption(
                                     groupIndex = gIdx,
                                     trackIndex = tIdx,
-                                    label = "${format.height}p",
-                                    detail = if (format.bitrate > 0) "${format.bitrate / 1000} kbps" else "",
+                                    label = displayLabel,
+                                    detail = detailParts.joinToString(" \u00B7 "),
                                     heightPx = format.height,
-                                    bitrateBps = format.bitrate,
-                                    isSelected = selected
+                                    bitrateBps = format.bitrate.coerceAtLeast(0),
+                                    isSelected = selected || (existing?.isSelected == true),
+                                    isSupported = supported,
+                                    isHdr = isHdr,
+                                    dynamicRangeLabel = drLabel,
+                                    optionKey = optionKey
                                 )
                             }
                         }
@@ -665,8 +756,15 @@ class WatchPlayerController(
             }
         }
 
+        val sortedVideo = videoOpts.values.sortedWith(
+            compareByDescending<WatchPlayerTrackOption> { it.heightPx }
+                .thenByDescending { it.isHdr }
+                .thenByDescending { it.bitrateBps }
+        )
         _uiState.value = _uiState.value.copy(
-            videoQualities = videoOpts.values.sortedByDescending { it.heightPx },
+            videoQualities = sortedVideo,
+            isHdrActive = activeHdr,
+            activeVideoLabel = activeVideoLabel,
             audioTracks = audioOpts,
             subtitleTracks = subOpts,
             activeAudioLanguage = activeAudioLang,
@@ -720,6 +818,56 @@ class WatchPlayerController(
         const val SEEK_STEP_MS = 10_000L
         private const val SAVE_INTERVAL_MS = 3_000L
         private const val MAX_RECOVERY_ATTEMPTS = 3
+
+        fun detectDynamicRangeLabel(format: Format): String {
+            val codec = format.codecs.orEmpty().lowercase(Locale.US)
+            val mime = format.sampleMimeType.orEmpty().lowercase(Locale.US)
+            val transfer = format.colorInfo?.colorTransfer ?: Format.NO_VALUE
+            return detectDynamicRangeLabelFromValues(
+                colorTransfer = transfer,
+                codecs = codec,
+                mimeType = mime
+            )
+        }
+
+        fun detectDynamicRangeLabelFromValues(
+            colorTransfer: Int,
+            codecs: String,
+            mimeType: String = ""
+        ): String {
+            val c = codecs.lowercase(Locale.US)
+            val m = mimeType.lowercase(Locale.US)
+            if (c.startsWith("dvhe") || c.startsWith("dvh1") || c.startsWith("dav1") ||
+                m.contains("dolby-vision")
+            ) {
+                return "Dolby Vision"
+            }
+            if (colorTransfer == C.COLOR_TRANSFER_ST2084) {
+                return "HDR10"
+            }
+            if (colorTransfer == C.COLOR_TRANSFER_HLG) {
+                return "HLG"
+            }
+            if (c.contains("hvc1.2.") || c.contains("hev1.2.") ||
+                Regex("""av01\.\d+\.\d+m\.10""").containsMatchIn(c) ||
+                c.contains("vp09.02.")
+            ) {
+                return "10-bit"
+            }
+            return ""
+        }
+
+        fun isHdrDynamicRange(label: String): Boolean =
+            label == "Dolby Vision" || label == "HDR10+" || label == "HDR10" || label == "HLG"
+
+        fun buildVideoTrackLabel(heightPx: Int, dynamicRangeLabel: String): String {
+            val resLabel = when {
+                heightPx >= 2160 -> "4K"
+                heightPx >= 1440 -> "1440p"
+                else -> "${heightPx}p"
+            }
+            return if (dynamicRangeLabel.isNotBlank()) "$resLabel $dynamicRangeLabel" else resLabel
+        }
 
         fun resolveMimeType(streamUrl: String, formatHint: String = ""): String? {
             when (formatHint.trim().uppercase(Locale.US)) {

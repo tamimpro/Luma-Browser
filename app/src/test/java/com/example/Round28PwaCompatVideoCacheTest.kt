@@ -28,12 +28,12 @@ class Round28PwaCompatVideoCacheTest {
 
     @Test
     fun versionIs1126Code28WithUnchangedAppId() {
-        assertEquals(49, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.46", BuildConfig.VERSION_NAME)
+        assertEquals(50, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.49", BuildConfig.VERSION_NAME)
         val gradle = File("build.gradle.kts").readText()
         assertTrue(gradle.contains("""applicationId = "com.aistudio.lumabrowser.k7m2vx""""))
-        assertTrue(gradle.contains("versionCode = 49"))
-        assertTrue(gradle.contains("""versionName = "1.2.46""""))
+        assertTrue(gradle.contains("versionCode = 50"))
+        assertTrue(gradle.contains("""versionName = "1.2.49""""))
     }
 
     @Test

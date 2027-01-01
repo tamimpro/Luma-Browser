@@ -23,7 +23,8 @@ data class Pd2ParseResult(
     val movieStreams: List<WatchStreamSource> = emptyList(),
     val subtitles: List<WatchSubtitleSource> = emptyList(),
     val seasons: List<WatchSeason> = emptyList(),
-    val isSeries: Boolean = false
+    val isSeries: Boolean = false,
+    val hlsPool: List<String> = emptyList()
 )
 
 /**
@@ -46,6 +47,9 @@ object Pd2PayloadParser {
         RegexOption.IGNORE_CASE
     )
     private val PD2_MARKER_REGEX = Regex("""window\.__PD2\s*=""")
+    private val SEASON_EP_REGEX = Regex("""\bS(\d{1,2})[\s._:-]*E(\d{1,4})(?:\s*[-–]\s*E?(\d{1,4}))?\b""", RegexOption.IGNORE_CASE)
+    private val SEASON_WORD_REGEX = Regex("""\bSeason\s*[-:#.]?\s*(\d{1,2})\b""", RegexOption.IGNORE_CASE)
+    private val EPISODE_WORD_REGEX = Regex("""\b(?:Episode|Ep\.?)\s*[-:#.]?\s*(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?\b""", RegexOption.IGNORE_CASE)
 
     fun findPlayerIframeUrl(html: String, baseUrl: String): String? {
         PLAYER_IFRAME_REGEX.findAll(html).forEach { match ->
@@ -100,7 +104,11 @@ object Pd2PayloadParser {
         return null
     }
 
-    fun parseFromHtml(html: String, playerUrl: String): Pd2ParseResult? {
+    fun parseFromHtml(
+        html: String,
+        playerUrl: String,
+        treatAsSeriesHint: Boolean = false
+    ): Pd2ParseResult? {
         val jsonStr = extractJsonObject(html) ?: return null
         val root = runCatching { json.parseToJsonElement(jsonStr).jsonObject }.getOrNull() ?: return null
 
@@ -114,6 +122,7 @@ object Pd2PayloadParser {
         val headers = buildRefererHeaders(playerUrl)
         val langHint = root.stringField("langs")
         val topSubs = parseSubtitles(root["subs"], playerUrl)
+        val hlsPool = parseHlsPool(root["hlsPool"])
         val topMaster = root.stringField("master")
         val topMp4 = root.stringField("mp4")
         val topStreams = buildStreamList(
@@ -132,13 +141,16 @@ object Pd2PayloadParser {
                 title = title,
                 movieStreams = topStreams,
                 subtitles = topSubs,
-                isSeries = false
+                isSeries = false,
+                hlsPool = hlsPool
             )
         }
 
-        val isSeries = rawEpisodes.size > 1
+        val hasSeriesSignal = treatAsSeriesHint ||
+            rawEpisodes.size > 1 ||
+            rawEpisodes.any { epLooksLikeSeries(it) }
 
-        if (!isSeries) {
+        if (!hasSeriesSignal) {
             val ep0 = rawEpisodes.first()
             val ep0Streams = buildStreamList(
                 masterUrl = ep0.stringField("master").ifBlank { topMaster },
@@ -153,19 +165,40 @@ object Pd2PayloadParser {
                 title = title,
                 movieStreams = mergedStreams,
                 subtitles = mergedSubs,
-                isSeries = false
+                isSeries = false,
+                hlsPool = hlsPool
             )
         }
 
         val episodesBySeason = linkedMapOf<Int, LinkedHashMap<Int, WatchEpisode>>()
         rawEpisodes.forEachIndexed { idx, ep ->
-            val seasonNum = ((ep["season"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 } ?: 1
-            val epNum = ((ep["number"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 } ?: (idx + 1)
             val rawLabel = ep.stringField("label").trim()
-            val epTitle = rawLabel.ifBlank { "Episode $epNum" }
+            val seasonFromField = ((ep["season"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 }
+            val epFromField = ((ep["number"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 }
+            val numEndFromField = ((ep["num_end"] as? JsonPrimitive)?.intOrNull ?: 0).takeIf { it > 0 }
+            val seasonEpMatch = SEASON_EP_REGEX.find(rawLabel)
+            val seasonWordMatch = SEASON_WORD_REGEX.find(rawLabel)
+            val epWordMatch = EPISODE_WORD_REGEX.find(rawLabel)
+
+            val seasonNum = seasonFromField
+                ?: seasonEpMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+                ?: seasonWordMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+                ?: 1
+            val epNum = epFromField
+                ?: seasonEpMatch?.groupValues?.getOrNull(2)?.toIntOrNull()?.takeIf { it > 0 }
+                ?: epWordMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+                ?: (idx + 1)
+            val endEpNum = numEndFromField
+                ?: seasonEpMatch?.groupValues?.getOrNull(3)?.toIntOrNull()?.takeIf { it > epNum }
+                ?: epWordMatch?.groupValues?.getOrNull(2)?.toIntOrNull()?.takeIf { it > epNum }
+            val epTitle = when {
+                rawLabel.isNotBlank() -> rawLabel
+                endEpNum != null && endEpNum > epNum -> "Episode $epNum-$endEpNum"
+                else -> "Episode $epNum"
+            }
             val epStreams = buildStreamList(
-                masterUrl = ep.stringField("master"),
-                mp4Url = ep.stringField("mp4"),
+                masterUrl = ep.stringField("master").ifBlank { if (rawEpisodes.size == 1) topMaster else "" },
+                mp4Url = ep.stringField("mp4").ifBlank { if (rawEpisodes.size == 1) topMp4 else "" },
                 langHint = langHint,
                 headers = headers,
                 labelPrefix = "S${seasonNum}E${epNum}"
@@ -208,13 +241,34 @@ object Pd2PayloadParser {
                 )
             }
 
+        val totalEpisodes = seasons.sumOf { it.episodes.size }
         return Pd2ParseResult(
             title = title,
             movieStreams = emptyList(),
             subtitles = topSubs,
             seasons = seasons,
-            isSeries = seasons.sumOf { it.episodes.size } > 1
+            isSeries = totalEpisodes > 1 || (treatAsSeriesHint && totalEpisodes >= 1) || (hasSeriesSignal && totalEpisodes >= 1),
+            hlsPool = hlsPool
         )
+    }
+
+    private fun epLooksLikeSeries(ep: JsonObject): Boolean {
+        val numEnd = (ep["num_end"] as? JsonPrimitive)?.intOrNull ?: 0
+        if (numEnd > 0) return true
+        val label = ep.stringField("label")
+        if (label.isBlank()) return false
+        if (label.contains("full movie", ignoreCase = true)) return false
+        return SEASON_EP_REGEX.containsMatchIn(label) ||
+            EPISODE_WORD_REGEX.containsMatchIn(label) ||
+            SEASON_WORD_REGEX.containsMatchIn(label)
+    }
+
+    private fun parseHlsPool(element: JsonElement?): List<String> {
+        val arr = element as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val raw = (el as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            raw.takeIf { SafeUrlValidator.isSafeHttpsUrl(it) }?.let { SafeUrlValidator.extractOrigin(it) }
+        }.distinctBy { it.lowercase(Locale.US) }
     }
 
     private fun buildStreamList(
@@ -274,9 +328,18 @@ object Pd2PayloadParser {
                     out.putIfAbsent(resolved, WatchSubtitleSource(label = "Subtitle", language = "en", url = resolved, mimeType = mime))
                 }
                 is JsonObject -> {
-                    val rawUrl = entry.stringField("url")
+                    val castUrl = entry.stringField("cast")
+                    val primaryUrl = entry.stringField("url")
                         .ifBlank { entry.stringField("src") }
                         .ifBlank { entry.stringField("file") }
+                    // Live MovieLinkBD payloads obfuscate `url` with a `.jpg` suffix while `cast` holds the real `.vtt` subtitle URL.
+                    val rawUrl = if (castUrl.isNotBlank() && (castUrl.contains(".vtt", true) || castUrl.contains(".srt", true))) {
+                        castUrl
+                    } else if (primaryUrl.isNotBlank()) {
+                        primaryUrl
+                    } else {
+                        castUrl
+                    }
                     val resolved = SafeUrlValidator.resolveAgainst(baseUrl, rawUrl) ?: continue
                     if (!SafeUrlValidator.isSafeHttpsUrl(resolved)) continue
                     val label = entry.stringField("label")
